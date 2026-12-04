@@ -19,7 +19,7 @@ from pathlib import Path
 from gen_tests import CSS as BASE_CSS
 
 HERE = Path(__file__).resolve().parent
-ORDER = ["frame-nonlinear", "frame-elastic", "panel-quad4"]
+ORDER = ["frame-nonlinear", "frame-elastic", "panel-quad4", "plate-shell"]
 
 CSS = BASE_CSS + """
 .machine{background:var(--card);border:1px solid var(--border);border-radius:.6rem;padding:.6rem 1rem;margin:0 0 1rem;font-size:.92rem}

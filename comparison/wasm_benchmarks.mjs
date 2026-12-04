@@ -1,9 +1,9 @@
 // Wasm counterparts of the docs-site benchmarks (comparison/run_benchmarks.py): the same models as
-// core/examples/benchmark_{frame,scaling,panel}.rs, built as wire input and run through the shipped wasm build
+// core/examples/benchmark_{frame,scaling,panel,plate}.rs, built as wire input and run through the shipped wasm build
 // (pkg/, from scripts/build-wasm.sh) under Node. Prints one JSON line with the same fields as the native example.
 // Only the step loop is timed (`advance(1)` per step, as the native examples call `step()`); decoding the input
 // is reported as setup_ms.
-// Usage: node comparison/wasm_benchmarks.mjs <frame|scaling|panel> '<kwargs as JSON>'
+// Usage: node comparison/wasm_benchmarks.mjs <frame|scaling|panel|plate> '<kwargs as JSON>'
 //   e.g. node comparison/wasm_benchmarks.mjs scaling '{"stories":20,"bays":4,"steps":50,"load_base":1.0}'
 import { performance } from "node:perf_hooks";
 import { loadCarapace } from "./load_wasm.mjs";
@@ -97,6 +97,37 @@ const builders = {
       },
     };
   },
+  // benchmark_plate: a 10 m, 200 mm slab of N x N Shell4s, simply supported, 10 kPa as tributary nodal loads (N, mm).
+  plate: ({ n }) => {
+    const side = 10000, spacing = side / n, id = (i, j) => j * (n + 1) + i, coords = [], fixed = [], quads = [], rows = [];
+    for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) {
+      coords.push(i * spacing, j * spacing, 0);
+      const edge = i === 0 || i === n || j === 0 || j === n;
+      fixed.push(edge ? 0b100 | (i === 0 && j === 0 ? 0b001 : 0) | (j === 0 && (i === 0 || i === n) ? 0b010 : 0) : 0);
+      const share = [1, 0.5, 0.25][(i === 0 || i === n ? 1 : 0) + (j === 0 || j === n ? 1 : 0)];
+      rows.push([id(i, j), 2, -0.01 * spacing * spacing * share]);
+    }
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) quads.push(id(i, j), id(i + 1, j), id(i + 1, j + 1), id(i, j + 1));
+    const m = n * n;
+    return {
+      steps: 1, elements: m, free_dofs: 6 * (n + 1) * (n + 1) - (4 * n + 3), n,
+      input: {
+        header: { schemaVersion: 1, ndm: 3, engineVersion: "bench" },
+        nodes: { coords, fixed, massNodeIndex: [], mass: [] },
+        shellSections: [{ kind: "elasticMembranePlate", e: 30000, nu: 0.2, h: 200, rho: 0 }],
+        shell4s: { nodeIds: quads, section: Array(m).fill(0) },
+        loadPatterns: pattern,
+        nodalLoads: loads(rows),
+        sequence: {
+          recorders: [{ response: "bulk", table: "nodes", quantity: "displacement" }],
+          stages: [{
+            kind: "static", id: "bench", steps: 1, integrator: { kind: "loadControl", increment: 1 },
+            algorithm: { kind: "newton", tangent: "current" }, convergence: { kind: "normDispIncr", tol: 1e-9, maxIter: 10 }, holdPatternsAfter: [],
+          }],
+        },
+      },
+    };
+  },
 };
 
 const build = builders[model];
@@ -120,13 +151,20 @@ for (let i = 0; i < steps; i++) {
 }
 const solve_ms = performance.now() - t1;
 session.free();
-const result = model === "panel"
-  ? (() => {
-    // Every node has ux, uy, rz in the bulk frame (rz is 0 for continuum-only nodes); the norm is over ux, uy.
+const nodalResult = {
+  // Every 2D node has ux, uy, rz in the bulk frame (rz is 0 for continuum-only nodes); the panel's norm is over ux, uy.
+  panel: () => {
     let sum = 0;
     for (let k = 0; k < nodal.length; k += 3) sum += nodal[k] ** 2 + nodal[k + 1] ** 2;
-    const tip = 3 * ((counts.n + 1) * (counts.n + 1) - 1) + 1;
-    return { tip_uy: nodal[tip], disp_norm: Math.sqrt(sum) };
-  })()
+    return { tip_uy: nodal[3 * ((counts.n + 1) * (counts.n + 1) - 1) + 1], disp_norm: Math.sqrt(sum) };
+  },
+  // Six DOFs per 3D node; the plate's norm is over all of them.
+  plate: () => {
+    const centre = (counts.n / 2) * (counts.n + 1) + counts.n / 2;
+    return { centre_uz: nodal[6 * centre + 2], disp_norm: Math.sqrt(nodal.reduce((sum, v) => sum + v * v, 0)) };
+  },
+};
+const result = nodalResult[model]
+  ? nodalResult[model]()
   : { final_roof_disp: roof.at(-1), roof_disp_history: roof, load_factor_history: load };
 console.log(JSON.stringify({ engine: "wasm", model, ...counts, steps, setup_ms, solve_ms, iterations, ...result }));

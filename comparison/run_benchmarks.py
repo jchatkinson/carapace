@@ -33,7 +33,7 @@ import openseespy.opensees as ops
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "docs-site" / "benchmarks"
-EXAMPLES = ["benchmark_frame", "benchmark_scaling", "benchmark_panel"]
+EXAMPLES = ["benchmark_frame", "benchmark_scaling", "benchmark_panel", "benchmark_plate"]
 STORY_HEIGHT = 3000.0
 TOLERANCE = 1e-6  # max relative difference between the engines' results
 # Numberers each solver is run with. Band and profile (skyline) solvers store a band set by the numbering, so
@@ -213,7 +213,22 @@ def panel_quad4():
         "fields": ["tip_uy", "disp_norm"]}, cases
 
 
-BENCHMARKS = {"frame-nonlinear": frame_nonlinear, "frame-elastic": frame_elastic, "panel-quad4": panel_quad4}
+def plate_shell():
+    cases = [{"label": f"{n} x {n} mesh", "model": "plate", "kwargs": {"n": n},
+              "carapace": lambda n=n: example("benchmark_plate", n=n)} for n in [20, 40, 80]]
+    return {
+        "title": "Shell plate",
+        "description": (
+            "A 10 m square, 200 mm concrete slab (E 30 GPa, nu 0.2) meshed with N x N ShellMITC4 elements, simply "
+            "supported on all four edges, under 10 kPa applied as nodal loads. It is solved in one Newton load step "
+            "(2 iterations), and the timed region is assembly, factorisation and solve. Meshes are 20 x 20, 40 x 40 and "
+            "80 x 80. Each node has six DOFs, so this is the largest system per node on the page."),
+        "note": "A shell mesh is a 3D model like the floors and walls PySees builds; the 2D Quad4 panel above is not.",
+        "fields": ["centre_uz", "disp_norm"]}, cases
+
+
+BENCHMARKS = {"frame-nonlinear": frame_nonlinear, "frame-elastic": frame_elastic, "panel-quad4": panel_quad4,
+              "plate-shell": plate_shell}
 
 
 def main():

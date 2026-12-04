@@ -11,6 +11,7 @@ import sys
 
 import opensees_frame
 import opensees_panel
+import opensees_plate
 import opensees_scaling
 
 
@@ -21,6 +22,7 @@ def main():
         "frame": lambda: opensees_frame.run(**kwargs, model="elastic", system=system, numberer=numberer),
         "scaling": lambda: opensees_scaling.run(**kwargs, system=system, numberer=numberer),
         "panel": lambda: opensees_panel.run(**kwargs, system=system, numberer=numberer),
+        "plate": lambda: opensees_plate.run(**kwargs, system=system, numberer=numberer),
     }[job["model"]]
     for _ in range(job["warmups"] + job["runs"]):
         result = run()
