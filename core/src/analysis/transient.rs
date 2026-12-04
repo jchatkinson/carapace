@@ -85,6 +85,10 @@ pub struct TransientAnalysis<
     /// — see `Analysis::cached_factorization`'s doc comment for what this
     /// caches and why it persists across `step()` calls.
     cached_factorization: Option<SparseFactorization>,
+    /// `Domain::lumped_masses_all`, for the ground-motion inertia in `reaction`: element and nodal
+    /// masses never change during the analysis, so one pass at construction replaces a sweep over
+    /// every element per recorded reaction.
+    lumped_mass: slotmap::SecondaryMap<NId, [f64; NDOF]>,
 }
 
 /// `TransientAnalysis`'s spatial instantiation — see `Domain3`'s doc
@@ -122,7 +126,9 @@ where
             }
         }
 
+        let lumped_mass = domain.lumped_masses_all();
         let mut analysis = TransientAnalysis {
+            lumped_mass,
             domain,
             mass,
             damping,
@@ -232,30 +238,34 @@ where
             .filter(|(motion, _)| motion.direction == dof)
             .map(|(motion, _)| motion.acceleration(self.time))
             .sum();
-        self.domain.reaction(node, dof, self.time)
-            + self.domain.lumped_mass_at(node, dof) * acceleration
+        self.domain.reaction(node, dof, self.time) + self.lumped_mass[node][dof] * acceleration
     }
 
-    /// `reaction` at every DOF of `nodes`, node-major: one pass over the elements
-    /// (`Domain::reactions_all`) instead of one per DOF.
-    pub fn reactions_at(&self, nodes: &[NId]) -> Vec<f64> {
-        let all = self.domain.reactions_all(self.time);
+    /// `reaction` at every node and DOF: one pass over the elements (`Domain::reactions_all`)
+    /// instead of one per DOF. Agrees with `reaction` bit for bit.
+    pub fn reactions_all(&self) -> slotmap::SecondaryMap<NId, [f64; NDOF]> {
+        let mut all = self.domain.reactions_all(self.time);
         let mut acceleration = [0.0; NDOF];
-        for (motion, _) in &self.ground_motions {
-            acceleration[motion.direction] += motion.acceleration(self.time);
+        for (dof, a) in acceleration.iter_mut().enumerate() {
+            *a = self
+                .ground_motions
+                .iter()
+                .filter(|(motion, _)| motion.direction == dof)
+                .map(|(motion, _)| motion.acceleration(self.time))
+                .sum();
         }
-        let mut out = Vec::with_capacity(nodes.len() * NDOF);
-        for &node in nodes {
+        for (node, total) in all.iter_mut() {
             for dof in 0..NDOF {
-                let inertia = if acceleration[dof] == 0.0 {
-                    0.0
-                } else {
-                    self.domain.lumped_mass_at(node, dof) * acceleration[dof]
-                };
-                out.push(all[node][dof] + inertia);
+                total[dof] += self.lumped_mass[node][dof] * acceleration[dof];
             }
         }
-        out
+        all
+    }
+
+    /// `reaction` at every DOF of `nodes`, node-major (`reactions_all`).
+    pub fn reactions_at(&self, nodes: &[NId]) -> Vec<f64> {
+        let all = self.reactions_all();
+        nodes.iter().flat_map(|&node| all[node]).collect()
     }
 
     /// Ends this (dynamic) phase and hands back the `Domain` — symmetric
