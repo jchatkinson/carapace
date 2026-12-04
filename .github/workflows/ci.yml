@@ -17,6 +17,11 @@ jobs:
       - uses: taiki-e/install-action@v2
         with: { tool: "wasm-bindgen@0.2.128" }
       - run: scripts/build-wasm.sh pkg
+      # Smoke tests of the shipped build through its JS glue (TypeScript run directly: Node 22.18+).
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node wasm-bridge/tests/boundary-smoke.ts
+      - run: node wasm-bridge/tests/section-probe-smoke.ts
       - run: cargo doc --workspace --no-deps
         env: { RUSTDOCFLAGS: "-D warnings" }
       - run: python3 docs-site/gen_tests.py target/test.log target/doc/tests/index.html

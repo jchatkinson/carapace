@@ -1,0 +1,600 @@
+{
+  "id": "plate-shell",
+  "title": "Shell plate",
+  "description": "A 10 m square, 200 mm concrete slab (E 30 GPa, nu 0.2) meshed with N x N ShellMITC4 elements, simply supported on all four edges, under 10 kPa applied as nodal loads. It is solved in one Newton load step (2 iterations), and the timed region is assembly, factorisation and solve. Meshes are 20 x 20, 40 x 40 and 80 x 80. Each node has six DOFs, so this is the largest system per node on the page.",
+  "note": "A shell mesh is a 3D model like the floors and walls PySees builds; the 2D Quad4 panel above is not.",
+  "runs": 5,
+  "warmups": 1,
+  "opensees_runs": 3,
+  "opensees_warmups": 1,
+  "timeout_factor": 25,
+  "min_timeout_s": 2.0,
+  "machine": {
+    "cpu": "AMD Ryzen 7 5700",
+    "threads": 8,
+    "os": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "node": "v24.14.0",
+    "openseespy": "3.8.0",
+    "commit": "ab7d733",
+    "dirty": false,
+    "date": "2026-12-04"
+  },
+  "cases": [
+    {
+      "label": "20 x 20 mesh",
+      "free_dofs": 2563,
+      "elements": 400,
+      "carapace": {
+        "median_ms": 31.1357,
+        "min_ms": 30.6127,
+        "max_ms": 35.5462,
+        "iterations": 2
+      },
+      "carapace_wasm": {
+        "status": "ok",
+        "median_ms": 81.569135,
+        "min_ms": 77.06297599999999,
+        "max_ms": 86.410634,
+        "iterations": 2,
+        "max_relative_difference": 1.6287358894764818e-13
+      },
+      "opensees": [
+        {
+          "solver": "SparseGeneral -piv",
+          "numberer": "Plain",
+          "status": "ok",
+          "median_ms": 180.4768859874457,
+          "min_ms": 177.45343397837132,
+          "max_ms": 184.65319008100778,
+          "iterations": 3,
+          "max_relative_difference": 1.6301460504197515e-13
+        },
+        {
+          "solver": "SparseGeneral -piv",
+          "numberer": "RCM",
+          "status": "ok",
+          "median_ms": 184.9257230060175,
+          "min_ms": 179.64848096016794,
+          "max_ms": 185.91899308376014,
+          "iterations": 3,
+          "max_relative_difference": 1.6301460504197515e-13
+        },
+        {
+          "solver": "SparseGeneral -piv",
+          "numberer": "AMD",
+          "status": "ok",
+          "median_ms": 130.46172901522368,
+          "min_ms": 129.70931502059102,
+          "max_ms": 148.8678699824959,
+          "iterations": 2,
+          "max_relative_difference": 1.6301460504197515e-13
+        },
+        {
+          "solver": "UmfPack",
+          "numberer": "Plain",
+          "status": "ok",
+          "median_ms": 107.30338201392442,
+          "min_ms": 106.76806408446282,
+          "max_ms": 108.51148201618344,
+          "iterations": 2,
+          "max_relative_difference": 1.6301460504197515e-13
+        },
+        {
+          "solver": "UmfPack",
+          "numberer": "RCM",
+          "status": "ok",
+          "median_ms": 113.52482996881008,
+          "min_ms": 110.9821250429377,
+          "max_ms": 117.33063904102892,
+          "iterations": 2,
+          "max_relative_difference": 1.6301460504197515e-13
+        },
+        {
+          "solver": "UmfPack",
+          "numberer": "AMD",
+          "status": "ok",
+          "median_ms": 107.59751300793141,
+          "min_ms": 105.8012250578031,
+          "max_ms": 108.95441402681172,
+          "iterations": 2,
+          "max_relative_difference": 1.6301460504197515e-13
+        },
+        {
+          "solver": "BandGeneral",
+          "numberer": "Plain",
+          "status": "ok",
+          "median_ms": 229.90615596063435,
+          "min_ms": 220.46240395866334,
+          "max_ms": 230.56367097888142,
+          "iterations": 3,
+          "max_relative_difference": 1.6301460504197515e-13
+        },
+        {
+          "solver": "BandGeneral",
+          "numberer": "RCM",
+          "status": "ok",
+          "median_ms": 447.73198396433145,
+          "min_ms": 446.778379031457,
+          "max_ms": 456.17749099619687,
+          "iterations": 3,
+          "max_relative_difference": 1.6301460504197515e-13
+        },
+        {
+          "solver": "ProfileSPD",
+          "numberer": "Plain",
+          "status": "ok",
+          "median_ms": 165.75501603074372,
+          "min_ms": 164.47405505459756,
+          "max_ms": 166.9304840033874,
+          "iterations": 2,
+          "max_relative_difference": 1.6287358894764818e-13
+        },
+        {
+          "solver": "ProfileSPD",
+          "numberer": "RCM",
+          "status": "ok",
+          "median_ms": 244.53401507344097,
+          "min_ms": 243.57197701465338,
+          "max_ms": 244.94727794080973,
+          "iterations": 2,
+          "max_relative_difference": 1.6301460504197515e-13
+        },
+        {
+          "solver": "SparseSPD",
+          "numberer": "Plain",
+          "status": "ok",
+          "median_ms": 82.94861600734293,
+          "min_ms": 81.44909492693841,
+          "max_ms": 83.12845102045685,
+          "iterations": 2,
+          "max_relative_difference": 1.6301460504197515e-13
+        },
+        {
+          "solver": "SparseSPD",
+          "numberer": "RCM",
+          "status": "ok",
+          "median_ms": 83.20224098861217,
+          "min_ms": 82.73658098187298,
+          "max_ms": 83.46556208562106,
+          "iterations": 2,
+          "max_relative_difference": 1.6301460504197515e-13
+        },
+        {
+          "solver": "SparseSPD",
+          "numberer": "AMD",
+          "status": "ok",
+          "median_ms": 84.23707797192037,
+          "min_ms": 84.18044506106526,
+          "max_ms": 86.50793798733503,
+          "iterations": 2,
+          "max_relative_difference": 1.6301460504197515e-13
+        },
+        {
+          "solver": "BandSPD",
+          "numberer": "Plain",
+          "status": "ok",
+          "median_ms": 83.17508490290493,
+          "min_ms": 82.62933802325279,
+          "max_ms": 83.88302207458764,
+          "iterations": 2,
+          "max_relative_difference": 1.6301460504197515e-13
+        },
+        {
+          "solver": "BandSPD",
+          "numberer": "RCM",
+          "status": "ok",
+          "median_ms": 120.69099803920835,
+          "min_ms": 120.50137005280703,
+          "max_ms": 123.57056397013366,
+          "iterations": 2,
+          "max_relative_difference": 1.6301460504197515e-13
+        },
+        {
+          "solver": "SparseSYM",
+          "numberer": "Plain",
+          "status": "ok",
+          "median_ms": 83.61924602650106,
+          "min_ms": 82.90604897774756,
+          "max_ms": 85.77569993212819,
+          "iterations": 2,
+          "max_relative_difference": 1.6301460504197515e-13
+        },
+        {
+          "solver": "SparseSYM",
+          "numberer": "RCM",
+          "status": "ok",
+          "median_ms": 85.59546200558543,
+          "min_ms": 84.35876399744302,
+          "max_ms": 86.93210605997592,
+          "iterations": 2,
+          "max_relative_difference": 1.6301460504197515e-13
+        },
+        {
+          "solver": "SparseSYM",
+          "numberer": "AMD",
+          "status": "ok",
+          "median_ms": 88.18875497672707,
+          "min_ms": 86.95507701486349,
+          "max_ms": 88.80382706411183,
+          "iterations": 2,
+          "max_relative_difference": 1.6301460504197515e-13
+        }
+      ]
+    },
+    {
+      "label": "40 x 40 mesh",
+      "free_dofs": 9923,
+      "elements": 1600,
+      "carapace": {
+        "median_ms": 194.7977,
+        "min_ms": 191.5848,
+        "max_ms": 199.4679,
+        "iterations": 3
+      },
+      "carapace_wasm": {
+        "status": "ok",
+        "median_ms": 329.01227,
+        "min_ms": 327.00194999999997,
+        "max_ms": 334.98931300000004,
+        "iterations": 3,
+        "max_relative_difference": 2.0922376873985822e-13
+      },
+      "opensees": [
+        {
+          "solver": "SparseGeneral -piv",
+          "numberer": "Plain",
+          "status": "ok",
+          "median_ms": 1312.4280779156834,
+          "min_ms": 1308.317783055827,
+          "max_ms": 1352.9814049834386,
+          "iterations": 3,
+          "max_relative_difference": 2.0922376873985822e-13
+        },
+        {
+          "solver": "SparseGeneral -piv",
+          "numberer": "RCM",
+          "status": "ok",
+          "median_ms": 1234.7183569800109,
+          "min_ms": 1230.4419639986008,
+          "max_ms": 1237.7838320098817,
+          "iterations": 3,
+          "max_relative_difference": 2.0922376873985822e-13
+        },
+        {
+          "solver": "SparseGeneral -piv",
+          "numberer": "AMD",
+          "status": "ok",
+          "median_ms": 1283.174923970364,
+          "min_ms": 1280.9147039661184,
+          "max_ms": 1287.301932927221,
+          "iterations": 3,
+          "max_relative_difference": 2.0922376873985822e-13
+        },
+        {
+          "solver": "UmfPack",
+          "numberer": "Plain",
+          "status": "ok",
+          "median_ms": 599.6076349401847,
+          "min_ms": 589.8519220063463,
+          "max_ms": 603.1725610373542,
+          "iterations": 2,
+          "max_relative_difference": 2.0922376873985822e-13
+        },
+        {
+          "solver": "UmfPack",
+          "numberer": "RCM",
+          "status": "ok",
+          "median_ms": 604.2464299825951,
+          "min_ms": 601.7977209994569,
+          "max_ms": 605.6276829913259,
+          "iterations": 2,
+          "max_relative_difference": 2.0922376873985822e-13
+        },
+        {
+          "solver": "UmfPack",
+          "numberer": "AMD",
+          "status": "ok",
+          "median_ms": 657.6219729613513,
+          "min_ms": 649.6603479608893,
+          "max_ms": 659.0948139782995,
+          "iterations": 2,
+          "max_relative_difference": 2.0922376873985822e-13
+        },
+        {
+          "solver": "BandGeneral",
+          "numberer": "Plain",
+          "status": "ok",
+          "median_ms": 2315.5993920518085,
+          "min_ms": 2314.6146159851924,
+          "max_ms": 2320.2946570236236,
+          "iterations": 3,
+          "max_relative_difference": 2.0922376873985822e-13
+        },
+        {
+          "solver": "BandGeneral",
+          "numberer": "RCM",
+          "status": "timeout",
+          "limit_ms": 4869.9425
+        },
+        {
+          "solver": "ProfileSPD",
+          "numberer": "Plain",
+          "status": "ok",
+          "median_ms": 1876.230408088304,
+          "min_ms": 1868.0578209459782,
+          "max_ms": 1882.6944240136072,
+          "iterations": 2,
+          "max_relative_difference": 2.0940335995766066e-13
+        },
+        {
+          "solver": "ProfileSPD",
+          "numberer": "RCM",
+          "status": "timeout",
+          "limit_ms": 4869.9425
+        },
+        {
+          "solver": "SparseSPD",
+          "numberer": "Plain",
+          "status": "ok",
+          "median_ms": 727.9763648984954,
+          "min_ms": 720.5685580847785,
+          "max_ms": 732.5837629614398,
+          "iterations": 3,
+          "max_relative_difference": 2.0922376873985822e-13
+        },
+        {
+          "solver": "SparseSPD",
+          "numberer": "RCM",
+          "status": "ok",
+          "median_ms": 714.2309310147539,
+          "min_ms": 699.8895650031045,
+          "max_ms": 718.32755592186,
+          "iterations": 3,
+          "max_relative_difference": 2.0922376873985822e-13
+        },
+        {
+          "solver": "SparseSPD",
+          "numberer": "AMD",
+          "status": "ok",
+          "median_ms": 740.6612229533494,
+          "min_ms": 737.3535949736834,
+          "max_ms": 752.2385749034584,
+          "iterations": 3,
+          "max_relative_difference": 2.0922376873985822e-13
+        },
+        {
+          "solver": "BandSPD",
+          "numberer": "Plain",
+          "status": "ok",
+          "median_ms": 531.0736999381334,
+          "min_ms": 526.2120859697461,
+          "max_ms": 537.6630859682336,
+          "iterations": 2,
+          "max_relative_difference": 2.0922376873985822e-13
+        },
+        {
+          "solver": "BandSPD",
+          "numberer": "RCM",
+          "status": "ok",
+          "median_ms": 1324.9109419994056,
+          "min_ms": 1318.8778649782762,
+          "max_ms": 1340.6563369790092,
+          "iterations": 2,
+          "max_relative_difference": 2.0922376873985822e-13
+        },
+        {
+          "solver": "SparseSYM",
+          "numberer": "Plain",
+          "status": "ok",
+          "median_ms": 722.1458790590987,
+          "min_ms": 718.3459680527449,
+          "max_ms": 725.9280640864745,
+          "iterations": 3,
+          "max_relative_difference": 2.0922376873985822e-13
+        },
+        {
+          "solver": "SparseSYM",
+          "numberer": "RCM",
+          "status": "ok",
+          "median_ms": 705.2886390592903,
+          "min_ms": 701.9064689520746,
+          "max_ms": 707.8751450171694,
+          "iterations": 3,
+          "max_relative_difference": 2.0922376873985822e-13
+        },
+        {
+          "solver": "SparseSYM",
+          "numberer": "AMD",
+          "status": "ok",
+          "median_ms": 733.9184859301895,
+          "min_ms": 732.2494969703257,
+          "max_ms": 734.1058559250087,
+          "iterations": 3,
+          "max_relative_difference": 2.0922376873985822e-13
+        }
+      ]
+    },
+    {
+      "label": "80 x 80 mesh",
+      "free_dofs": 39043,
+      "elements": 6400,
+      "carapace": {
+        "median_ms": 1021.3273,
+        "min_ms": 1002.6875,
+        "max_ms": 1049.2421,
+        "iterations": 3
+      },
+      "carapace_wasm": {
+        "status": "ok",
+        "median_ms": 1573.815913,
+        "min_ms": 1562.110971,
+        "max_ms": 1583.076887,
+        "iterations": 3,
+        "max_relative_difference": 1.83478591191469e-13
+      },
+      "opensees": [
+        {
+          "solver": "SparseGeneral -piv",
+          "numberer": "Plain",
+          "status": "ok",
+          "median_ms": 10097.601430024952,
+          "min_ms": 10091.767312027514,
+          "max_ms": 10124.888292048126,
+          "iterations": 3,
+          "max_relative_difference": 1.83657420227718e-13
+        },
+        {
+          "solver": "SparseGeneral -piv",
+          "numberer": "RCM",
+          "status": "ok",
+          "median_ms": 9174.04065001756,
+          "min_ms": 9098.617845098488,
+          "max_ms": 9276.871536043473,
+          "iterations": 3,
+          "max_relative_difference": 1.83478591191469e-13
+        },
+        {
+          "solver": "SparseGeneral -piv",
+          "numberer": "AMD",
+          "status": "ok",
+          "median_ms": 11439.130877959542,
+          "min_ms": 11430.981901008636,
+          "max_ms": 11542.90670400951,
+          "iterations": 3,
+          "max_relative_difference": 1.83657420227718e-13
+        },
+        {
+          "solver": "UmfPack",
+          "numberer": "Plain",
+          "status": "ok",
+          "median_ms": 3763.0166619783267,
+          "min_ms": 3743.6697740340605,
+          "max_ms": 3770.624266937375,
+          "iterations": 2,
+          "max_relative_difference": 1.83657420227718e-13
+        },
+        {
+          "solver": "UmfPack",
+          "numberer": "RCM",
+          "status": "ok",
+          "median_ms": 3860.905266017653,
+          "min_ms": 3856.254338985309,
+          "max_ms": 3963.1466190330684,
+          "iterations": 2,
+          "max_relative_difference": 1.83657420227718e-13
+        },
+        {
+          "solver": "UmfPack",
+          "numberer": "AMD",
+          "status": "ok",
+          "median_ms": 4448.408788070083,
+          "min_ms": 4444.515640032478,
+          "max_ms": 4469.213703996502,
+          "iterations": 2,
+          "max_relative_difference": 1.83478591191469e-13
+        },
+        {
+          "solver": "BandGeneral",
+          "numberer": "Plain",
+          "status": "timeout",
+          "limit_ms": 25533.182500000003
+        },
+        {
+          "solver": "BandGeneral",
+          "numberer": "RCM",
+          "status": "timeout",
+          "limit_ms": 25533.182500000003
+        },
+        {
+          "solver": "ProfileSPD",
+          "numberer": "Plain",
+          "status": "timeout",
+          "limit_ms": 25533.182500000003
+        },
+        {
+          "solver": "ProfileSPD",
+          "numberer": "RCM",
+          "status": "timeout",
+          "limit_ms": 25533.182500000003
+        },
+        {
+          "solver": "SparseSPD",
+          "numberer": "Plain",
+          "status": "ok",
+          "median_ms": 5730.252953013405,
+          "min_ms": 5663.8391960877925,
+          "max_ms": 5734.834118979052,
+          "iterations": 3,
+          "max_relative_difference": 1.83657420227718e-13
+        },
+        {
+          "solver": "SparseSPD",
+          "numberer": "RCM",
+          "status": "ok",
+          "median_ms": 4527.524856035598,
+          "min_ms": 4483.773748972453,
+          "max_ms": 4535.342896007933,
+          "iterations": 3,
+          "max_relative_difference": 1.83478591191469e-13
+        },
+        {
+          "solver": "SparseSPD",
+          "numberer": "AMD",
+          "status": "ok",
+          "median_ms": 4613.410735037178,
+          "min_ms": 4605.5256420513615,
+          "max_ms": 4634.860440972261,
+          "iterations": 3,
+          "max_relative_difference": 1.83478591191469e-13
+        },
+        {
+          "solver": "BandSPD",
+          "numberer": "Plain",
+          "status": "ok",
+          "median_ms": 8016.543705016375,
+          "min_ms": 7931.736405007541,
+          "max_ms": 8043.229467002675,
+          "iterations": 3,
+          "max_relative_difference": 1.83478591191469e-13
+        },
+        {
+          "solver": "BandSPD",
+          "numberer": "RCM",
+          "status": "timeout",
+          "limit_ms": 25533.182500000003
+        },
+        {
+          "solver": "SparseSYM",
+          "numberer": "Plain",
+          "status": "ok",
+          "median_ms": 5709.335202933289,
+          "min_ms": 5701.451663975604,
+          "max_ms": 5718.035209109075,
+          "iterations": 3,
+          "max_relative_difference": 1.83657420227718e-13
+        },
+        {
+          "solver": "SparseSYM",
+          "numberer": "RCM",
+          "status": "ok",
+          "median_ms": 4548.689060960896,
+          "min_ms": 4474.697545985691,
+          "max_ms": 4557.132359943353,
+          "iterations": 3,
+          "max_relative_difference": 1.83478591191469e-13
+        },
+        {
+          "solver": "SparseSYM",
+          "numberer": "AMD",
+          "status": "ok",
+          "median_ms": 4741.865194984712,
+          "min_ms": 4692.847048048861,
+          "max_ms": 4801.869736984372,
+          "iterations": 3,
+          "max_relative_difference": 1.83478591191469e-13
+        }
+      ]
+    }
+  ]
+}
