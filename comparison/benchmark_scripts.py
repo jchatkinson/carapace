@@ -16,6 +16,7 @@ from pathlib import Path
 
 import opensees_frame
 import opensees_panel
+import opensees_plate
 import opensees_scaling
 
 # One representative case per benchmark (its smallest); the image shows the shape and the loads, not the size.
@@ -23,6 +24,7 @@ CASES = {
     "frame-nonlinear": (opensees_scaling, {"stories": 20, "bays": 4, "steps": 1}),
     "frame-elastic": (opensees_frame, {"stories": 30, "bays": 4, "steps": 1}),
     "panel-quad4": (opensees_panel, {"n": 40}),
+    "plate-shell": (opensees_plate, {"n": 20}),
 }
 
 

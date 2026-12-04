@@ -210,6 +210,7 @@ def bench_section(b):
 PICTURES = {
     "frame-nonlinear": "The Small frame (20 x 4) in PySees: Steel02 fibre beam-columns, fixed base, lateral loads on the left column line.",
     "frame-elastic": "The Small frame (30 x 4) in PySees: elastic beam-columns, fixed base, lateral loads on the left column line.",
+    "plate-shell": "The 20 x 20 mesh in PySees: ShellMITC4 elements, simply supported edges, a nodal load on every node.",
     "panel-quad4": "The 40 x 40 mesh in PySees, clamped on the left edge with a downward load on each right-edge node. PySees has no "
                    "2D Quad4 element yet, so the picture draws the same mesh as flat shells; the benchmark solves Quad4s.",
 }
@@ -224,17 +225,28 @@ def picture(b):
 
 
 def machine_block(benchmarks):
-    metas = {json.dumps(b["machine"], sort_keys=True): b["machine"] for b in benchmarks}
+    """One block per machine and toolchain; benchmarks run at different commits share it and list their commits."""
+    run_keys = ("commit", "dirty", "date")
+    groups = {}
+    for b in benchmarks:
+        m = b["machine"]
+        env = json.dumps({k: v for k, v in m.items() if k not in run_keys}, sort_keys=True)
+        runs = groups.setdefault(env, (m, {}))[1]
+        runs.setdefault(tuple(m.get(k) for k in run_keys), []).append(b["title"])
     out = []
-    for m in metas.values():
-        dirty = " (with uncommitted changes)" if m.get("dirty") else ""
+    for m, runs in groups.values():
+        lines = []
+        for (commit, dirty, date), titles in runs.items():
+            which = f" ({html.escape(', '.join(titles))})" if len(runs) > 1 else ""
+            lines.append(f"commit <code>{html.escape(commit)}</code>{' (with uncommitted changes)' if dirty else ''}, "
+                         f"run {html.escape(date)}{which}")
         out.append("<div class=machine><dl>"
                    f"<dt>CPU</dt><dd>{html.escape(m['cpu'])}, {m['threads']} threads</dd>"
                    f"<dt>OS</dt><dd>{html.escape(m['os'])}</dd>"
                    f"<dt>Rust</dt><dd>{html.escape(m['rustc'])}</dd>"
                    f"<dt>Wasm runtime</dt><dd>Node {html.escape(m['node'])}</dd>"
                    f"<dt>OpenSees</dt><dd>OpenSeesPy {html.escape(m['openseespy'])}</dd>"
-                   f"<dt>Carapace</dt><dd>commit <code>{html.escape(m['commit'])}</code>{dirty}, run {html.escape(m['date'])}</dd>"
+                   f"<dt>Carapace</dt><dd>{'<br>'.join(lines)}</dd>"
                    "</dl></div>")
     return "".join(out)
 
@@ -272,8 +284,8 @@ def render(benchmarks):
             "<section id=limitations><h2>Limitations</h2><ul class=method>"
             "<li>The runs are from one machine, not CI, and times elsewhere will be different. Compare the ratios between engines, "
             "not the absolute numbers.</li>"
-            "<li>There are only three models, all 2D and static: nonlinear fibre frames, elastic frames and an elastic Quad4 "
-            "panel. Dynamics, 3D models, shells and other materials aren&rsquo;t benchmarked here.</li>"
+            "<li>There are only four models, all static: nonlinear fibre frames, elastic frames and an elastic Quad4 panel "
+            "(2D), and an elastic shell plate (3D). Dynamics, 3D frames and other materials aren&rsquo;t benchmarked here.</li>"
             "<li>Carapace runs on one thread. OpenSees runs through OpenSeesPy, so its times include a little Python "
             "overhead on every step.</li>"
             "<li>Carapace-Wasm runs under Node, not in a browser, with one <code>advance(1)</code> call per step. A "
