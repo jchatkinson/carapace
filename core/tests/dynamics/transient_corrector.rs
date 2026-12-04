@@ -227,3 +227,73 @@ fn newton_corrector_gives_a_different_displacement_than_algorithm_linear_once_yi
         relative_diff * 100.0
     );
 }
+
+/// A failed `TransientAnalysis::step` must leave no trace. The step rolls back by restoring the node
+/// displacements, velocities and accelerations rather than cloning the domain, because element and
+/// material state only change on commit. An `ElasticPP` SDOF is driven past yield, then one step is
+/// forced to fail (one Newton iteration never self-certifies) mid-run. From then on it must match a run
+/// that never attempted that step, bit for bit: time, displacement, velocity, acceleration and spring force.
+#[test]
+fn failed_transient_step_after_yielding_rolls_back_exactly() {
+    let newton = Algorithm::Newton {
+        tangent: TangentStrategy::Current,
+        line_search: None,
+    };
+    let converging = ConvergenceTest::NormUnbalance {
+        tol: 1e-9,
+        max_iter: 50,
+    };
+    let build = || {
+        let mut domain = Domain::new();
+        let ground = domain.add_node(Node::new([0.0, 0.0]).fix(0).fix(1).fix(2));
+        let mass_node = domain.add_node(Node::new([1.0, 0.0]).fix(1).fix(2).with_mass(0, 1.0));
+        let spring = domain.add_element(Element::ZeroLength(
+            ZeroLength::new(ground, mass_node).with_material(0, Material::elastic_pp(100.0, 0.01)),
+        ));
+        domain.load_node(mass_node, 0, 20.0); // grows with time; yields within a few steps
+        let analysis = TransientAnalysis::new(domain, RayleighDamping::new(0.1, 0.0), 0.01)
+            .expect("well-posed")
+            .with_algorithm(newton, converging);
+        (analysis, mass_node, spring)
+    };
+    let (mut interrupted, node, spring) = build();
+    let (mut reference, _, _) = build();
+    for _ in 0..20 {
+        interrupted.step().expect("converges");
+        reference.step().expect("converges");
+    }
+    assert!(
+        interrupted.domain().element_local_force(spring)[0].abs() >= 1.0 - 1e-12,
+        "setup should have yielded the spring"
+    );
+    let failing = ConvergenceTest::NormUnbalance {
+        tol: 1e-9,
+        max_iter: 1,
+    };
+    interrupted = interrupted.with_algorithm(newton, failing);
+    assert!(
+        interrupted.step().is_err(),
+        "one Newton iteration cannot converge"
+    );
+    interrupted = interrupted.with_algorithm(newton, converging);
+    for step in 0..20 {
+        interrupted.step().expect("converges");
+        reference.step().expect("converges");
+        let state = |a: &TransientAnalysis| {
+            let n = a.domain().node(node);
+            [
+                a.time(),
+                n.displacement[0],
+                n.velocity[0],
+                n.acceleration[0],
+                a.domain().element_local_force(spring)[0],
+            ]
+            .map(f64::to_bits)
+        };
+        assert_eq!(
+            state(&interrupted),
+            state(&reference),
+            "step {step} after the failed one"
+        );
+    }
+}

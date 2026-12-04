@@ -21,6 +21,9 @@
 //!   --drifts <list>          Comma-separated roof drift amplitudes in % (default 0.25,0.5,1,2)
 //!   --materials <02|01>      Concrete02/Steel02 (default) or Concrete01/Steel01
 //!   --3d                     3D frame
+//!   --transient              2D frame under a synthetic ground motion instead (Newmark, Newton)
+//!   --duration <f64>         Ground-motion duration in s for --transient (default 10, dt 0.01)
+//!   --arclength              2D pushover under arc-length control to --drifts' last value instead
 //!   --json                   Machine-readable output
 
 use std::collections::HashMap;
@@ -28,11 +31,13 @@ use std::env;
 use std::time::Instant;
 
 use carapace_core::analysis::{
-    Algorithm, AnalysisBuilder, ConstraintHandler, ConvergenceTest, Integrator, TangentStrategy,
+    Algorithm, AnalysisBuilder, ArcLength, ArcScales, ConstraintHandler, ConvergenceTest,
+    DisplacementTarget, GroundMotion, Integrator, RayleighDamping, TangentStrategy,
+    TransientAnalysis,
 };
 use carapace_core::model::{
     BeamIntegration, DispBeamColumn, DispBeamColumn3, Domain, Domain3, Element, Element3, Fiber,
-    Fiber3, Material, Node, Node3,
+    Fiber3, LoadSeries, Material, Node, Node3,
 };
 
 struct Config {
@@ -44,6 +49,9 @@ struct Config {
     drifts: Vec<f64>,
     materials01: bool,
     three_d: bool,
+    transient: bool,
+    duration: f64,
+    arclength: bool,
     json: bool,
 }
 
@@ -57,6 +65,9 @@ fn parse_args() -> Config {
         drifts: vec![0.25, 0.5, 1.0, 2.0],
         materials01: false,
         three_d: false,
+        transient: false,
+        duration: 10.0,
+        arclength: false,
         json: false,
     };
     let args: Vec<String> = env::args().skip(1).collect();
@@ -76,9 +87,12 @@ fn parse_args() -> Config {
                     .collect()
             }
             "--materials" => c.materials01 = value() == "01",
-            "--json" | "--3d" => {
+            "--duration" => c.duration = value().parse().expect("duration"),
+            "--json" | "--3d" | "--transient" | "--arclength" => {
                 c.json |= args[i] == "--json";
                 c.three_d |= args[i] == "--3d";
+                c.transient |= args[i] == "--transient";
+                c.arclength |= args[i] == "--arclength";
                 i += 1;
                 continue;
             }
@@ -194,6 +208,8 @@ fn main() {
             let mut node = Node::new([b as f64 * l_bay, s as f64 * h_story]);
             if s == 0 {
                 node = node.fix(0).fix(1).fix(2);
+            } else if c.transient {
+                node = node.with_mass(0, 50.0).with_mass(1, 50.0); // tonnes (N, mm, s)
             }
             nodes.insert((s, b), domain.add_node(node));
         }
@@ -223,10 +239,32 @@ fn main() {
         }
     }
     for s in 1..=c.stories {
-        domain.load_node(nodes[&(s, 0)], 0, 1000.0 * s as f64);
+        if c.transient {
+            // Gravity from the floor masses, applied statically before the ground motion.
+            for b in 0..=c.bays {
+                domain.load_node(nodes[&(s, b)], 1, -50.0 * 9806.65);
+            }
+        } else {
+            domain.load_node(nodes[&(s, 0)], 0, 1000.0 * s as f64);
+        }
     }
     let roof = nodes[&(c.stories, 0)];
     let height = c.stories as f64 * h_story;
+    if c.transient {
+        return run_transient(&c, domain, roof, elements, fibers_per_section, setup_start);
+    }
+    if c.arclength {
+        let target = c.drifts.last().expect("drifts") / 100.0 * height;
+        return run_arclength(
+            &c,
+            domain,
+            roof,
+            target,
+            elements,
+            fibers_per_section,
+            setup_start,
+        );
+    }
 
     // Quarter cycles: 0 -> +a, +a -> 0, 0 -> -a, -a -> 0 for each amplitude.
     let mut quarters = Vec::new();
@@ -429,4 +467,150 @@ fn report(
         );
         println!("peak load factor {peak:.6e}, fingerprint {fingerprint:016x}");
     }
+}
+
+/// A synthetic accelerogram (mm/s^2, dt 0.01 s): five sines from 0.7 to 5 Hz under a build-up, strong-motion
+/// and decay envelope, scaled to a 0.4 g peak.
+fn ground_motion(duration: f64) -> LoadSeries {
+    let dt = 0.01;
+    let n = (duration / dt).round() as usize + 1;
+    let times: Vec<f64> = (0..n).map(|k| k as f64 * dt).collect();
+    let raw: Vec<f64> = times
+        .iter()
+        .map(|&t| {
+            let envelope = (t / 2.0).min(1.0) * (-(t - 0.6 * duration).max(0.0) / 2.0).exp();
+            let sum: f64 = [(0.7, 0.0), (1.3, 1.1), (2.1, 2.3), (3.4, 0.4), (5.0, 1.7)]
+                .iter()
+                .map(|&(f, phase)| (std::f64::consts::TAU * f * t + phase).sin() / f.sqrt())
+                .sum();
+            envelope * sum
+        })
+        .collect();
+    let peak = raw.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    let factors = raw.iter().map(|v| v / peak * 0.4 * 9806.65).collect();
+    LoadSeries::Path { times, factors }
+}
+
+/// `--transient`: gravity applied statically and held, then Newmark (average acceleration) with Newton
+/// iterations and mass-proportional damping (with stiffness-proportional damping on the current tangent,
+/// Newton stalls once the concrete cracks); the fingerprint covers the roof displacement after every step.
+fn run_transient(
+    c: &Config,
+    domain: Domain,
+    roof: carapace_core::model::NodeId,
+    elements: usize,
+    fibers_per_section: usize,
+    setup_start: Instant,
+) {
+    let dt = 0.01;
+    let mut gravity = AnalysisBuilder::new()
+        .constraint_handler(ConstraintHandler::Plain)
+        .integrator(Integrator::LoadControl { increment: 0.1 })
+        .algorithm(Algorithm::Newton {
+            tangent: TangentStrategy::Current,
+            line_search: None,
+        })
+        .test(ConvergenceTest::NormDispIncr {
+            tol: 1e-8,
+            max_iter: 50,
+        })
+        .build(domain);
+    for _ in 0..10 {
+        gravity.step().expect("gravity step failed to converge");
+    }
+    let mut domain = gravity.into_domain();
+    domain.hold_pattern_constant(domain.default_pattern(), 1.0);
+    let mut analysis = TransientAnalysis::new(domain, RayleighDamping::new(0.3, 0.0), dt)
+        .expect("transient analysis")
+        .with_algorithm(
+            Algorithm::Newton {
+                tangent: TangentStrategy::Current,
+                line_search: None,
+            },
+            ConvergenceTest::NormDispIncr {
+                tol: 1e-6,
+                max_iter: 50,
+            },
+        )
+        .with_ground_motion(GroundMotion::new(0, ground_motion(c.duration)));
+    let setup_ms = setup_start.elapsed().as_secs_f64() * 1000.0;
+    let steps = (c.duration / dt).round() as usize;
+    let (mut history, mut iterations) = (Vec::with_capacity(steps), 0);
+    let solve_start = Instant::now();
+    for _ in 0..steps {
+        let result = analysis.step().expect("step failed to converge");
+        iterations += result.iterations;
+        history.push(analysis.domain().node(roof).displacement[0]);
+    }
+    let solve_ms = solve_start.elapsed().as_secs_f64() * 1000.0;
+    report(
+        c,
+        elements,
+        fibers_per_section,
+        iterations,
+        setup_ms,
+        solve_ms,
+        &history,
+    );
+}
+
+/// `--arclength`: the lateral load pattern under adaptive arc-length control until the roof reaches
+/// `target`, landing on it exactly; the fingerprint covers every accepted load factor.
+fn run_arclength(
+    c: &Config,
+    domain: Domain,
+    roof: carapace_core::model::NodeId,
+    target: f64,
+    elements: usize,
+    fibers_per_section: usize,
+    setup_start: Instant,
+) {
+    let mut arc = ArcLength::adaptive(1.0, 0.01, 2.0, ArcScales::Auto { load: 5.0 });
+    arc.stop.displacement = Some(DisplacementTarget {
+        node: roof,
+        dof: 0,
+        value: target,
+        exact: true,
+    });
+    arc.stop.max_steps = Some(2000);
+    let mut analysis = AnalysisBuilder::new()
+        .constraint_handler(ConstraintHandler::Plain)
+        .integrator(Integrator::ArcLength(arc))
+        .algorithm(Algorithm::Newton {
+            tangent: TangentStrategy::Current,
+            line_search: None,
+        })
+        .test(ConvergenceTest::Combined {
+            force_tol: 1e-2,
+            moment_tol: 10.0,
+            relative_tol: 1e-9,
+            displacement_tol: None,
+            max_iter: 30,
+        })
+        .build(domain);
+    let setup_ms = setup_start.elapsed().as_secs_f64() * 1000.0;
+    let (mut load_factors, mut iterations) = (Vec::new(), 0);
+    let solve_start = Instant::now();
+    loop {
+        match analysis.step() {
+            Ok(result) => {
+                iterations += result.iterations;
+                load_factors.push(result.load_factor);
+                if result.arc.as_ref().is_some_and(|info| info.stop.is_some()) {
+                    break;
+                }
+            }
+            Err(e) => panic!("arc-length step failed: {e:?}"),
+        }
+    }
+    let solve_ms = solve_start.elapsed().as_secs_f64() * 1000.0;
+    report(
+        c,
+        elements,
+        fibers_per_section,
+        iterations,
+        setup_ms,
+        solve_ms,
+        &load_factors,
+    );
 }

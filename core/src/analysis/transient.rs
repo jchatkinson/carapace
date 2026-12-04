@@ -270,15 +270,16 @@ where
     /// `GroundMotion`'s effective inertial force at `time` (`ground_force`).
     ///
     /// On failure, the domain and `time`/`step_count` are restored to their
-    /// state before this call — same reasoning as `Analysis::step`.
+    /// state before this call — same reasoning as `Analysis::step`. Element and material state only
+    /// changes on `commit`, so the node kinematics are the whole rollback point: no domain clone.
     pub fn step(&mut self) -> Result<TransientStepResult, AnalysisError> {
-        let snapshot = self.domain.clone();
+        let snapshot = self.domain.kinematics();
         let (snapshot_time, snapshot_step_count) = (self.time, self.step_count);
 
         let result = self.try_step();
 
         if result.is_err() {
-            self.domain = snapshot;
+            self.domain.restore_kinematics(&snapshot);
             self.time = snapshot_time;
             self.step_count = snapshot_step_count;
         } else {

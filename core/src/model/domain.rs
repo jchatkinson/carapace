@@ -272,6 +272,25 @@ where
         }
     }
 
+    /// Every node's `[displacement, velocity, acceleration]`, in storage order: what a transient step
+    /// changes before `commit`, so with `restore_kinematics` the rollback point for one (see
+    /// `displacements`).
+    pub(crate) fn kinematics(&self) -> Vec<[[f64; NDOF]; 3]> {
+        self.nodes
+            .values()
+            .map(|node| [node.displacement, node.velocity, node.acceleration])
+            .collect()
+    }
+
+    /// Puts back the state saved by `kinematics`, with no node added or removed since.
+    pub(crate) fn restore_kinematics(&mut self, saved: &[[[f64; NDOF]; 3]]) {
+        debug_assert_eq!(saved.len(), self.nodes.len());
+        for (node, &[displacement, velocity, acceleration]) in self.nodes.values_mut().zip(saved) {
+            (node.displacement, node.velocity, node.acceleration) =
+                (displacement, velocity, acceleration);
+        }
+    }
+
     pub fn node(&self, id: NId) -> &Node<NDIM, NDOF> {
         &self.nodes[id]
     }

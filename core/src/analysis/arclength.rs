@@ -529,7 +529,9 @@ where
         }
         config.validate_with(&self.algorithm, &self.test)?;
 
-        let snapshot = self.domain.clone();
+        // Element and material state only changes on commit, so displacements are the whole
+        // rollback point: no domain clone.
+        let snapshot = self.domain.displacements();
         let snapshot_arc = self.arc.clone();
         let (snapshot_step_count, snapshot_load_factor) = (self.step_count, self.load_factor);
 
@@ -540,7 +542,7 @@ where
                 Ok(step)
             }
             Err(error) => {
-                self.domain = snapshot;
+                self.domain.restore_displacements(&snapshot);
                 self.arc = snapshot_arc;
                 self.step_count = snapshot_step_count;
                 self.load_factor = snapshot_load_factor;
@@ -625,7 +627,19 @@ where
             predictor: &predictor,
         };
 
-        let start = self.domain.clone();
+        // The rollback point for every attempt and retake (displacements are all an attempt changes),
+        // and the stop criteria's values at the start of the step.
+        let start = self.domain.displacements();
+        let stop_criteria = &config.stop;
+        let displacement_before = stop_criteria
+            .displacement
+            .as_ref()
+            .map(|target| self.domain.node(target.node).displacement[target.dof]);
+        let limit_before = stop_criteria.material_limit.as_ref().map(|target| {
+            self.domain
+                .controlling_limit_utilization(&target.limits)
+                .map_or(0.0, |(_, utilization, _)| utilization)
+        });
         let mut radius = state
             .next_radius
             .clamp(config.min_radius, config.max_radius);
@@ -646,7 +660,7 @@ where
             match outcome {
                 Ok(accepted) => break accepted,
                 Err(failure) => {
-                    self.domain = start.clone();
+                    self.domain.restore_displacements(&start);
                     let exhausted = retries >= config.max_retries || radius <= config.min_radius;
                     if exhausted {
                         return Err(AnalysisError::CutbacksExhausted {
@@ -668,12 +682,11 @@ where
 
         // Stop criteria, with optional exact landing on a bracketed target.
         let mut stop = None;
-        let stop_criteria = &config.stop;
         if let Some(target) = stop_criteria.displacement {
             let eq_value = |domain: &Domain<NDIM, NDOF, NId, E>| {
                 domain.node(target.node).displacement[target.dof]
             };
-            let before = start.node(target.node).displacement[target.dof];
+            let before = displacement_before.expect("read above");
             let after = eq_value(&self.domain);
             if brackets(before, after, target.value) {
                 let landed = target.exact
@@ -740,7 +753,7 @@ where
                         .controlling_limit_utilization(&limits)
                         .map_or(0.0, |(_, utilization, _)| utilization)
                 };
-                let before = value_of(&start, lambda_n);
+                let before = limit_before.expect("read above");
                 let after = value_of(&self.domain, self.load_factor);
                 if brackets(before, after, 1.0) {
                     let landed = target.exact
@@ -1013,7 +1026,7 @@ where
     #[allow(clippy::too_many_arguments)]
     fn land_exactly(
         &mut self,
-        start: &Domain<NDIM, NDOF, NId, E>,
+        start: &[[f64; NDOF]],
         state: &ArcState,
         config: &ArcLength<NId>,
         context: &StepContext<'_>,
@@ -1043,7 +1056,7 @@ where
     #[allow(clippy::too_many_arguments)]
     fn land_exactly_on_load(
         &mut self,
-        start: &Domain<NDIM, NDOF, NId, E>,
+        start: &[[f64; NDOF]],
         state: &ArcState,
         config: &ArcLength<NId>,
         context: &StepContext<'_>,
@@ -1072,7 +1085,7 @@ where
     #[allow(clippy::too_many_arguments)]
     fn retake_until(
         &mut self,
-        start: &Domain<NDIM, NDOF, NId, E>,
+        start: &[[f64; NDOF]],
         state: &ArcState,
         config: &ArcLength<NId>,
         context: &StepContext<'_>,
@@ -1088,7 +1101,7 @@ where
         if (after - target).abs() <= tolerance {
             return true;
         }
-        let bracket_domain = self.domain.clone();
+        let bracket = self.domain.displacements();
         let bracket_lambda = self.load_factor;
 
         // f(s) = value(s) - target, bracketed on [0, s_used].
@@ -1102,7 +1115,7 @@ where
             if !(s.is_finite() && s > 0.0) {
                 break;
             }
-            self.domain = start.clone();
+            self.domain.restore_displacements(start);
             let mut retake_factorizations = 0;
             let Ok(retaken) = attempt(
                 &mut self.domain,
@@ -1142,7 +1155,7 @@ where
                 last_side = Some(false);
             }
         }
-        self.domain = bracket_domain;
+        self.domain.restore_displacements(&bracket);
         self.load_factor = bracket_lambda;
         false
     }

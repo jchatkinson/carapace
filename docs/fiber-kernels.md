@@ -58,7 +58,7 @@ section-kernel ns per fiber evaluation, or solve time.
 | 3D RC section, 112 `Concrete01` + 12 `Steel01` fibers | 16.0 ns | 6.0 ns | 2.67x | 20.6 ns | 13.5 ns | 1.53x |
 | 2D RC frame 5x3, 35 elements, `02` materials | 144 ms | 85.1 ms | 1.69x | 198 ms | 140 ms | 1.41x |
 | 2D RC frame 5x3, 35 elements, `01` materials | 116 ms | 59.2 ms | 1.97x | 159 ms | 105 ms | 1.51x |
-| 2D RC frame 10x4, 84 elements, `02` materials | 415 ms | 258 ms | 1.61x | 529 ms | 356 ms | 1.49x |
+| 2D RC frame 10x4, 90 elements, `02` materials | 415 ms | 258 ms | 1.61x | 529 ms | 356 ms | 1.49x |
 | 3D RC frame 3 stories, 2x2 bays, 63 elements, `02` materials | 1191 ms | 834 ms | 1.43x | 1522 ms | 1040 ms | 1.46x |
 | 3D RC frame 3 stories, 2x2 bays, 63 elements, `01` materials | 995 ms | 689 ms | 1.44x | 1328 ms | 925 ms | 1.44x |
 

@@ -48,6 +48,19 @@ Wasm is typically several times slower than native. Not profiled in wasm or the 
    (estimate; benchmark first). Keep LU as fallback for indefinite/nonlinear stages.
 5. **Every `step()` clones the whole `Domain`** for rollback. Snapshot only mutable state (node vectors,
    element history), or restore lazily on failure.
+   *Done (2026-12):* static steps already saved only displacements. Transient and arc-length steps now do
+   the same (`Domain::kinematics` / `displacements`), since element and material state only change on
+   commit. Arc-length also stopped cloning the domain per attempt and per exact-landing retake. Results
+   are unchanged bit for bit. `benchmark_rc_frame` (2D RC fiber frame, 31 fibers x 5 points), median of 7:
+
+   | Case | Native | Wasm |
+   | --- | ---: | ---: |
+   | `--transient` 5x3, 1000 steps | 1083 -> 928 ms (1.17x) | 1375 -> 1283 ms (1.07x) |
+   | `--transient --stories 10 --bays 4` | 3409 -> 3043 ms (1.12x) | 3917 -> 3514 ms (1.11x) |
+   | `--transient --materials 01` | 790 -> 715 ms (1.11x) | 1069 -> 992 ms (1.08x) |
+   | `--arclength` 5x3 to 2% drift | 257 -> 164 ms (1.57x) | 302 -> 239 ms (1.26x) |
+   | `--arclength --stories 10 --bays 4` | 464 -> 343 ms (1.35x) | 556 -> 418 ms (1.33x) |
+   | static cyclic 5x3 (control) | 86 -> 86 ms | 144 -> 151 ms (noise) |
 6. **`Domain::reaction` and `lumped_mass_at` scan every element per call.** ~60 ms per recorded step for 81
    base nodes x 6 DOFs on the largest frame. Build a node -> elements index once.
 7. **Release profile untuned.** No `[profile.release]` (`lto`, `codegen-units = 1`) and the build script does
