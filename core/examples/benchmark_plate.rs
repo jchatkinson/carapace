@@ -27,7 +27,7 @@ fn main() {
         .map_or(40, |i| args[i + 1].parse().expect("--n must be an integer"));
     let json = args.iter().any(|a| a == "--json");
     assert!(
-        n >= 2 && n % 2 == 0,
+        n >= 2 && n.is_multiple_of(2),
         "--n must be even (the centre is a node)"
     );
 
