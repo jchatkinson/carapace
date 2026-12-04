@@ -4,6 +4,7 @@ mod dof_table;
 mod domain;
 mod elements;
 mod error;
+mod fiber_kernels;
 mod fiber_section;
 mod floor_transfer;
 mod integration;
