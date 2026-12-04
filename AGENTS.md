@@ -72,8 +72,9 @@ to the same module. Each file's `//!` header says what it verifies and against w
 The docs site publishes a test report (`docs-site/gen_tests.py`) built from `cargo test` output plus each test's `///` doc comment
 and its file's `//!` header, so describe what a test checks, its reference and its tolerance there.
 The benchmark page (`docs-site/gen_benchmarks.py`) renders `docs-site/benchmarks/*.json`, which are committed. They depend on
-the machine and need OpenSeesPy, so CI does not run them: regenerate with
-`comparison/.venv/bin/python comparison/run_benchmarks.py [--only ID]` (add new benchmarks to `BENCHMARKS` there) and commit the JSON.
+the machine and need OpenSeesPy (and Node, for the Carapace-Wasm row), so CI does not run them: regenerate with
+`comparison/.venv/bin/python comparison/run_benchmarks.py [--only ID]` (add new benchmarks to `BENCHMARKS` there) and commit the JSON. Each benchmark's picture (`docs-site/benchmarks/<id>.webp`) is a PySees screenshot of the script
+`comparison/benchmark_scripts.py` writes, taken with `../pysees/scripts/screenshot-model.mjs`.
 
 The wasm build is `scripts/build-wasm.sh` (cargo with simd128, `wasm-bindgen --target web`; no `wasm-opt`, which measured slower; see `docs/wasm-performance.md`). CI and PySees both use it. PySees runs it via `../pysees/scripts/build-carapace.sh` (which then copies the output into `src/app/carapace/wasm`). Rebuild and copy it after any
 change PySees should see. `comparison/check_refactor.sh` checks numerical output against recorded baselines

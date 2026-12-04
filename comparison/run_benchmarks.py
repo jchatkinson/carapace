@@ -1,4 +1,4 @@
-"""Native Carapace vs OpenSeesPy benchmarks for the docs site.
+"""Carapace (native and wasm) vs OpenSeesPy benchmarks for the docs site.
 
 Writes one JSON file per benchmark to docs-site/benchmarks/ (rendered by docs-site/gen_benchmarks.py).
 Run from the repo root (it takes a long time):
@@ -8,6 +8,10 @@ Carapace and OpenSees solve the same model with the same convergence test. Carap
 is timed with every solver and numberer combination in CONFIGURATIONS, and all of them are published,
 so no OpenSees configuration is chosen for the comparison. Only the solve is timed: process start-up,
 imports and model building are excluded.
+
+Carapace is also timed in WebAssembly: the shipped build (scripts/build-wasm.sh, into pkg/) runs the same model,
+built as wire input by comparison/wasm_benchmarks.mjs, under Node, one fresh process per run like the native
+examples, and its results are checked against native Carapace's with the same TOLERANCE.
 
 Each OpenSees combination runs in its own subprocess (opensees_worker.py) and is killed once a run exceeds
 TIMEOUT_FACTOR x Carapace's median time (at least MIN_TIMEOUT_S), then recorded as timed out. A combination
@@ -61,7 +65,7 @@ def machine():
     def tool(*command):
         return subprocess.run(command, cwd=ROOT, capture_output=True, text=True).stdout.strip()
     return {"cpu": cpu, "threads": os.cpu_count(), "os": platform.platform(),
-            "rustc": tool("rustc", "--version"), "openseespy": ops.version(),
+            "rustc": tool("rustc", "--version"), "node": tool("node", "--version"), "openseespy": ops.version(),
             "commit": tool("git", "rev-parse", "--short", "HEAD"),
             "dirty": bool(tool("git", "status", "--porcelain", "--", "core", "input", "wasm-bridge")),
             "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")}
@@ -78,6 +82,17 @@ def time_carapace(run, runs, warmups):
     times = [r["solve_ms"] for r in results[warmups:]]
     return results[-1], {"median_ms": statistics.median(times), "min_ms": min(times), "max_ms": max(times),
                          "iterations": results[-1].get("iterations")}
+
+
+def time_wasm(case, reference, fields, runs, warmups):
+    """Times the shipped wasm build on the case's model (fresh Node process per run) and checks it against native."""
+    command = ["node", str(ROOT / "comparison/wasm_benchmarks.mjs"), case["model"], json.dumps(case["kwargs"])]
+    results = [json.loads(subprocess.check_output(command, cwd=ROOT, text=True)) for _ in range(warmups + runs)]
+    times = [r["solve_ms"] for r in results[warmups:]]
+    difference = max(relative_difference(reference[f], results[-1][f]) for f in fields)
+    return {"status": "ok" if difference <= TOLERANCE else "differs", "median_ms": statistics.median(times),
+            "min_ms": min(times), "max_ms": max(times), "iterations": results[-1]["iterations"],
+            "max_relative_difference": difference}
 
 
 def time_opensees(job, reference, fields, limit_s):
@@ -121,7 +136,9 @@ def time_opensees(job, reference, fields, limit_s):
 def measure(case, fields, runs, warmups, opensees_runs, opensees_warmups):
     reference, carapace = time_carapace(case["carapace"], runs, warmups)
     limit_s = max(MIN_TIMEOUT_S, TIMEOUT_FACTOR * carapace["median_ms"] / 1000.0)
-    print(f"  {case['label']}: carapace {carapace['median_ms']:.1f} ms (OpenSees limit {limit_s:.1f} s per run)", flush=True)
+    wasm = time_wasm(case, reference, fields, runs, warmups)
+    print(f"  {case['label']}: carapace {carapace['median_ms']:.1f} ms, wasm {wasm['median_ms']:.1f} ms ({wasm['status']}) "
+          f"(OpenSees limit {limit_s:.1f} s per run)", flush=True)
     configurations = []
     for system, numberer in CONFIGURATIONS:
         job = {"model": case["model"], "kwargs": case["kwargs"], "system": system, "numberer": numberer,
@@ -132,7 +149,7 @@ def measure(case, fields, runs, warmups, opensees_runs, opensees_warmups):
         print(f"    {system:20s} {numberer:6s} {shown}" + (" (differs)" if record["status"] == "differs" else ""),
               flush=True)
     return {"label": case["label"], "free_dofs": reference["free_dofs"], "elements": reference["elements"],
-            "carapace": carapace, "opensees": configurations}
+            "carapace": carapace, "carapace_wasm": wasm, "opensees": configurations}
 
 
 def frame_nonlinear(steps=50, drift=0.02):
@@ -215,6 +232,7 @@ def main():
         parser.error("runs must be positive; warmups must be nonnegative")
     cargo = ["cargo", "build", "--release", "-p", "carapace-core"] + [a for e in EXAMPLES for a in ("--example", e)]
     subprocess.run(cargo, cwd=ROOT, check=True)
+    subprocess.run([str(ROOT / "scripts/build-wasm.sh"), str(ROOT / "pkg")], cwd=ROOT, check=True)
     OUT.mkdir(parents=True, exist_ok=True)
     meta = machine()
     for benchmark_id in args.only or list(BENCHMARKS):
