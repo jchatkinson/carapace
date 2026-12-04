@@ -1,7 +1,7 @@
 // Times an N x N Quad4 panel (clamped left edge, shear on the right edge) through the wasm build.
 // Usage: node comparison/wasm_continuum.mjs [N] [reps] [full|enhanced]
 // Run after: scripts/build-wasm.sh (the shipped build, in pkg/)
-import { loadCarapace } from "./load_wasm.mjs";
+import { loadCarapace, recorderBatches } from "./load_wasm.mjs";
 
 const { decodeInput } = await loadCarapace();
 const n = Number(process.argv[2] ?? 50), reps = Number(process.argv[3] ?? 3), formulation = process.argv[4] ?? "full";
@@ -36,7 +36,7 @@ for (let r = 0; r < reps; r++) {
   const outcome = session.advance(10);
   run.push(performance.now() - t);
   if (outcome.error) throw new Error(JSON.stringify(outcome.error));
-  tip = outcome.recorderBatches[0].samples.at(-1)[1];
+  tip = recorderBatches(outcome)[0].samples.at(-1)[1];
   session.free();
 }
 const median = (v) => [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)];

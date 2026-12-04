@@ -188,7 +188,7 @@ fn check(name: &str) {
     loop {
         let outcome = session.advance(1000);
         assert!(outcome.error.is_none(), "{name}: {:?}", outcome.error);
-        for b in &outcome.recorder_batches {
+        for b in &outcome.recorder_samples.batches() {
             scalar[b.recorder_index].extend(&b.samples);
         }
         for b in &outcome.bulk_batches {

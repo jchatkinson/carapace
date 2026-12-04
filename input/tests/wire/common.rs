@@ -12,9 +12,9 @@ pub fn empty_input(ndm: u8) -> CarapaceInputV1 {
 
 pub fn last_sample(outcome: &StepOutcome, recorder_index: usize) -> Option<(f64, f64)> {
     outcome
-        .recorder_batches
-        .iter()
+        .recorder_samples
+        .batches()
+        .into_iter()
         .find(|batch| batch.recorder_index == recorder_index)
-        .and_then(|batch| batch.samples.last())
-        .copied()
+        .and_then(|batch| batch.samples.last().copied())
 }

@@ -147,7 +147,7 @@ fn run_with_budget(input: CarapaceInputV1, budget: u32) -> (Vec<Vec<(f64, f64)>>
         let outcome = session.advance(budget);
         assert!(outcome.error.is_none(), "{outcome:?}");
         steps_per_call.push(outcome.steps_taken);
-        for batch in &outcome.recorder_batches {
+        for batch in &outcome.recorder_samples.batches() {
             let history = &mut samples[batch.recorder_index];
             assert_eq!(
                 batch.first_sample as usize,
@@ -305,7 +305,10 @@ fn spatial_profile_decodes_arc_settings_and_lands_on_a_load_target() {
     let outcome = decode(input).unwrap().advance(1000);
     assert!(outcome.done && outcome.error.is_none(), "{outcome:?}");
     assert!((outcome.load_factor - 2.0).abs() < 1e-9);
-    let (lambda, uz) = *outcome.recorder_batches[0].samples.last().unwrap();
+    let (lambda, uz) = *outcome.recorder_samples.batches()[0]
+        .samples
+        .last()
+        .unwrap();
     assert!((k * uz - lambda).abs() < 1e-9);
     let continuation = outcome.continuation.unwrap();
     // Auto scale: u* = load * |K^-1 p| = 1/80.

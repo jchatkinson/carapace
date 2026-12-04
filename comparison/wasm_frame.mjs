@@ -1,7 +1,7 @@
 // Wasm counterpart of core/examples/benchmark_frame.rs (same frame, same JSON shape).
 // Timing covers the advance(1) loop only; decodeInput is reported as setup_ms.
 // Run after: scripts/build-wasm.sh (the shipped build, in pkg/)
-import { loadCarapace } from "./load_wasm.mjs";
+import { loadCarapace, recorderBatches } from "./load_wasm.mjs";
 import { performance } from "node:perf_hooks";
 import { parseArgs } from "node:util";
 
@@ -87,7 +87,7 @@ function run() {
     const out = session.advance(1);
     if (out.error) throw new Error("analysis failed: " + JSON.stringify(out.error));
     load.push(out.loadFactor);
-    for (const batch of out.recorderBatches) for (const [, v] of batch.samples) roof.push(v);
+    for (const batch of recorderBatches(out)) for (const [, v] of batch.samples) roof.push(v);
   }
   const solveMs = performance.now() - t1;
   session.free();

@@ -40,8 +40,9 @@ fn run_wire(expansion: &Expansion, recorders: Vec<RecorderSpec>) -> Vec<f64> {
     assert!(out.done && out.error.is_none(), "{out:?}");
     (0..count)
         .map(|i| {
-            out.recorder_batches
-                .iter()
+            out.recorder_samples
+                .batches()
+                .into_iter()
                 .find(|b| b.recorder_index == i)
                 .unwrap()
                 .samples[0]

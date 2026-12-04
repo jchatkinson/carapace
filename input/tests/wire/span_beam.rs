@@ -466,7 +466,7 @@ fn run_wire(fx: &Value, budget: u32) -> (Vec<Frame>, f64) {
                 bulk[batch.recorder_index].push(frame.to_vec());
             }
         }
-        for batch in &outcome.recorder_batches {
+        for batch in &outcome.recorder_samples.batches() {
             disp_samples[batch.recorder_index - 7]
                 .extend(batch.samples.iter().map(|&(_, value)| value));
         }

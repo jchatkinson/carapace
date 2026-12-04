@@ -82,8 +82,8 @@ Wasm is typically several times slower than native. Not profiled in wasm or the 
    array: ~8M tiny arrays per 64-step advance plus a ~130 MB Rust clone, inside wasm32 memory. Likely cause
    of the freeze at step 64 (progress is only reported every `STEP_BUDGET = 64` steps, so a pause may be
    memory pressure rather than solve time). Fix: one typed array per `advance()`.
-   *Measured (2026-12):* see "Recorder overhead" below. Bulk recorders already cross as typed arrays;
-   scalar ones still do not.
+   *Done (2026-12):* scalar samples cross packed in typed arrays (`recorderSamples`), and PySees' worker sizes
+   each `advance()` call to about 250 ms instead of a fixed 64 steps. See "Recorder overhead" below.
 10. **`element_end_force` is recomputed once per component** (12x per element, 11 discarded). Only ~13 ms per
     step natively, but compute each element once.
     *Done (2026-12):* consecutive recorders of one element share one evaluation (fiber recorders too).
@@ -141,10 +141,50 @@ objects. A prototype packing all of one call's scalar samples into typed arrays 
 `advance(N)`, level with bulk. One `Float64Array` per recorder was worse at `advance(1)` (2,140 ms), because
 creating 24k small typed arrays per call costs more than the arrays it replaces.
 
+### Packed scalar samples (2026-12)
+
+`StepOutcome.recorderSamples` replaces `recorderBatches` (breaking; see `docs/input-format.md`): one object per
+`advance()` call with `recorderIndex`, `firstSample`, `offsets` (`Uint32Array`) and `progress`, `values`
+(`Float64Array`), each on its own buffer so a worker can transfer them. Native callers keep
+`RecorderSamples::batches()`. Same frame and machine as above (a different run from the tables above, so
+compare within this table), total ms, median of 3:
+
+| Recorders | native `advance(1)` before | after | native `advance(20)` before | after | wasm `advance(1)` before | after | wasm `advance(20)` before | after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| none | 319 | 320 | 320 | 309 | 673 | 659 | 665 | 651 |
+| bulk | 448 | 353 | 414 | 355 | 734 | 710 | 709 | 713 |
+| scalar | 375 | 377 | 423 | 368 | 1,094 | 727 | 899 | 708 |
+
+Native is unchanged (the packing replaces the clone; recorded values are bit-identical, same fingerprints).
+In wasm, 24k scalar recorders now cost 50-70 ms over no recorders at either budget, against about 420 ms
+(`advance(1)`) and 230 ms (`advance(20)`) before, and `advance(1)` no longer costs more than `advance(20)`.
+
+PySees (browser, end to end): `scripts/perf-e2e.mjs` in headless Chromium against the dev server, frame3d
+template 12 stories x 4 x 4 bays (325 nodes), gravity, modal and a 1000-step earthquake (1,112 samples, 6
+stages, whole-model bulk recorders plus scalar stud-wall channels), median of 3. "Drawn" is after the
+"Run complete" status appears:
+
+| | Before | After |
+| --- | ---: | ---: |
+| Run | 32.2 s | 32.3 s |
+| First deformed shape drawn | 2.5 s | 0 s (drawn as the run ends) |
+| Last redraw (autoscaled over the case) | 6.2 s | 6.0 s |
+
+The run is engine time: of 32.4 s in the worker, `advance()` took 31.7 s over 141 calls and storing the
+samples 0.14 s, since PySees already records whole-model output with bulk recorders. The draw no longer waits
+on the extents scan. It scales the shown step by its own values, then redraws when the case's displacement
+extents arrive. Reader changes in PySees:
+- `timeline()`/`cases()` read a per-block `blockTimes` store (pseudo-time and stage only) instead of every block.
+- `queryRunExtents` reads only the blocks in the case's range and only the kinds the view scales by
+  (displacements for the deformed shape). Display settings share the driver's cached scan instead of a
+  second all-kinds one.
+- The storage worker's main-thread fallback now transfers block buffers.
+
 Still open:
-- **Packed scalar batches** (above): a wire change, so PySees' `StorageStream` must change with it.
-  Alternatively, PySees could record whole-model results with `bulk` recorders, which give identical values,
-  and keep scalar recorders for a handful of user-picked channels.
+- **The results table** (`ResultsPanel`) loads `queryJointDisplacements` for the whole run on opening Results,
+  one object per node per step (361k here, requested twice in the dev build). The extents reply arrives about
+  2.3 s after the run ends, so the remaining wait for the last redraw is most likely the main thread building
+  those rows. The table should page by case and step instead.
 - **`reactions_all` assembles every element tangent** to get resisting forces. For fiber models that is
   about one extra Newton iteration per recorded step whenever any reaction is recorded. A resistance-only
   assembly, or reusing the resisting force from the last converged iteration, would remove it.
@@ -152,6 +192,8 @@ Still open:
   one copy per call (small next to the above).
 
 ## Results reader findings (estimated from code)
+
+*Items 11-14 done (2026-12), except incremental max |disp|; see "Packed scalar samples" above.*
 
 11. **Deformed view blocks on a full-run scan.** `ResultsDriver.tsx` awaits `source.extents(...)` in
     `Promise.all` before drawing. `queryRunExtents` (`pysees/src/app/lib/resultsStorage/db.ts`) opens a

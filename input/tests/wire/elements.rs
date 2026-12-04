@@ -71,8 +71,9 @@ fn decodes_a_single_truss_and_matches_the_closed_form_displacement() {
     );
 
     let batch = outcome
-        .recorder_batches
-        .iter()
+        .recorder_samples
+        .batches()
+        .into_iter()
         .find(|batch| batch.recorder_index == 0)
         .expect("recorder 0 batch");
     assert_eq!(batch.first_sample, 0);

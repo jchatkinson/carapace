@@ -165,14 +165,12 @@ claim that data is immune to browser storage eviction or device failure.
 ### Batching and backpressure
 
 Carapace returns samples produced during each bounded `advance()` call as
-one entry per recorder that sampled this call (`StepOutcome.
-recorderBatches`) — today still `serde-wasm-bindgen`-serialized `(time,
-value)` pairs, not packed binary buffers (see "Batch wire shape" above; the
-packed, node-major/DOF-minor buffer described here is the target shape, not
-yet what crosses the wasm boundary). The analysis worker (`carapaceWorker.
-ts`'s `StorageStream`) does the actual packing: it transposes those
-per-recorder entries into the dense run-wide row layout and buffers them
-across multiple
+typed arrays: the scalar recorders' batches packed into one `StepOutcome.
+recorderSamples` object (`recorderIndex`, `firstSample`, `offsets`,
+`progress`, `values`), and one `Float64Array` of frames per bulk recorder
+(`StepOutcome.bulkBatches`). The analysis worker (`carapaceWorker.ts`'s
+`StorageStream`) scatters them into the dense run-wide row layout and
+buffers them across multiple
 `advance()` calls into a chunk target (roughly 1–4 MiB, not one block per
 call — small per-call blocks defeat the point of batching `put()`s), but it
 must flush early on a stage-index change and at run completion/cancellation/
@@ -252,20 +250,19 @@ undocumented.
 
 ### Carapace
 
-1. **Batch wire shape — done, partially.** `StepOutcome::recorder_batches`
-   (`wasm-bridge/src/input_v1/session.rs`) returns only the samples one
-   `advance()` call produced, grouped by recorder, with stable
-   `recorder_index`, `stage_index`, and a deterministic `first_sample`.
-   **Not done:** this still crosses the `wasm_bindgen` boundary as a
-   plain JS object via `serde-wasm-bindgen`
-   (`wasm-bridge/src/boundary.rs`'s own doc comment calls this out), not a
-   transferable typed array — `carapaceWorker.ts`'s `StorageStream` does
-   the packing into a real `Float64Array`/`ArrayBuffer` itself, on the JS
-   side, only for the next hop (to the storage worker).
+1. **Batch wire shape — done.** `StepOutcome::recorder_samples`
+   (`input/src/input_v1/session.rs`) returns only the samples one
+   `advance()` call produced, one batch per scalar recorder with a stable
+   `recorder_index`, the call's `stage_index` and a deterministic
+   `first_sample`, packed into flat arrays framed by `offsets`.
+   `wasm-bridge/src/boundary.rs` attaches them as fresh, transferable
+   `Uint32Array`/`Float64Array`s (one JS object per call), as it does
+   bulk recorders' frames (2026-12; this replaced one JS object per
+   recorder holding `[time, value]` pairs).
 2. **Bound memory — done.** `Session2`/`Session3` no longer hold
    `recorder_history: Vec<Vec<(f64, f64)>>`; `current_batch` is cleared at
-   the top of every `advance()` call and drained into that call's
-   `recorder_batches` at the end, with only a running
+   the top of every `advance()` call and packed into that call's
+   `recorder_samples` at the end, with only a running
    `recorder_sample_counts: Vec<u32>` persisting across calls.
    `recorder_samples()` was removed entirely (not narrowed) — there is no
    accessor that can materialize a whole run's history anymore.
@@ -279,10 +276,11 @@ undocumented.
    `RecorderMetadata` from the compiler's output directly. Provenance
    hashes remain unimplemented on the pysees side (see above), not blocked
    on anything here.
-5. **Failure and cancellation contract — done.** Every `RecorderBatch`
-   carries a deterministic `first_sample`/`stage_index`, verified by
-   `wasm-bridge/tests/wire/stages.rs`'s multi-stage,
-   multi-`advance()`-call assertions.
+5. **Failure and cancellation contract — done.** Every batch of
+   `recorder_samples` carries a deterministic `first_sample` and the call's
+   `stage_index`, verified by `input/tests/wire/stages.rs`'s multi-stage,
+   multi-`advance()`-call assertions and `input/tests/wire/recorders.rs`'
+   packed-layout test.
 
 Relevant files: `wasm-bridge/src/input_v1/session.rs`,
 `wasm-bridge/src/boundary.rs`, `wasm-bridge/tests/wire/` (stages, recorders), and

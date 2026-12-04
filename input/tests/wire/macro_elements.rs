@@ -163,7 +163,7 @@ fn stud_wall_wire_solves_like_direct_core_constructor_and_roundtrips() {
     let mut s = decode(decoded).unwrap();
     let o = s.advance(10);
     assert!(o.done && o.error.is_none(), "{o:?}");
-    let got = o.recorder_batches[0].samples[0].1;
+    let got = o.recorder_samples.batches()[0].samples[0].1;
     assert!(
         (got - core_wall_values().0).abs() < 1e-12,
         "got={got} expected={}",
@@ -182,7 +182,7 @@ fn stud_wall_pier_recorder_matches_core_and_validates_pier_index() {
     let mut session = decode(input.clone()).unwrap();
     let outcome = session.advance(10);
     assert!(outcome.done && outcome.error.is_none());
-    let value = outcome.recorder_batches[0].samples[0].1;
+    let value = outcome.recorder_samples.batches()[0].samples[0].1;
     assert!((value - core_wall_values().1).abs() < 1e-12);
     input.sequence.recorders = vec![RecorderSpec::StudWallPier {
         element_kind: ElementKind::StudWall,
@@ -222,7 +222,7 @@ fn stud_wall_floor_zone_wire_matches_direct_core() {
     let mut s = decode(decoded).unwrap();
     let o = s.advance(10);
     assert!(o.done && o.error.is_none(), "{o:?}");
-    let got = o.recorder_batches[0].samples[0].1;
+    let got = o.recorder_samples.batches()[0].samples[0].1;
 
     let mut d: Domain = Domain::new();
     let n0 = d.add_node(Node::new([0., 0.]).fix(0).fix(1).fix(2));
@@ -614,13 +614,13 @@ fn floor_loads_window_wall_matches_direct_core() {
         .element_stud_wall_response(id, 1.)
         .unwrap();
     near_relative(
-        output.recorder_batches[0].samples[0].1,
+        output.recorder_samples.batches()[0].samples[0].1,
         response.piers[0].q,
         1e-12,
         "pier q",
     );
     near_relative(
-        output.recorder_batches[1].samples[0].1,
+        output.recorder_samples.batches()[1].samples[0].1,
         response.piers[0].moment_base,
         1e-12,
         "base moment",
@@ -628,7 +628,7 @@ fn floor_loads_window_wall_matches_direct_core() {
     let direct_end_forces = analysis.domain().element_end_force(id, 1.);
     for (component, expected) in direct_end_forces.iter().enumerate() {
         near_relative(
-            output.recorder_batches[component + 2].samples[0].1,
+            output.recorder_samples.batches()[component + 2].samples[0].1,
             *expected,
             1e-12,
             &format!("wall end force component {component}"),
@@ -836,7 +836,7 @@ fn anchorage_wire_drift_matches_direct_core() {
         analysis.step().unwrap();
     }
     near_relative(
-        output.recorder_batches[0].samples[9].1,
+        output.recorder_samples.batches()[0].samples[9].1,
         analysis.domain().node(c2).displacement[0],
         1e-10,
         "top-corner ux",
@@ -991,7 +991,7 @@ fn floor_transfer_loads_become_wall_loads_of_the_pattern() {
     let mut session = decode(i).unwrap();
     let outcome = session.advance(10);
     assert!(outcome.done && outcome.error.is_none(), "{outcome:?}");
-    let ux = outcome.recorder_batches[0].samples[0].1;
+    let ux = outcome.recorder_samples.batches()[0].samples[0].1;
     assert!(ux.is_finite());
     let reactions = carapace_core::model::transfer_floor(
         carapace_core::model::FloorBounds {
@@ -1074,7 +1074,7 @@ fn diaphragm_table_decodes_and_roundtrips() {
     let mut session = decode(dia.clone()).unwrap();
     let outcome = session.advance(5);
     assert!(outcome.done && outcome.error.is_none());
-    assert_eq!(outcome.recorder_batches[0].samples[0].1, 0.);
+    assert_eq!(outcome.recorder_samples.batches()[0].samples[0].1, 0.);
     dia.sequence.recorders = vec![RecorderSpec::DiaphragmBay {
         element_index: 0,
         bay: 1,
@@ -1126,7 +1126,7 @@ fn top_ux(input: carapace_input::input_v1::CarapaceInputV1) -> f64 {
     let mut session = decode(input).unwrap();
     let outcome = session.advance(10);
     assert!(outcome.done && outcome.error.is_none(), "{outcome:?}");
-    outcome.recorder_batches[0].samples[0].1
+    outcome.recorder_samples.batches()[0].samples[0].1
 }
 
 /// `wallLoad` rows of one pattern on one wall form one load case (the decoder emits one element load per pattern
@@ -1442,8 +1442,9 @@ fn stud_wall_member_force_bulk_recorder() {
     }
     let into_base: f64 = members[..10].iter().map(|m| m[1]).sum::<f64>();
     let base = output
-        .recorder_batches
-        .iter()
+        .recorder_samples
+        .batches()
+        .into_iter()
         .find(|b| b.recorder_index == 1)
         .unwrap()
         .samples[0]
