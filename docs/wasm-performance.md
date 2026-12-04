@@ -11,9 +11,12 @@ below are 1.7-2.2 MB).
   slower than the unoptimized module. `-O1` matches it. The likely cause is that binaryen's heavier passes give V8's
   JIT code it optimizes worse; that was not investigated. Do not add `wasm-opt -O3` back on the grounds that "release
   wasm should be optimized".
-- **`+simd128` stays on, but is not known to help.** It made no measurable difference on the frame models. The Quad4
-  panel and continuum models were not measured. faer's runtime SIMD dispatch covers x86 and ARM only, so on wasm
-  its kernels are probably scalar whatever the flags.
+- **`+simd128` stays on, with gemm's wasm SIMD kernels switched on.** faer's SIMD layer (pulp) has a wasm backend and
+  turns it on when the module is built with `+simd128`. faer's dense matrix products go through the `gemm` crate,
+  whose wasm simd128 microkernels stay off unless its `wasm-simd128-enable` feature is set, so before 2026-12 they ran
+  scalar. `wasm-bridge/Cargo.toml` now sets it (through `gemm-common`). That made the factorisation-heavy models
+  13-23% faster and left the frames unchanged (see "gemm wasm SIMD" below). `+simd128` alone made no measurable
+  difference on the frame models.
 - **Binaryen older than 120 breaks the module.** The apt package (v108) mis-emits the table section: the
   `__wbindgen_externrefs` export points at the 345-entry funcref table, which has a fixed maximum, so the glue's
   `table.grow(4)` throws on load, in Node and in browsers. The build script refuses old binaryen when `wasm-opt` is
@@ -79,6 +82,24 @@ one long-lived Python process, and native Carapace is a fresh process per run (n
 Caveats: only V8 was measured; Firefox (SpiderMonkey) and Safari (JavaScriptCore) may behave differently and are
 untested. Re-measure before changing flags, and do not infer wasm speed from native speed: wasm has no FMA or AVX, no
 runtime CPU-feature dispatch, a slower allocator (dlmalloc), and a 1 MB default stack.
+
+## gemm wasm SIMD (2026-12)
+
+Shipped build with and without `gemm-common/wasm-simd128-enable`, `comparison/wasm_benchmarks.mjs` (the docs-site
+benchmark models, one fresh Node 24 process per run, solve only), median of 3, ms. Results were identical to the
+printed precision.
+
+| Model | Without | With | Change |
+|---|---:|---:|---:|
+| Shell plate 80 x 80 (39,043 DOFs) | 2,036 | 1,572 | -23% |
+| Shell plate 40 x 40 | 378 | 327 | -13% |
+| Quad4 panel 140 x 140 | 499 | 432 | -13% |
+| Elastic frame 100 x 10 | 236 | 238 | none |
+| Fibre frame 20 x 4, 50 steps | 291 | 282 | within noise |
+
+The gain is in the dense supernodal updates of the sparse factorisation, so it grows with the factor's size and does
+not show on frames, whose cost is element state and small factorisations. On the 80 x 80 plate wasm goes from about
+1.9x native to about 1.5x.
 
 ## Reproducing
 

@@ -13,3 +13,6 @@ js-sys = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde-wasm-bindgen = "0.6"
 tsify = { version = "0.5.8", default-features = false, features = ["js"] }
+# faer's dense products go through gemm, whose wasm simd128 kernels are off unless this feature is set (they run
+# scalar otherwise). Measured 13-23% faster on factorisation-heavy models; see docs/wasm-performance.md.
+gemm-common = { version = "0.19", features = ["wasm-simd128-enable"] }

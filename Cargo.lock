@@ -177,6 +177,7 @@ name = "carapace-wasm"
 version = "0.1.0"
 dependencies = [
  "carapace-input",
+ "gemm-common",
  "js-sys",
  "serde",
  "serde-wasm-bindgen",
