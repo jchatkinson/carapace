@@ -6,6 +6,7 @@ mod constraints;
 mod continuum;
 mod csfm;
 mod cutbacks;
+mod damping;
 mod element_loads;
 mod elements;
 mod macro_elements;

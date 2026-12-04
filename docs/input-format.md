@@ -468,12 +468,23 @@ Stages run in order.
 | `modal` | `id`, `modes` |
 | `reset` | `id` |
 | `installSheathing` | `id` |
-| `transient` | `id`, `steps`, `dt`, `damping: { alphaM, betaK, modalAnchors? }`, `groundMotions: GroundMotionSpec[]`, `algorithm?`, `convergence?` |
+| `transient` | `id`, `steps`, `dt`, `damping: { alphaM, betaK, betaKComm?, betaKInit?, modalAnchors? }`, `groundMotions: GroundMotionSpec[]`, `algorithm?`, `convergence?` |
 
-Optional `damping.modalAnchors: { mode1, mode2, ratio }` uses positive, 1-based
+`damping` is OpenSees' `rayleigh alphaM betaK betaKinit betaKcomm`:
+`C = alphaM*M + betaK*K_t + betaKComm*K_c`. `K_t` is the current (trial) tangent and `K_c` the tangent
+at the last committed state, held fixed for the whole step. Coefficients must be finite and `>= 0`;
+absent `betaKComm` means 0. Prefer `betaKComm` over `betaK` for nonlinear models: `K_t` jumps when a
+fiber cracks, yields or unloads, which makes the `betaK` damping force discontinuous and can stall
+Newton. `betaKInit` (initial-stiffness damping) is not supported yet; it may be omitted or `0`, and any
+other value fails decoding (`InvalidAnalysisOption`, field `damping.betaKInit`). Unknown keys in
+`damping` or `modalAnchors` fail parsing (OpenSees spells it `betaKcomm`; the wire key is `betaKComm`).
+
+Optional `damping.modalAnchors: { mode1, mode2, ratio, stiffness? }` uses positive, 1-based
 mode numbers and a damping ratio in `[0, 1]`. At transient-stage entry, the engine
 solves the requested modes from the current domain (including preceding gravity)
-and overrides `alphaM` and `betaK` to match that ratio at both modal frequencies.
+and overrides `alphaM`, `betaK` and `betaKComm` to match that ratio at both modal frequencies.
+`stiffness` picks the tangent the anchored beta multiplies: `"current"` (default, sets `betaK`) or
+`"committed"` (sets `betaKComm`).
 No preceding modal stage is required. Unavailable modes fail the run; invalid
 mode numbers or ratios fail decoding. Omitting `modalAnchors` preserves direct
 coefficient behavior.

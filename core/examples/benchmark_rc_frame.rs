@@ -23,6 +23,8 @@
 //!   --3d                     3D frame
 //!   --transient              2D frame under a synthetic ground motion instead (Newmark, Newton)
 //!   --duration <f64>         Ground-motion duration in s for --transient (default 10, dt 0.01)
+//!   --beta-k <f64>           Current-tangent Rayleigh beta for --transient (default 0; alphaM is 0.3)
+//!   --beta-k-comm <f64>      Committed-tangent Rayleigh beta (OpenSees betaKcomm) for --transient (default 0)
 //!   --arclength              2D pushover under arc-length control to --drifts' last value instead
 //!   --json                   Machine-readable output
 
@@ -53,6 +55,8 @@ struct Config {
     duration: f64,
     arclength: bool,
     json: bool,
+    beta_k: f64,
+    beta_k_comm: f64,
 }
 
 fn parse_args() -> Config {
@@ -69,6 +73,8 @@ fn parse_args() -> Config {
         duration: 10.0,
         arclength: false,
         json: false,
+        beta_k: 0.0,
+        beta_k_comm: 0.0,
     };
     let args: Vec<String> = env::args().skip(1).collect();
     let mut i = 0;
@@ -87,6 +93,8 @@ fn parse_args() -> Config {
                     .collect()
             }
             "--materials" => c.materials01 = value() == "01",
+            "--beta-k-comm" => c.beta_k_comm = value().parse().expect("beta-k-comm"),
+            "--beta-k" => c.beta_k = value().parse().expect("beta-k"),
             "--duration" => c.duration = value().parse().expect("duration"),
             "--json" | "--3d" | "--transient" | "--arclength" => {
                 c.json |= args[i] == "--json";
@@ -520,25 +528,37 @@ fn run_transient(
     }
     let mut domain = gravity.into_domain();
     domain.hold_pattern_constant(domain.default_pattern(), 1.0);
-    let mut analysis = TransientAnalysis::new(domain, RayleighDamping::new(0.3, 0.0), dt)
-        .expect("transient analysis")
-        .with_algorithm(
-            Algorithm::Newton {
-                tangent: TangentStrategy::Current,
-                line_search: None,
-            },
-            ConvergenceTest::NormDispIncr {
-                tol: 1e-6,
-                max_iter: 50,
-            },
-        )
-        .with_ground_motion(GroundMotion::new(0, ground_motion(c.duration)));
+    let mut analysis = TransientAnalysis::new(
+        domain,
+        RayleighDamping::new(0.3, c.beta_k).with_committed_stiffness(c.beta_k_comm),
+        dt,
+    )
+    .expect("transient analysis")
+    .with_algorithm(
+        Algorithm::Newton {
+            tangent: TangentStrategy::Current,
+            line_search: None,
+        },
+        ConvergenceTest::NormDispIncr {
+            tol: 1e-6,
+            max_iter: 50,
+        },
+    )
+    .with_ground_motion(GroundMotion::new(0, ground_motion(c.duration)));
     let setup_ms = setup_start.elapsed().as_secs_f64() * 1000.0;
     let steps = (c.duration / dt).round() as usize;
     let (mut history, mut iterations) = (Vec::with_capacity(steps), 0);
     let solve_start = Instant::now();
     for _ in 0..steps {
-        let result = analysis.step().expect("step failed to converge");
+        let result = match analysis.step() {
+            Ok(r) => r,
+            Err(e) => {
+                let roof_now = analysis.domain().node(roof).displacement[0];
+                let step = history.len() + 1;
+                println!("FAILED at step {step} ({e:?}), roof {roof_now:.3} mm, iterations so far {iterations}");
+                std::process::exit(1);
+            }
+        };
         iterations += result.iterations;
         history.push(analysis.domain().node(roof).displacement[0]);
     }

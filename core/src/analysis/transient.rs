@@ -2,8 +2,8 @@ use crate::model::NodeKey;
 use nalgebra::DVector;
 
 use crate::model::{
-    Domain, Element, Element3, ElementOps, Node3Id, NodeId, NDF, PLANAR_NDIM, SPATIAL_NDF,
-    SPATIAL_NDIM,
+    multiply_triplets, Domain, Element, Element3, ElementOps, Node3Id, NodeId, NDF, PLANAR_NDIM,
+    SPATIAL_NDF, SPATIAL_NDIM,
 };
 
 use super::{
@@ -178,13 +178,18 @@ where
         let v0 = self.domain.gather_velocity();
         let (_k, resistance0) = self.domain.assemble_tangent_and_resistance(self.time);
         let load0 = self.domain.assemble_reference_load(self.time);
-        let k_v0 = self.domain.multiply_stiffness(&v0, self.time);
+        // At the initial (committed) state `K_c = K_t`, so both stiffness terms share one product,
+        // skipped (a whole assembly) when neither is used.
+        let beta_k = self.damping.beta_k + self.damping.beta_k_comm;
+        let k_v0 = (beta_k != 0.0).then(|| self.domain.multiply_stiffness(&v0, self.time));
         let ground_force0 = self.ground_force(self.time);
 
         let mut a0 = DVector::<f64>::zeros(n);
         for i in 0..n {
-            let c_v0_i =
-                self.damping.alpha_m * self.mass[i] * v0[i] + self.damping.beta_k * k_v0[i];
+            let mut c_v0_i = self.damping.alpha_m * self.mass[i] * v0[i];
+            if let Some(k_v0) = &k_v0 {
+                c_v0_i += beta_k * k_v0[i];
+            }
             // Massless equilibrium rows (e.g. beam rotations) are solved through
             // K + a1 M + a4 C on the first step; they carry no inertial force.
             // Keep their initial acceleration at zero instead of dividing by zero.
@@ -291,6 +296,7 @@ where
 
     fn try_step(&mut self) -> Result<TransientStepResult, AnalysisError> {
         self.step_count += 1;
+        let time_n = self.time;
         self.time += self.dt;
 
         let (beta, gamma, dt) = (0.25, 0.5, self.dt);
@@ -307,6 +313,15 @@ where
 
         let mass_coeff = a1 + a4 * self.damping.alpha_m;
         let stiffness_coeff = 1.0 + a4 * self.damping.beta_k;
+        // OpenSees' `Kc`: the tangent at the last committed state (`u_n`, at `time_n`), assembled once and
+        // fixed for the whole step. Empty when `beta_k_comm` is zero.
+        let beta_k_comm = self.damping.beta_k_comm;
+        let committed_k = if beta_k_comm != 0.0 {
+            self.domain.assemble_stiffness_triplets(time_n).0
+        } else {
+            Vec::new()
+        };
+        let committed = (committed_k.as_slice(), a4 * beta_k_comm);
         let time = self.time;
         let external = self.domain.assemble_reference_load(time) + self.ground_force(time);
 
@@ -330,15 +345,27 @@ where
                     &self.mass,
                     mass_coeff,
                     stiffness_coeff,
+                    committed,
                     self.time,
                 );
-                let k_damp_vec = self.domain.multiply_stiffness(&damp_vec, self.time);
+                // Each stiffness-damping product only when its coefficient is nonzero (the current-
+                // tangent one costs a whole assembly).
+                let k_damp_vec = (self.damping.beta_k != 0.0)
+                    .then(|| self.domain.multiply_stiffness(&damp_vec, self.time));
+                let kc_damp_vec =
+                    (beta_k_comm != 0.0).then(|| multiply_triplets(&committed_k, &damp_vec));
 
                 let n = self.domain.num_free_dofs();
                 let mut f_eff = external;
                 for i in 0..n {
-                    f_eff[i] += self.mass[i] * (mass_vec[i] + self.damping.alpha_m * damp_vec[i])
-                        + self.damping.beta_k * k_damp_vec[i];
+                    let mut f = self.mass[i] * (mass_vec[i] + self.damping.alpha_m * damp_vec[i]);
+                    if let Some(k_damp_vec) = &k_damp_vec {
+                        f += self.damping.beta_k * k_damp_vec[i];
+                    }
+                    if let Some(kc_damp_vec) = &kc_damp_vec {
+                        f += beta_k_comm * kc_damp_vec[i];
+                    }
+                    f_eff[i] += f;
                 }
 
                 let u_new = self.solver.solve(&k_eff, &f_eff)?;
@@ -400,17 +427,31 @@ where
                     |domain, _scalar| {
                         let u_trial = domain.gather_displacement();
                         let (v_trial, a_trial) = newmark_state(&u_trial);
-                        let (k_eff, resistance) =
-                            domain.assemble_newmark_system(mass, mass_coeff, stiffness_coeff, time);
-                        let k_v = domain.multiply_stiffness(&v_trial, time);
+                        let (k_eff, resistance) = domain.assemble_newmark_system(
+                            mass,
+                            mass_coeff,
+                            stiffness_coeff,
+                            committed,
+                            time,
+                        );
+                        // Each stiffness-damping force only when its coefficient is nonzero (the
+                        // current-tangent one costs a whole extra assembly).
+                        let k_v =
+                            (beta_k != 0.0).then(|| domain.multiply_stiffness(&v_trial, time));
+                        let kc_v =
+                            (beta_k_comm != 0.0).then(|| multiply_triplets(&committed_k, &v_trial));
 
                         let n = resistance.len();
                         let mut residual = external.clone();
                         for i in 0..n {
-                            residual[i] -= resistance[i]
-                                + alpha_m * mass[i] * v_trial[i]
-                                + beta_k * k_v[i]
-                                + mass[i] * a_trial[i];
+                            let mut f = resistance[i] + alpha_m * mass[i] * v_trial[i];
+                            if let Some(k_v) = &k_v {
+                                f += beta_k * k_v[i];
+                            }
+                            if let Some(kc_v) = &kc_v {
+                                f += beta_k_comm * kc_v[i];
+                            }
+                            residual[i] -= f + mass[i] * a_trial[i];
                         }
                         (k_eff, residual)
                     },

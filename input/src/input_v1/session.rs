@@ -28,7 +28,10 @@ use std::collections::HashMap;
 
 use super::error::ModelErrorDetail;
 use super::model_output::ModelOutput;
-use super::sequence::{EmbeddedBarQuantity, FiberResponseKind, GaussQuantity, ModalDampingAnchors};
+use super::sequence::{
+    DampingStiffnessSpec, EmbeddedBarQuantity, FiberResponseKind, GaussQuantity,
+    ModalDampingAnchors,
+};
 use super::tables::ElementKind;
 
 /// Shared by `record_sample`'s `Static`/`Transient` arms: resolves a
@@ -1504,10 +1507,14 @@ where
                             field: "damping.modalAnchors",
                         });
                     }
-                    Ok(RayleighDamping::new(
-                        2.0 * anchors.ratio * w1 * w2 / (w1 + w2),
-                        2.0 * anchors.ratio / (w1 + w2),
-                    ))
+                    let alpha_m = 2.0 * anchors.ratio * w1 * w2 / (w1 + w2);
+                    let beta = 2.0 * anchors.ratio / (w1 + w2);
+                    Ok(match anchors.stiffness.unwrap_or_default() {
+                        DampingStiffnessSpec::Current => RayleighDamping::new(alpha_m, beta),
+                        DampingStiffnessSpec::Committed => {
+                            RayleighDamping::new(alpha_m, 0.0).with_committed_stiffness(beta)
+                        }
+                    })
                 })();
                 match resolved.and_then(|damping| TransientAnalysis::new(domain, damping, *dt)) {
                     Ok(mut analysis) => {

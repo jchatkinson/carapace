@@ -1185,7 +1185,7 @@ where
     /// `pseudo_time` fixes the element loads that state-dependent elements
     /// (`ForceBeamColumn`) fold into their own resistance — see
     /// `ElementOps::form_tangent_and_resistance`.
-    fn assemble_stiffness_triplets(
+    pub(crate) fn assemble_stiffness_triplets(
         &self,
         pseudo_time: f64,
     ) -> (Vec<Triplet<usize, usize, f64>>, DVector<f64>) {
@@ -1521,11 +1521,7 @@ where
     /// single matrix-vector product).
     pub(crate) fn multiply_stiffness(&self, v: &DVector<f64>, pseudo_time: f64) -> DVector<f64> {
         let (triplets, _resistance) = self.assemble_stiffness_triplets(pseudo_time);
-        let mut result = DVector::<f64>::zeros(self.num_free_dofs);
-        for t in &triplets {
-            result[t.row] += t.val * v[t.col];
-        }
-        result
+        multiply_triplets(&triplets, v)
     }
 
     /// Newmark's effective dynamic operator and internal resistance, at the
@@ -1542,14 +1538,19 @@ where
         mass: &DVector<f64>,
         mass_coeff: f64,
         stiffness_coeff: f64,
+        committed: (&[Triplet<usize, usize, f64>], f64),
         pseudo_time: f64,
     ) -> (SparseMatrix, DVector<f64>) {
         let n = self.num_free_dofs;
         let (triplets, resistance) = self.assemble_stiffness_triplets(pseudo_time);
 
-        let mut eff_triplets = Vec::with_capacity(triplets.len() + n);
+        let (committed, committed_coeff) = committed;
+        let mut eff_triplets = Vec::with_capacity(triplets.len() + committed.len() + n);
         for t in &triplets {
             eff_triplets.push(Triplet::new(t.row, t.col, stiffness_coeff * t.val));
+        }
+        for t in committed {
+            eff_triplets.push(Triplet::new(t.row, t.col, committed_coeff * t.val));
         }
         for i in 0..n {
             eff_triplets.push(Triplet::new(i, i, mass_coeff * mass[i]));
@@ -1559,6 +1560,18 @@ where
             .expect("equation numbers are always in [0, num_free_dofs)");
         (k_eff, resistance)
     }
+}
+
+/// `K * v` from (possibly duplicated) stiffness triplets over free DOFs.
+pub(crate) fn multiply_triplets(
+    triplets: &[Triplet<usize, usize, f64>],
+    v: &DVector<f64>,
+) -> DVector<f64> {
+    let mut result = DVector::<f64>::zeros(v.len());
+    for t in triplets {
+        result[t.row] += t.val * v[t.col];
+    }
+    result
 }
 
 /// Adds a lumped-mass value on one node DOF to the diagonal mass vector.

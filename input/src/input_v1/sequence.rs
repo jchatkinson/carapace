@@ -348,16 +348,25 @@ impl ConvergenceSpec {
     };
 }
 
-/// Rayleigh damping (`C = alpha_m*M + beta_k*K`) — see
-/// `core::RayleighDamping`'s doc comment. Use `alpha_m: 0.0, beta_k: 0.0`
-/// for undamped (`core::RayleighDamping::NONE`).
+/// Rayleigh damping, OpenSees' `rayleigh alphaM betaK betaKinit betaKcomm`:
+/// `C = alpha_m*M + beta_k*K_t + beta_k_comm*K_c` (`K_t` the current tangent, `K_c` the tangent at the last
+/// committed state) — see `core::RayleighDamping`'s doc comment. Use `alpha_m: 0.0, beta_k: 0.0` for
+/// undamped (`core::RayleighDamping::NONE`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DampingSpec {
     pub alpha_m: f64,
     pub beta_k: f64,
+    /// OpenSees' `betaKinit` (initial-stiffness damping). Not supported yet: a nonzero value fails decoding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub beta_k_init: Option<f64>,
+    /// OpenSees' `betaKcomm` (committed-stiffness damping; absent means 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub beta_k_comm: Option<f64>,
     /// Resolve these modal anchors from the current domain at transient-stage entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "tsify", tsify(optional))]
@@ -367,11 +376,27 @@ pub struct DampingSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModalDampingAnchors {
     pub mode1: u32,
     pub mode2: u32,
     pub ratio: f64,
+    /// Which stiffness the anchored beta multiplies (absent means `current`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub stiffness: Option<DampingStiffnessSpec>,
+}
+
+/// The stiffness a modally anchored Rayleigh beta multiplies: the current tangent (`betaK`) or the tangent at
+/// the last committed state (`betaKComm`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum DampingStiffnessSpec {
+    #[default]
+    Current,
+    Committed,
 }
 
 /// One `core::GroundMotion`: a uniform acceleration time history applied

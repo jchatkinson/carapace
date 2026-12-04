@@ -119,6 +119,8 @@ fn configurable_algorithms_solve_static_and_transient_yielding() {
                         damping: DampingSpec {
                             alpha_m: 0.0,
                             beta_k: 0.0,
+                            beta_k_init: None,
+                            beta_k_comm: None,
                             modal_anchors: None,
                         },
                         ground_motions: vec![],
@@ -205,6 +207,8 @@ fn decodes_a_transient_stage_and_matches_damped_free_vibration_closed_form() {
             damping: carapace_input::input_v1::sequence::DampingSpec {
                 alpha_m,
                 beta_k: 0.0,
+                beta_k_init: None,
+                beta_k_comm: None,
                 modal_anchors: None,
             },
             ground_motions: vec![],
@@ -282,6 +286,8 @@ fn modal_damping_anchors_resolve_at_transient_entry() {
             damping: DampingSpec {
                 alpha_m: 0.5,
                 beta_k: 0.005,
+                beta_k_init: None,
+                beta_k_comm: None,
                 modal_anchors: None,
             },
             ground_motions: vec![],
@@ -295,10 +301,13 @@ fn modal_damping_anchors_resolve_at_transient_entry() {
         *damping = DampingSpec {
             alpha_m: 0.0,
             beta_k: 0.0,
+            beta_k_init: None,
+            beta_k_comm: None,
             modal_anchors: Some(ModalDampingAnchors {
                 mode1: 1,
                 mode2: 1,
                 ratio: 0.05,
+                stiffness: None,
             }),
         };
     }

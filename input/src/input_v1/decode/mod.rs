@@ -53,11 +53,14 @@ pub fn decode(input: CarapaceInputV1) -> Result<Session, DecodeError> {
             ..
         } = stage
         {
+            let beta_k_comm = damping.beta_k_comm.unwrap_or(0.0);
             if *steps == 0
                 || !damping.alpha_m.is_finite()
                 || !damping.beta_k.is_finite()
+                || !beta_k_comm.is_finite()
                 || damping.alpha_m < 0.0
                 || damping.beta_k < 0.0
+                || beta_k_comm < 0.0
                 || damping.modal_anchors.is_some_and(|a| {
                     a.mode1 == 0
                         || a.mode2 == 0
@@ -68,6 +71,13 @@ pub fn decode(input: CarapaceInputV1) -> Result<Session, DecodeError> {
                 return Err(DecodeError::InvalidAnalysisOption {
                     stage: stage.id().into(),
                     field: "damping/steps",
+                });
+            }
+            // Initial-stiffness damping is not implemented: refuse it rather than drop it.
+            if damping.beta_k_init.is_some_and(|beta| beta != 0.0) {
+                return Err(DecodeError::InvalidAnalysisOption {
+                    stage: stage.id().into(),
+                    field: "damping.betaKInit",
                 });
             }
             for motion in ground_motions {

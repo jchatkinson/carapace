@@ -39,6 +39,11 @@ Wasm is typically several times slower than native. Not profiled in wasm or the 
 2. **`multiply_stiffness` reassembles all element tangents just to compute K*x**
    (`core/src/model/domain.rs`), called every Linear step. Cache K for linear elements or accumulate K*x in
    the same assembly pass.
+   *Partly done (2026-12):* transient steps skip `multiply_stiffness` entirely when `betaK` is 0 (mass-only
+   or `betaKComm` damping). `betaKComm` assembles the committed tangent once per step and multiplies its
+   triplets directly, rather than reassembling every Newton iteration. Results are unchanged bit for bit.
+   `benchmark_rc_frame --transient` (alphaM-only damping), native, median of 7: 5x3 993 -> 574 ms (1.73x),
+   `--materials 01` 719 -> 446 ms (1.61x), 10x4 3100 -> 1902 ms (1.63x).
 3. **Pushover likely has the same problem (not benchmarked).** `TangentStrategy::Current` in
    `core/src/analysis/state.rs` factors every Newton iteration, and a step assembles the tangent extra times
    for the predictor. Skip refactoring when the tangent is unchanged, or default to a cached tangent when no

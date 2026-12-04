@@ -156,7 +156,8 @@ pub(super) fn compile_stages<NId: Copy, EId: Copy, Load: Clone>(
                         return Err(invalid_option(stage.id(), "dt"));
                     }
                     let modal_anchors = damping.modal_anchors;
-                    let damping = RayleighDamping::new(damping.alpha_m, damping.beta_k);
+                    let damping = RayleighDamping::new(damping.alpha_m, damping.beta_k)
+                        .with_committed_stiffness(damping.beta_k_comm.unwrap_or(0.0));
                     let ground_motions =
                         ground_motions
                             .iter()

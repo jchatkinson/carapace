@@ -1,3 +1,4 @@
+mod committed_stiffness_damping;
 mod free_vibration;
 mod ground_motion;
 mod modal;
