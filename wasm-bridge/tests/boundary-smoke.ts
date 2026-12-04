@@ -1,5 +1,5 @@
 // Run with Node 22.18+ after scripts/build-wasm.sh (tests the shipped build); also type-check against generated .d.ts.
-import { loadCarapace } from "../../comparison/load_wasm.mjs";
+import { loadCarapace, recorderBatches } from "../../comparison/load_wasm.mjs";
 import type {
   AlgorithmSpec, BuildingSpec, BulkBatch, CarapaceInputV1, ContinuationDetail, DecodeError, Expansion, IntegratorSpec, LimitSample, ModelOutput, SequenceSpec, StepOutcome,
 } from "../../pkg/carapace_wasm.js";
@@ -38,12 +38,16 @@ for (const ndm of [2, 3]) {
   try {
     assert(session.currentStageId() === "load", "current stage");
     const paused: StepOutcome = session.advance(0);
-    assert(paused.stepsTaken === 0 && paused.recorderBatches.length === 0, "zero budget");
+    assert(paused.stepsTaken === 0 && recorderBatches(paused).length === 0, "zero budget");
     for (let step = 0; step < 2; step++) {
       const result: StepOutcome = session.advance(1);
       assert(result.error === undefined, "successful analysis");
       assert(result.done === (step === 1) && result.stageComplete === (step === 1), "completion");
-      const batch = result.recorderBatches[0];
+      const packed = result.recorderSamples;
+      assert(packed.recorderIndex instanceof Uint32Array && packed.offsets instanceof Uint32Array && packed.values instanceof Float64Array, "packed typed arrays");
+      assert(new Set([packed.recorderIndex, packed.firstSample, packed.offsets, packed.progress, packed.values].map((a) => a.buffer)).size === 5, "each on its own buffer");
+      assert(packed.offsets.length === packed.recorderIndex.length + 1 && packed.offsets[0] === 0, "batch offsets");
+      const batch = recorderBatches(result)[0];
       assert(batch.firstSample === step && batch.samples.length === 1, "incremental samples");
       assert(batch.recorderIndex === 0 && batch.stageIndex === 0, "batch indices");
       const [time, displacement] = batch.samples[0];
@@ -51,7 +55,7 @@ for (const ndm of [2, 3]) {
       assert(Math.abs(displacement - (50 * 100 / (2 * 30000)) * time) < 1e-12, "truss displacement");
     }
     assert(session.currentStageId() === undefined, "completed stage");
-    assert(session.advance(1).recorderBatches.length === 0, "no repeated samples");
+    assert(recorderBatches(session.advance(1)).length === 0, "no repeated samples");
   } finally {
     session.free();
   }
@@ -114,7 +118,7 @@ for (const ndm of [2, 3]) {
         assert(result.done && result.error === undefined, `solver failed: ${JSON.stringify(algorithm)}`);
         const linear = algorithm === undefined || algorithm.kind === "linear";
         const expected = transient ? (linear ? 1000 / 550 : 999 / 450) : (linear ? 5 / 150 : 4 / 50);
-        assert(Math.abs(result.recorderBatches[0].samples[0][1] - expected) < 1e-8, "nonlinear equilibrium");
+        assert(Math.abs(recorderBatches(result)[0].samples[0][1] - expected) < 1e-8, "nonlinear equilibrium");
       } finally { session.free(); }
     }
   }
@@ -206,7 +210,7 @@ for (const ndm of [2, 3]) {
     const continuation: ContinuationDetail | undefined = result.continuation;
     assert(continuation !== undefined && continuation.stop?.reason === "displacementTarget", "stop reported");
     assert(continuation.stop.landedExactly && continuation.arcError <= 1e-9, "exact landing");
-    const batch = result.recorderBatches[0];
+    const batch = recorderBatches(result)[0];
     assert(batch.firstSample === 0 && batch.samples.length === result.stepsTaken, "one sample per step");
     const lambdas = batch.samples.map(([lambda]) => lambda);
     const peak = lambdas.indexOf(Math.max(...lambdas));
@@ -278,7 +282,7 @@ continuum.sequence = {
     const outcome = session.advance(1);
     assert(outcome.error === undefined, "continuum run");
     // Uniform tension of 1 per unit length over unit height: sigma_x = 1 everywhere.
-    assert(Math.abs(outcome.recorderBatches[0].samples[0][1] - 1) < 1e-9, "quad stress");
+    assert(Math.abs(recorderBatches(outcome)[0].samples[0][1] - 1) < 1e-9, "quad stress");
   } finally { session.free(); }
 }
 const gaussError = expectThrow(() => decodeInput({
@@ -304,7 +308,7 @@ shell.sequence = {
   try {
     const outcome = session.advance(1);
     assert(outcome.error === undefined, "shell run");
-    const total = outcome.recorderBatches.reduce((sum, batch) => sum + batch.samples[0][1], 0);
+    const total = recorderBatches(outcome).reduce((sum, batch) => sum + batch.samples[0][1], 0);
     assert(Math.abs(total + 2) < 1e-9, "shell pressure reactions");
   } finally { session.free(); }
 }
@@ -356,7 +360,7 @@ csfm.sequence = {
     const outcome: StepOutcome = session.advance(100);
     assert(outcome.done && outcome.error === undefined, `csfm run: ${JSON.stringify(outcome.error)}`);
     assert(Math.abs(outcome.loadFactor - 1) < 1e-12, "csfm load factor");
-    const series = (index: number) => outcome.recorderBatches.find((batch) => batch.recorderIndex === index)!.samples.map(([, v]) => v);
+    const series = (index: number) => recorderBatches(outcome).find((batch) => batch.recorderIndex === index)!.samples.map(([, v]) => v);
     const [stress, p1, p2, ux1, ux2, strain] = [1, 2, 3, 4, 5, 6].map(series);
     assert(stress.length === 4 && strain.length === 4, "bar recorder samples");
 
@@ -443,7 +447,7 @@ assert(outsideBar.kind === "invalidModel" && outsideBar.error.kind === "embedded
     try {
       const outcome: StepOutcome = session.advance(10);
       assert(outcome.done && !outcome.error, "expanded building runs");
-      assert(Math.abs(Math.abs(outcome.recorderBatches[0].samples[0][1]) - 5000) < 1e-3, "each X wall takes half of the 10 kN");
+      assert(Math.abs(Math.abs(recorderBatches(outcome)[0].samples[0][1]) - 5000) < 1e-3, "each X wall takes half of the 10 kN");
     } finally { session.free(); }
   }
   const bad = expectThrow(() => expandBuilding({ ...spec, storeys: [] }, "y")) as { kind: string; reason: string };

@@ -4,7 +4,7 @@
 //   cargo test -p carapace-input --test wire export_span_beam -- --ignored
 // which writes comparison/out/span_beam_{wire,native}.json from the same conversion as wasm-bridge/tests/wire/span_beam.rs.
 import { readFileSync } from "node:fs";
-import { loadCarapace } from "./load_wasm.mjs";
+import { loadCarapace, recorderBatches } from "./load_wasm.mjs";
 
 const { decodeInput } = await loadCarapace();
 const read = (name) => {
@@ -27,7 +27,7 @@ try {
       const width = b.elements * b.points * b.components;
       for (let k = 0; k < b.progress.length; k++) bulk[b.recorderIndex].push(b.values.slice(k * width, (k + 1) * width));
     }
-    for (const b of outcome.recorderBatches) (disp[b.recorderIndex - 7] ??= []).push(...b.samples.map(([, v]) => v));
+    for (const b of recorderBatches(outcome)) (disp[b.recorderIndex - 7] ??= []).push(...b.samples.map(([, v]) => v));
     limits.push(...outcome.limitHistory);
     if (outcome.done) { loadFactor = outcome.loadFactor; break; }
   }

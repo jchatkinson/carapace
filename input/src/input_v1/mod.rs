@@ -33,7 +33,8 @@ pub use run_many::run_many;
 pub use session::{
     AnalysisErrorDetail, ArcFailureDetail, ContinuationDetail, ContinuationStopDetail,
     CutbackDetail, LimitKindDetail, LimitSample, ModalResultsReport, ModalStageResult, ModeResult,
-    RecorderBatch, Session, Session2, Session3, StepDiagnostic, StepOutcome, StopReasonDetail,
+    RecorderBatch, RecorderSamples, Session, Session2, Session3, StepDiagnostic, StepOutcome,
+    StopReasonDetail,
 };
 
 use sequence::SequenceSpec;

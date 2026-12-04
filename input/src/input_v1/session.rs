@@ -912,14 +912,12 @@ pub struct StepOutcome {
     /// factor can decrease and repeat, so samples are ordered by their
     /// sample index, never by load factor.
     pub continuation: Option<ContinuationDetail>,
-    /// Only the samples *this* `advance()` call produced, one entry per recorder that recorded
-    /// at least one sample this call (every recorder samples every step today, so in practice
-    /// this is either empty — no step taken — or has one entry per recorder). This is the
-    /// results-storage plan's (docs/results-storage-indexeddb.md) `recorderBatch`, restated in
-    /// field names that match pysees's frozen `ResultBlock` protocol type
-    /// (`src/app/types/resultsStorage.ts`); the caller assigns `blockIndex` and packs `data`,
-    /// since neither concept exists on this side of the wasm boundary.
-    pub recorder_batches: Vec<RecorderBatch>,
+    /// Only the samples *this* `advance()` call produced by the scalar recorders, packed: one batch per
+    /// recorder that recorded at least one sample this call (every recorder samples every step today, so
+    /// in practice none, when no step was taken, or one per non-bulk recorder). The results-storage plan's
+    /// (docs/results-storage-indexeddb.md) `recorderBatch`es; the caller assigns `blockIndex` and packs
+    /// `data`, since neither concept exists on this side of the wasm boundary.
+    pub recorder_samples: RecorderSamples,
     /// This call's `bulk` recorder output, one entry per bulk recorder that recorded a step.
     pub bulk_batches: Vec<BulkBatch>,
     /// For a `Static` stage whose model has a CSFM limit state (any `csfmConcrete` or `csfmRebar`):
@@ -1051,15 +1049,78 @@ pub struct ModalResultsReport {
     pub stages: Vec<ModalStageResult>,
 }
 
-/// One recorder's new samples from a single `advance()` call. `first_sample` plus
-/// `samples.len()` gives the sample range this batch covers, so a caller can retry a failed
-/// persist without renumbering — the "each `advance()` batch deterministic and identifies its
-/// first sample/count" contract from results-storage-indexeddb.md's "Failure and cancellation
-/// contract". Scalar-only (`(pseudo_time, value)` pairs, one channel) until a vector recorder
-/// needs more.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// The scalar recorders' new samples from one `advance()` call, all recorders in one object of flat
+/// arrays: batch `k` is recorder `recorder_index[k]`'s samples `first_sample[k]..` (its own sample count
+/// before this call), stored at `offsets[k]..offsets[k + 1]` of `progress` and `values`. `first_sample`
+/// plus the batch length gives the sample range a batch covers, so a caller can retry a failed persist
+/// without renumbering — the "each `advance()` batch deterministic and identifies its first sample/count"
+/// contract from results-storage-indexeddb.md's "Failure and cancellation contract". Every batch of a
+/// call belongs to `stage_index` (a call never crosses a stage). Across the wasm boundary the five arrays
+/// are typed arrays, each on its own buffer, so a worker can transfer them.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
 #[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
 #[serde(rename_all = "camelCase")]
+pub struct RecorderSamples {
+    pub stage_index: usize,
+    #[cfg_attr(feature = "tsify", tsify(type = "Uint32Array"))]
+    pub recorder_index: Vec<u32>,
+    #[cfg_attr(feature = "tsify", tsify(type = "Uint32Array"))]
+    pub first_sample: Vec<u32>,
+    /// `recorder_index.len() + 1` entries, starting at 0.
+    #[cfg_attr(feature = "tsify", tsify(type = "Uint32Array"))]
+    pub offsets: Vec<u32>,
+    #[cfg_attr(feature = "tsify", tsify(type = "Float64Array"))]
+    pub progress: Vec<f64>,
+    #[cfg_attr(feature = "tsify", tsify(type = "Float64Array"))]
+    pub values: Vec<f64>,
+}
+
+impl RecorderSamples {
+    fn empty(stage_index: usize) -> Self {
+        RecorderSamples {
+            stage_index,
+            recorder_index: Vec::new(),
+            first_sample: Vec::new(),
+            offsets: vec![0],
+            progress: Vec::new(),
+            values: Vec::new(),
+        }
+    }
+
+    /// Batches in this call.
+    pub fn len(&self) -> usize {
+        self.recorder_index.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.recorder_index.is_empty()
+    }
+
+    /// Batch `k` as `(progress, value)` pairs.
+    pub fn samples(&self, k: usize) -> Vec<(f64, f64)> {
+        let range = self.offsets[k] as usize..self.offsets[k + 1] as usize;
+        self.progress[range.clone()]
+            .iter()
+            .copied()
+            .zip(self.values[range].iter().copied())
+            .collect()
+    }
+
+    /// Every batch unpacked, for native callers that read one recorder at a time.
+    pub fn batches(&self) -> Vec<RecorderBatch> {
+        (0..self.len())
+            .map(|k| RecorderBatch {
+                recorder_index: self.recorder_index[k] as usize,
+                stage_index: self.stage_index,
+                first_sample: self.first_sample[k],
+                samples: self.samples(k),
+            })
+            .collect()
+    }
+}
+
+/// One batch of `RecorderSamples`, unpacked (native convenience; not part of the wire format).
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecorderBatch {
     pub recorder_index: usize,
     pub stage_index: usize,
@@ -1144,7 +1205,7 @@ where
     // Per-advance only: the last arc-length step's diagnostics.
     continuation: Option<ContinuationDetail>,
     // Per-advance only: cleared at the top of every `advance()` call, drained into that call's
-    // `StepOutcome::recorder_batches` at the end. Nothing here survives across calls except the
+    // `StepOutcome::recorder_samples` at the end. Nothing here survives across calls except the
     // running counts below — this is results-storage-indexeddb.md's "Bound memory" step:
     // `recorder_history`'s old whole-run `Vec<Vec<(f64, f64)>>` is gone.
     current_batch: Vec<Vec<(f64, f64)>>,
@@ -1296,7 +1357,7 @@ where
                 load_factor: self.load_factor,
                 error: self.error,
                 continuation: None,
-                recorder_batches: Vec::new(),
+                recorder_samples: RecorderSamples::empty(self.current_stage),
                 bulk_batches: Vec::new(),
                 limit_history: Vec::new(),
                 step_diagnostics: Vec::new(),
@@ -1334,25 +1395,30 @@ where
             self.finish_current_stage();
         }
 
-        let recorder_batches = self
+        let mut recorder_samples = RecorderSamples::empty(stage_index_for_batch);
+        let total: usize = self.current_batch.iter().map(Vec::len).sum();
+        recorder_samples.progress.reserve_exact(total);
+        recorder_samples.values.reserve_exact(total);
+        for (recorder_index, (samples, sample_count)) in self
             .current_batch
             .iter()
             .zip(self.recorder_sample_counts.iter_mut())
             .enumerate()
-            .filter_map(|(recorder_index, (samples, sample_count))| {
-                if samples.is_empty() {
-                    return None;
-                }
-                let first_sample = *sample_count;
-                *sample_count += samples.len() as u32;
-                Some(RecorderBatch {
-                    recorder_index,
-                    stage_index: stage_index_for_batch,
-                    first_sample,
-                    samples: samples.clone(),
-                })
-            })
-            .collect();
+        {
+            if samples.is_empty() {
+                continue;
+            }
+            recorder_samples.recorder_index.push(recorder_index as u32);
+            recorder_samples.first_sample.push(*sample_count);
+            *sample_count += samples.len() as u32;
+            for &(progress, value) in samples {
+                recorder_samples.progress.push(progress);
+                recorder_samples.values.push(value);
+            }
+            recorder_samples
+                .offsets
+                .push(recorder_samples.progress.len() as u32);
+        }
 
         let bulk_batches = self
             .bulks
@@ -1382,7 +1448,7 @@ where
             load_factor: self.load_factor,
             error: self.error,
             continuation: self.continuation,
-            recorder_batches,
+            recorder_samples,
             bulk_batches,
             limit_history: self.current_limits.clone(),
             step_diagnostics: self.current_steps.clone(),

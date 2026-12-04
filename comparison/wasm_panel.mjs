@@ -3,7 +3,7 @@
 // { nodes: [[x, y]], quads: [[n0..n3]], triangles: [[n0..n2]], thickness, e, nu,
 //   formulation: "full" | "enhanced", fixed: [node], loads: [[node, dof, value]] }
 // Run after: scripts/build-wasm.sh (the shipped build, in pkg/)
-import { loadCarapace } from "./load_wasm.mjs";
+import { loadCarapace, recorderBatches } from "./load_wasm.mjs";
 import { readFileSync } from "node:fs";
 
 const { decodeInput } = await loadCarapace();
@@ -40,7 +40,7 @@ const session = decodeInput(input);
 const outcome = session.advance(10);
 if (outcome.error) throw new Error(JSON.stringify(outcome.error));
 const value = new Array(recorders.length).fill(null);
-for (const batch of outcome.recorderBatches) value[batch.recorderIndex] = batch.samples.at(-1)[1];
+for (const batch of recorderBatches(outcome)) value[batch.recorderIndex] = batch.samples.at(-1)[1];
 session.free();
 
 const nNodes = c.nodes.length, nFixed = c.fixed.length;

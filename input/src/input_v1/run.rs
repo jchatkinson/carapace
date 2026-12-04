@@ -70,7 +70,7 @@ struct Accumulator {
 impl Accumulator {
     fn take(&mut self, outcome: StepOutcome) {
         self.steps += u64::from(outcome.steps_taken);
-        for batch in outcome.recorder_batches {
+        for batch in outcome.recorder_samples.batches() {
             self.series
                 .entry((batch.stage_index, batch.recorder_index))
                 .or_default()

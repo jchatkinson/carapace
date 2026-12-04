@@ -290,7 +290,7 @@ fn main() {
         if let Some(error) = outcome.error {
             panic!("analysis failed: {error:?}");
         }
-        for batch in &outcome.recorder_batches {
+        for batch in &outcome.recorder_samples.batches() {
             values += batch.samples.len() as u64;
             for &(t, v) in &batch.samples {
                 hash(t);

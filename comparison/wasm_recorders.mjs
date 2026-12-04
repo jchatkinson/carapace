@@ -1,6 +1,6 @@
 // Wasm counterpart of input/examples/benchmark_recorders.rs: runs a dumped input through the shipped build and
 // splits the time between `advance` (engine plus the wasm -> JS conversion of its outcome) and a consumer that
-// packs every batch into one Float64Array per recorder, as PySees' storage stream does before posting it on.
+// touches every batch (scalar `recorderSamples` and `bulkBatches` both arrive as typed arrays, so it reads them in place).
 // Usage:
 //   cargo run --release -p carapace-input --example benchmark_recorders -- --recorders scalar --dump-input /tmp/in.json
 //   node comparison/wasm_recorders.mjs /tmp/in.json [budget] [warm-runs]
@@ -23,12 +23,10 @@ function run() {
     const out = session.advance(budget);
     const b = performance.now();
     if (out.error) throw new Error("analysis failed: " + JSON.stringify(out.error));
-    for (const batch of out.recorderBatches) {
-      const packed = new Float64Array(batch.samples.length * 2);
-      batch.samples.forEach(([t, v], i) => { packed[2 * i] = t; packed[2 * i + 1] = v; });
-      values += batch.samples.length;
-      checksum += packed[packed.length - 1];
-    }
+    // Scalar samples arrive packed (one set of typed arrays per call), ready to transfer as they are.
+    const packed = out.recorderSamples;
+    values += packed.values.length;
+    if (packed.values.length) checksum += packed.values[packed.values.length - 1];
     for (const batch of out.bulkBatches) {
       values += batch.values.length;
       checksum += batch.values[batch.values.length - 1];

@@ -47,21 +47,43 @@ pub fn decode_input(value: Ts<CarapaceInputV1>) -> Result<WasmSession, JsValue> 
 #[wasm_bindgen]
 impl WasmSession {
     /// See `input_v1::Session::advance`. Returns a `{ done, stageComplete, stepsTaken,
-    /// loadFactor, error, recorderBatches, bulkBatches, ... }` object. `recorderBatches` holds only the samples
-    /// this call produced (results-storage-indexeddb.md's `recorderBatch`, one entry per
-    /// recorder that recorded this call), not the whole run's history. There is no separate
-    /// "samples so far" accessor: a caller that needs the full history accumulates these
-    /// batches itself, same as the planned results-storage worker will. `bulkBatches` carry their
-    /// `progress` and `values` as `Float64Array`s, each on its own buffer, so a worker can
-    /// transfer them to the main thread without a copy.
+    /// loadFactor, error, recorderSamples, bulkBatches, ... }` object. `recorderSamples` holds only the
+    /// scalar samples this call produced (results-storage-indexeddb.md's `recorderBatch`es, packed into one
+    /// object of typed arrays), not the whole run's history. There is no separate "samples so far"
+    /// accessor: a caller that needs the full history accumulates them itself. `recorderSamples`' arrays
+    /// and each of `bulkBatches`' `progress` and `values` are typed arrays, each on its own buffer, so a
+    /// worker can transfer them to the main thread without a copy. One JS object per call, whatever the
+    /// recorder count: an object (or array) per recorder or per sample costs more than the analysis with
+    /// tens of thousands of recorders.
     pub fn advance(&mut self, step_budget: u32) -> Result<Ts<input_v1::StepOutcome>, JsValue> {
         let mut outcome = self.0.advance(step_budget);
         // Bulk frames are the one large payload: leave them out of the serde pass and attach them
         // as `Float64Array`s, each a fresh buffer the caller can transfer.
         let bulk_batches = std::mem::take(&mut outcome.bulk_batches);
+        let samples = std::mem::take(&mut outcome.recorder_samples);
         let js: JsValue = Tsify::into_js(&outcome)
             .map_err(|error| JsValue::from_str(&error.to_string()))?
             .into();
+        let packed = js_sys::Object::new();
+        js_sys::Reflect::set(
+            &packed,
+            &"stageIndex".into(),
+            &(samples.stage_index as f64).into(),
+        )?;
+        let indices = [
+            ("recorderIndex", &samples.recorder_index),
+            ("firstSample", &samples.first_sample),
+            ("offsets", &samples.offsets),
+        ];
+        for (key, data) in indices {
+            let array = js_sys::Uint32Array::from(data.as_slice());
+            js_sys::Reflect::set(&packed, &key.into(), &array)?;
+        }
+        for (key, data) in [("progress", &samples.progress), ("values", &samples.values)] {
+            let array = js_sys::Float64Array::from(data.as_slice());
+            js_sys::Reflect::set(&packed, &key.into(), &array)?;
+        }
+        js_sys::Reflect::set(&js, &"recorderSamples".into(), &packed)?;
         let batches = js_sys::Array::new();
         for batch in &bulk_batches {
             let object = js_sys::Object::new();

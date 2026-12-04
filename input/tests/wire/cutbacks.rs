@@ -135,7 +135,7 @@ fn a_cutback_stage_reaches_its_target_and_records_every_accepted_substep() {
     assert!((outcome.load_factor - STEPS as f64 * INCREMENT).abs() < 1e-12);
     assert_eq!(outcome.load_factor, expected.last().unwrap().0);
 
-    let samples = &outcome.recorder_batches[0].samples;
+    let samples = &outcome.recorder_samples.batches()[0].samples;
     assert_eq!(samples.len(), expected.len());
     for (k, (&(_, got), &(_, want))) in samples.iter().zip(&expected).enumerate() {
         assert_eq!(got, want, "substep {k}");
@@ -184,8 +184,9 @@ fn advance_budget_counts_accepted_substeps() {
             "one accepted substep per budget unit"
         );
         recorded += outcome
-            .recorder_batches
-            .iter()
+            .recorder_samples
+            .batches()
+            .into_iter()
             .map(|b| b.samples.len())
             .sum::<usize>();
         if outcome.done {

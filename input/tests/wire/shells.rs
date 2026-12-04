@@ -30,11 +30,11 @@ fn one_step(recorders: Vec<RecorderSpec>) -> SequenceSpec {
 
 fn sample(outcome: &StepOutcome, recorder: usize) -> f64 {
     outcome
-        .recorder_batches
-        .iter()
+        .recorder_samples
+        .batches()
+        .into_iter()
         .find(|batch| batch.recorder_index == recorder)
-        .and_then(|batch| batch.samples.last())
-        .map(|&(_, value)| value)
+        .and_then(|batch| batch.samples.last().map(|&(_, value)| value))
         .unwrap_or_else(|| panic!("recorder {recorder} recorded nothing"))
 }
 

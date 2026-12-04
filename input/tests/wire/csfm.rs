@@ -994,8 +994,9 @@ fn bulk_gauss_recorders_match_the_scalar_recorders_point_for_point() {
         for step in 0..steps {
             for k in 0..width {
                 let scalar = outcome
-                    .recorder_batches
-                    .iter()
+                    .recorder_samples
+                    .batches()
+                    .into_iter()
                     .find(|b| b.recorder_index == first_scalar + k)
                     .unwrap();
                 assert_eq!(
@@ -1009,8 +1010,9 @@ fn bulk_gauss_recorders_match_the_scalar_recorders_point_for_point() {
     }
     // The scalar slots of bulk recorders stay empty.
     assert!(outcome
-        .recorder_batches
-        .iter()
+        .recorder_samples
+        .batches()
+        .into_iter()
         .all(|b| b.recorder_index >= quantities.len()));
     // Principal tension passed the kc2 cap somewhere, so the kc2 array is not all ones.
     assert!(outcome.bulk_batches[4].values.iter().any(|&k| k < 1.0));
@@ -1047,8 +1049,9 @@ fn bulk_embedded_bar_recorders_match_the_scalar_recorders() {
         for step in 0..batch.progress.len() {
             for segment in 0..2 {
                 let scalar = outcome
-                    .recorder_batches
-                    .iter()
+                    .recorder_samples
+                    .batches()
+                    .into_iter()
                     .find(|b| b.recorder_index == 4 + 2 * q + segment)
                     .unwrap();
                 assert_eq!(batch.values[step * 2 + segment], scalar.samples[step].1);
@@ -1122,8 +1125,9 @@ fn bulk_nodes_match_the_scalar_displacement_and_reaction_recorders() {
         for step in 0..4 {
             for k in 0..width {
                 let scalar = outcome
-                    .recorder_batches
-                    .iter()
+                    .recorder_samples
+                    .batches()
+                    .into_iter()
                     .find(|b| b.recorder_index == first_scalar + k)
                     .unwrap();
                 let (want, got) = (scalar.samples[step].1, batch.values[step * width + k]);

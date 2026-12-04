@@ -496,7 +496,7 @@ impl StageSpec {
 /// history for a static pushover); `ElementForce` (results-storage-indexeddb.md's
 /// "several more types of recorders" plan) is the second, sharing the exact
 /// same batching/storage machinery — see `session::ResolvedRecorder` and
-/// `StepOutcome::recorder_batches`, neither of which needed to change shape
+/// `StepOutcome::recorder_samples`, neither of which needed to change shape
 /// to add it. `ElementForce`'s `element_kind`/`element_index` pair mirrors
 /// `ElementLoadTable`'s existing disambiguation between per-kind element
 /// tables (`ElasticBeamColumn2dTable`, `FiberBeamColumn3dTable`, ...) — there is

@@ -19,11 +19,11 @@ use carapace_input::input_v1::{decode, CarapaceInputV1, DecodeError, StepOutcome
 
 fn last_sample(outcome: &StepOutcome, recorder_index: usize) -> Option<f64> {
     outcome
-        .recorder_batches
-        .iter()
+        .recorder_samples
+        .batches()
+        .into_iter()
         .find(|batch| batch.recorder_index == recorder_index)
-        .and_then(|batch| batch.samples.last())
-        .map(|&(_, value)| value)
+        .and_then(|batch| batch.samples.last().map(|&(_, value)| value))
 }
 
 /// One linear `LoadControl` step of a unit-slope pattern.

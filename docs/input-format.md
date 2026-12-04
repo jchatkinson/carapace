@@ -579,10 +579,10 @@ the load (3D: 7 components, `wx, wy, wz, bx, by, bz, pressure`; 2D: 18 component
 
 Every recorder samples every accepted step. Within one sample, all `reaction` recorders (scalar and
 bulk) share one pass over the model, and an element's results (end forces, fiber states) are computed
-once for consecutive recorders of that element, so list an element's components together. Each scalar
-recorder still crosses the wasm boundary as its own object holding an array of `[progress, value]`
-pairs, which dominates the cost with tens of thousands of recorders. For whole-model output use the
-`bulk` recorders below: one typed array per call.
+once for consecutive recorders of that element, so list an element's components together. Scalar
+recorders cross the wasm boundary together, as one packed `recorderSamples` object of typed arrays per
+call (see `StepOutcome`), but each still costs a sample loop and a table lookup per step; for
+whole-model output the `bulk` recorders below are cheaper.
 
 | `response` | Fields |
 |---|---|
@@ -596,7 +596,7 @@ pairs, which dominates the cost with tens of thousands of recorders. For whole-m
 | `fiber` | `elementKind`, `elementIndex`, `point`, `fiber`, `quantity: "strain" \| "stress"` |
 | `gaussPoint` | `elementKind` (`tri3`/`quad4`), `elementIndex`, `point` (`tri3`: 0; `quad4`: 0..4 in node order of the 2x2 rule), `quantity: "strain" \| "stress" \| "principalStrain" \| "principalStress" \| "kc2"`, `component` (0..3 = x, y, xy; engineering shear for strain). The enhanced quad reports the recovered values including the internal modes. Static and transient stages only. For `principalStrain`/`principalStress`, components `0, 1, 2` are `eps_1 >= eps_2` (`sigma_1 >= sigma_2`) and `theta`, the counter-clockwise angle in radians from global x to the first principal direction; a shell records nothing for them. `kc2` has one component (`0`) and needs a `csfmConcrete` point (`recorderNotApplicable` otherwise). `elementKind: "embeddedBar"` addresses a segment by its flat index and reports axial strain/stress in component 0. |
 | `embeddedBar` | `bar`, `segment`, `quantity: "axialForce" \| "strain" \| "stress" \| "ruptured"` (`axialForce = stress * area`, tension positive; `ruptured` is 1 past the rupture strain, else 0). Static and transient stages only. |
-| `bulk` | `table: "triangles" \| "quads" \| "embeddedBars" \| "nodes"`, `quantity: "strain" \| "stress" \| "principalStrain" \| "principalStress" \| "kc2" \| "axialForce" \| "ruptured" \| "displacement" \| "reaction"`. Records every element and Gauss point of the table at every accepted step as flat arrays, in `StepOutcome.bulkBatches` instead of `recorderBatches` (this recorder's slot in `recorderBatches` stays empty). `axialForce`/`ruptured` belong to `embeddedBars` (`strain`/`stress` work on all three element tables, one value per segment); principal values and `kc2` belong to the continuum tables, and `kc2` needs every point to be `csfmConcrete`. `nodes` takes `displacement` or `reaction` only (and they take only `nodes`): every node in input node-table order, one point, `ndf` components (`ux, uy, rz` in 2D; the six DOFs in 3D), a fixed DOF reporting its prescribed displacement (`0` at a support), and a free DOF's reaction being only the convergence residual. A reaction frame costs one pass over the model, not one per DOF; in a `transient` stage it includes the ground-motion inertial load, as the scalar `reaction` recorder does. Bulk and scalar recorders of the same quantity record identical values. `table: "elements", elementKind: "studWall", quantity: "memberForce"` records each wall's framing members (`StudWallResponse`): the counts `[studs, jacks, cripples]`, then `[x, bottom, top]` per full-height stud, jack and cripple (tension positive; a jack's or cripple's two ends are its one force), then the count of header points and `[x, shear, moment]` at each (both ends of every header segment between the opening's edges and its cripples, in `x` order per opening; moment positive sagging), `4 + 3·(members + header points)` components; every row must have as many members, so record one wall per recorder. Static and transient stages only. |
+| `bulk` | `table: "triangles" \| "quads" \| "embeddedBars" \| "nodes"`, `quantity: "strain" \| "stress" \| "principalStrain" \| "principalStress" \| "kc2" \| "axialForce" \| "ruptured" \| "displacement" \| "reaction"`. Records every element and Gauss point of the table at every accepted step as flat arrays, in `StepOutcome.bulkBatches` instead of `recorderSamples` (`recorderSamples` has no batch for this recorder). `axialForce`/`ruptured` belong to `embeddedBars` (`strain`/`stress` work on all three element tables, one value per segment); principal values and `kc2` belong to the continuum tables, and `kc2` needs every point to be `csfmConcrete`. `nodes` takes `displacement` or `reaction` only (and they take only `nodes`): every node in input node-table order, one point, `ndf` components (`ux, uy, rz` in 2D; the six DOFs in 3D), a fixed DOF reporting its prescribed displacement (`0` at a support), and a free DOF's reaction being only the convergence residual. A reaction frame costs one pass over the model, not one per DOF; in a `transient` stage it includes the ground-motion inertial load, as the scalar `reaction` recorder does. Bulk and scalar recorders of the same quantity record identical values. `table: "elements", elementKind: "studWall", quantity: "memberForce"` records each wall's framing members (`StudWallResponse`): the counts `[studs, jacks, cripples]`, then `[x, bottom, top]` per full-height stud, jack and cripple (tension positive; a jack's or cripple's two ends are its one force), then the count of header points and `[x, shear, moment]` at each (both ends of every header segment between the opening's edges and its cripples, in `x` order per opening; moment positive sagging), `4 + 3·(members + header points)` components; every row must have as many members, so record one wall per recorder. Static and transient stages only. |
 
 ## Results: `StepOutcome`
 
@@ -610,16 +610,26 @@ Returned by `advance`:
 | `loadFactor` | Static: integrator load factor. Transient: elapsed time. Modal: `0`. |
 | `error` | `AnalysisErrorDetail \| undefined`; sticky once set. |
 | `continuation` | Arc-length diagnostics for the last accepted step, or `undefined`. |
-| `recorderBatches` | `RecorderBatch[]`: only the samples produced by this call. |
+| `recorderSamples` | `RecorderSamples`: the scalar recorders' samples produced by this call, packed. |
 | `bulkBatches` | `BulkBatch[]`: this call's `bulk` recorder output. |
 | `stepDiagnostics` | `StepDiagnostic[]`: the solver work of each `static` step this call took (see below). |
 | `limitHistory` | `LimitSample[]`: the controlling CSFM material-limit utilization at each sample (see below). |
 
-`RecorderBatch`: `{ recorderIndex, stageIndex, firstSample, samples: [pseudoTime, value][] }`.
-`firstSample` plus `samples.length` gives the sample range, so a failed persist
-can be retried without renumbering. With arc length the load factor can
-decrease and repeat, so order samples by sample index, never by load factor.
-The caller accumulates batches; there is no "history so far" accessor.
+`RecorderSamples`: `{ stageIndex, recorderIndex: Uint32Array, firstSample: Uint32Array, offsets: Uint32Array,
+progress: Float64Array, values: Float64Array }`, one object per call whatever the recorder count. It holds one
+batch per scalar recorder that recorded in the call (none when no step was taken; a `bulk` recorder never has
+one): batch `k` is recorder `recorderIndex[k]`'s samples `firstSample[k]`, `firstSample[k] + 1`, ..., stored at
+`offsets[k]` to `offsets[k + 1] - 1` of `progress` (load factor or time; a modal stage's mode-shape recorder
+stores the frequency) and `values`. `offsets` has one more entry than there are batches and starts at 0. Every
+batch belongs to `stageIndex`: a call never crosses a stage. Each array is a fresh buffer of its own, so a worker
+can transfer them. `firstSample` plus the batch length gives the sample range, so a failed persist can be
+retried without renumbering. With arc length the load factor can decrease and repeat, so order samples by
+sample index, never by load factor. The caller accumulates batches; there is no "history so far" accessor.
+
+Breaking change (2026-12): `recorderSamples` replaced `recorderBatches: { recorderIndex, stageIndex,
+firstSample, samples: [pseudoTime, value][] }[]`, whose per-recorder and per-sample JS objects cost more than
+the analysis with tens of thousands of recorders. The input format is unchanged (`schemaVersion` 1). Native
+callers can still read `RecorderSamples::batches()`.
 
 `BulkBatch`: `{ recorderIndex, stageIndex, firstSample, elements, points, components, progress, values }`.
 `progress` and `values` are `Float64Array`s, not `number[]`: each is a fresh buffer of its own (not a view of
@@ -627,7 +637,7 @@ wasm memory), so a worker can list `values.buffer` in `postMessage`'s transfer l
 main thread without a copy. `values` holds `progress.length` consecutive frames of `elements * points * components` numbers,
 in element, then point, then component order (element = table row, or the flat segment index for
 `embeddedBars`); `progress[i]` is frame `i`'s load factor or time. `firstSample` continues across
-`advance` calls like `RecorderBatch`'s.
+`advance` calls like `recorderSamples`'.
 
 `LimitSample`: `{ progress, utilization, kind, elementKind, elementIndex }` for each sample a
 `static` stage recorded in the call (every accepted step, plus the initial state with

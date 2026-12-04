@@ -464,8 +464,9 @@ fn gravity_then_pushover_matches_native_force_beam_column_behavior() {
     // cover samples [0, 2) of stage 0 — the "exact sample/time/value ordering across multiple
     // advance() calls and stage transitions" this bounded-batch slice needs to prove.
     let gravity_batch = outcome
-        .recorder_batches
-        .iter()
+        .recorder_samples
+        .batches()
+        .into_iter()
         .find(|batch| batch.recorder_index == 0)
         .expect("recorder 0 batch");
     assert_eq!(gravity_batch.first_sample, 0);
@@ -498,8 +499,9 @@ fn gravity_then_pushover_matches_native_force_beam_column_behavior() {
     // This call crossed into the pushover stage: its one sample continues the running count
     // from gravity's two (first_sample == 2), tagged with the new stage index.
     let pushover_batch = outcome
-        .recorder_batches
-        .iter()
+        .recorder_samples
+        .batches()
+        .into_iter()
         .find(|batch| batch.recorder_index == 1)
         .expect("recorder 1 batch");
     assert_eq!(pushover_batch.first_sample, 2);
@@ -601,8 +603,9 @@ fn all_samples(session: &mut carapace_input::input_v1::Session) -> Vec<(usize, f
         let outcome = session.advance(8);
         assert!(outcome.error.is_none(), "{outcome:?}");
         for batch in outcome
-            .recorder_batches
-            .iter()
+            .recorder_samples
+            .batches()
+            .into_iter()
             .filter(|b| b.recorder_index == 0)
         {
             out.extend(
@@ -891,7 +894,7 @@ fn the_initial_row_after_a_reset_has_no_held_element_load_forces() {
     loop {
         let outcome = session.advance(8);
         assert!(outcome.error.is_none(), "{outcome:?}");
-        for batch in &outcome.recorder_batches {
+        for batch in &outcome.recorder_samples.batches() {
             samples[batch.recorder_index]
                 .extend(batch.samples.iter().map(|&(_, v)| (batch.stage_index, v)));
         }
