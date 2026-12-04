@@ -20,8 +20,8 @@ use carapace_core::analysis::{
 };
 use carapace_core::model::NodeKey;
 use carapace_core::model::{
-    Domain, Element, Element3, ElementOps, LimitKind, LimitStateConfig, LoadPatternId, Node3Id,
-    NodeId, NDF, PLANAR_NDIM, SPATIAL_NDF, SPATIAL_NDIM,
+    Domain, Element, Element3, ElementForce, ElementOps, LimitKind, LimitStateConfig,
+    LoadPatternId, Node3Id, NodeId, NDF, PLANAR_NDIM, SPATIAL_NDF, SPATIAL_NDIM,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -41,18 +41,12 @@ use super::tables::ElementKind;
 /// is out of range for it — the same graceful-skip handling `ModeShape`'s
 /// out-of-range `mode` gets, since neither can be checked before the
 /// analysis actually runs.
-fn fiber_value<const NDIM: usize, const NDOF: usize, NId, E>(
-    domain: &Domain<NDIM, NDOF, NId, E>,
-    element: E::Id,
+fn fiber_value(
+    responses: &[Vec<(f64, f64)>],
     point: u32,
     fiber: u32,
     response: FiberResponseKind,
-) -> Option<f64>
-where
-    NId: NodeKey,
-    E: ElementOps<NDIM, NDOF, NId>,
-{
-    let responses = domain.element_fiber_responses(element)?;
+) -> Option<f64> {
     let &(strain, stress) = responses.get(point as usize)?.get(fiber as usize)?;
     Some(match response {
         FiberResponseKind::Strain => strain,
@@ -159,14 +153,43 @@ where
     values.get(component as usize).copied()
 }
 
-/// One sample of every scalar and bulk recorder from `domain` at `progress`: a static step, or the reset state a
-/// stage after a `Reset` records as its initial row (`dynamic`: a transient stage, whose velocity and acceleration
-/// recorders read the nodes; reactions are static, without inertia).
+/// `Domain::element_fiber_responses`: per integration point, per fiber `(strain, stress)`.
+type FiberResponses = Vec<Vec<(f64, f64)>>;
+
+/// Every node's reaction at one sample, computed on first use (one pass over the model, `Domain::reactions_all`)
+/// and shared by every scalar and bulk reaction recorder of that sample.
+struct SampleReactions<'a, NId: NodeKey, const NDOF: usize> {
+    compute: &'a dyn Fn() -> slotmap::SecondaryMap<NId, [f64; NDOF]>,
+    cached: Option<slotmap::SecondaryMap<NId, [f64; NDOF]>>,
+}
+
+impl<'a, NId: NodeKey, const NDOF: usize> SampleReactions<'a, NId, NDOF> {
+    fn new(compute: &'a dyn Fn() -> slotmap::SecondaryMap<NId, [f64; NDOF]>) -> Self {
+        Self {
+            compute,
+            cached: None,
+        }
+    }
+
+    fn get(&mut self) -> &slotmap::SecondaryMap<NId, [f64; NDOF]> {
+        self.cached.get_or_insert_with(self.compute)
+    }
+}
+
+/// One sample of every scalar and bulk recorder from `domain` at `progress`: a static or transient step, or the
+/// reset state a stage after a `Reset` records as its initial row (`dynamic`: a transient stage, whose velocity
+/// and acceleration recorders read the nodes). `reactions` gives every node's reaction (with the ground-motion
+/// inertial load in a transient stage); it runs at most once per sample.
+///
+/// Per-element results are computed once per element per sample, not once per recorder: recorders of one element
+/// are adjacent in a typical recorder list (all end-force components, all fibers of a section), so each keeps the
+/// last element it evaluated.
 #[allow(clippy::too_many_arguments)]
 fn sample_domain<const NDIM: usize, const NDOF: usize, NId, E>(
     domain: &Domain<NDIM, NDOF, NId, E>,
     progress: f64,
     dynamic: bool,
+    reactions: &dyn Fn() -> slotmap::SecondaryMap<NId, [f64; NDOF]>,
     recorders: &[ResolvedRecorder<NId, E::Id>],
     batches: &mut [Vec<(f64, f64)>],
     bulks: &[ResolvedBulk<NId, E::Id>],
@@ -175,6 +198,9 @@ fn sample_domain<const NDIM: usize, const NDOF: usize, NId, E>(
     NId: NodeKey,
     E: ElementOps<NDIM, NDOF, NId>,
 {
+    let mut reactions = SampleReactions::new(reactions);
+    let mut end_force: Option<(E::Id, ElementForce)> = None;
+    let mut fibers: Option<(E::Id, Option<FiberResponses>)> = None;
     for (recorder, batch) in recorders.iter().zip(batches.iter_mut()) {
         let value = match *recorder {
             ResolvedRecorder::StudWallPier {
@@ -202,20 +228,31 @@ fn sample_domain<const NDIM: usize, const NDOF: usize, NId, E>(
                     - other_node.map_or(0., |n| domain.node(n).displacement[dof as usize]),
             ),
             ResolvedRecorder::ElementForce { element, component } => {
-                Some(domain.element_end_force(element, progress)[component as usize])
+                if end_force.as_ref().is_none_or(|(id, _)| *id != element) {
+                    end_force = Some((element, domain.element_end_force(element, progress)));
+                }
+                end_force
+                    .as_ref()
+                    .map(|(_, force)| force[component as usize])
             }
             ResolvedRecorder::ElementLoad { element, component } => {
                 Some(domain.element_load_component(element, progress, component as usize))
             }
-            ResolvedRecorder::Reaction { node, dof } => {
-                Some(domain.reaction(node, dof as usize, progress))
-            }
+            ResolvedRecorder::Reaction { node, dof } => Some(reactions.get()[node][dof as usize]),
             ResolvedRecorder::Fiber {
                 element,
                 point,
                 fiber,
                 response,
-            } => fiber_value(domain, element, point, fiber, response),
+            } => {
+                if fibers.as_ref().is_none_or(|(id, _)| *id != element) {
+                    fibers = Some((element, domain.element_fiber_responses(element)));
+                }
+                fibers
+                    .as_ref()
+                    .and_then(|(_, all)| all.as_ref())
+                    .and_then(|all| fiber_value(all, point, fiber, response))
+            }
             ResolvedRecorder::GaussPoint {
                 element,
                 point,
@@ -242,12 +279,7 @@ fn sample_domain<const NDIM: usize, const NDOF: usize, NId, E>(
     }
     for (bulk, (frames, values)) in bulks.iter().zip(bulk_out.iter_mut()) {
         frames.push(progress);
-        // One pass over the model, not a sweep per DOF.
-        let reactions = |nodes: &[NId]| {
-            let all = domain.reactions_all(progress);
-            nodes.iter().flat_map(|&node| all[node]).collect()
-        };
-        append_bulk_values(domain, bulk, progress, dynamic, &reactions, values);
+        append_bulk_values(domain, bulk, progress, dynamic, &mut reactions, values);
     }
 }
 
@@ -259,7 +291,7 @@ fn append_bulk_values<const NDIM: usize, const NDOF: usize, NId, E>(
     bulk: &ResolvedBulk<NId, E::Id>,
     progress: f64,
     dynamic: bool,
-    reactions: &dyn Fn(&[NId]) -> Vec<f64>,
+    reactions: &mut SampleReactions<'_, NId, NDOF>,
     out: &mut Vec<f64>,
 ) where
     NId: NodeKey,
@@ -274,7 +306,10 @@ fn append_bulk_values<const NDIM: usize, const NDOF: usize, NId, E>(
     };
     match bulk.source {
         BulkSource::Nodes => match bulk.quantity {
-            BulkQuantity::Reaction => out.extend(reactions(&bulk.nodes)),
+            BulkQuantity::Reaction => {
+                let all = reactions.get();
+                out.extend(bulk.nodes.iter().flat_map(|&node| all[node]))
+            }
             BulkQuantity::Velocity | BulkQuantity::Acceleration if !dynamic => {
                 out.extend(std::iter::repeat_n(0.0, bulk.nodes.len() * NDOF))
             }
@@ -1414,10 +1449,12 @@ where
         if after_reset {
             if self.record_initial {
                 let dynamic = matches!(stage.kind, CompiledStageKind::Transient { .. });
+                let progress = self.carried_load_factor;
                 sample_domain(
                     &domain,
-                    self.carried_load_factor,
+                    progress,
                     dynamic,
+                    &|| domain.reactions_all(progress),
                     &self.recorders,
                     &mut self.current_batch,
                     &self.bulks,
@@ -1750,6 +1787,7 @@ where
                     analysis.domain(),
                     progress,
                     false,
+                    &|| analysis.domain().reactions_all(progress),
                     &self.recorders,
                     &mut self.current_batch,
                     &self.bulks,
@@ -1771,83 +1809,16 @@ where
                 }
             }
             StageRunner::Transient { analysis, .. } => {
-                let progress = self.load_factor; // == analysis.time(), set by step_once
-                for (recorder, batch) in self.recorders.iter().zip(self.current_batch.iter_mut()) {
-                    let value = match *recorder {
-                        ResolvedRecorder::StudWallPier {
-                            element,
-                            pier,
-                            quantity,
-                        } => wall_pier_value(analysis.domain(), element, pier, quantity, progress),
-                        ResolvedRecorder::StudWallBase { element, component } => analysis
-                            .domain()
-                            .element_stud_wall_response(element, progress)
-                            .map(|r| r.base[component as usize]),
-                        ResolvedRecorder::DiaphragmBay {
-                            element,
-                            bay,
-                            quantity,
-                        } => diaphragm_bay_value(analysis.domain(), element, bay, quantity),
-                        ResolvedRecorder::NodeDisp { node, dof } => {
-                            Some(analysis.domain().node(node).displacement[dof as usize])
-                        }
-                        ResolvedRecorder::NodeDifference {
-                            node,
-                            other_node,
-                            dof,
-                        } => Some(
-                            analysis.domain().node(node).displacement[dof as usize]
-                                - other_node.map_or(0., |n| {
-                                    analysis.domain().node(n).displacement[dof as usize]
-                                }),
-                        ),
-                        ResolvedRecorder::NodeVel { node, dof } => {
-                            Some(analysis.domain().node(node).velocity[dof as usize])
-                        }
-                        ResolvedRecorder::NodeAccel { node, dof } => {
-                            Some(analysis.domain().node(node).acceleration[dof as usize])
-                        }
-                        ResolvedRecorder::ElementForce { element, component } => Some(
-                            analysis.domain().element_end_force(element, progress)
-                                [component as usize],
-                        ),
-                        ResolvedRecorder::ElementLoad { element, component } => {
-                            Some(analysis.domain().element_load_component(
-                                element,
-                                progress,
-                                component as usize,
-                            ))
-                        }
-                        ResolvedRecorder::Reaction { node, dof } => {
-                            Some(analysis.reaction(node, dof as usize))
-                        }
-                        ResolvedRecorder::Fiber {
-                            element,
-                            point,
-                            fiber,
-                            response,
-                        } => fiber_value(analysis.domain(), element, point, fiber, response),
-                        ResolvedRecorder::GaussPoint {
-                            element,
-                            point,
-                            quantity,
-                            component,
-                        } => gauss_value(analysis.domain(), element, point, quantity, component),
-                        ResolvedRecorder::EmbeddedBar { element, quantity } => {
-                            embedded_bar_value(analysis.domain(), element, quantity)
-                        }
-                        ResolvedRecorder::ModeShape { .. } | ResolvedRecorder::Bulk { .. } => None,
-                    };
-                    if let Some(value) = value {
-                        batch.push((progress, value));
-                    }
-                }
-                for (bulk, (frames, values)) in self.bulks.iter().zip(self.current_bulk.iter_mut())
-                {
-                    frames.push(progress);
-                    let reactions = |nodes: &[NId]| analysis.reactions_at(nodes);
-                    append_bulk_values(analysis.domain(), bulk, progress, true, &reactions, values);
-                }
+                sample_domain(
+                    analysis.domain(),
+                    self.load_factor, // == analysis.time(), set by step_once
+                    true,
+                    &|| analysis.reactions_all(),
+                    &self.recorders,
+                    &mut self.current_batch,
+                    &self.bulks,
+                    &mut self.current_bulk,
+                );
             }
             StageRunner::Reset { .. } => {}
             StageRunner::Modal { domain, modes, .. } => {

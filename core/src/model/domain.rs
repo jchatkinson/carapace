@@ -511,14 +511,19 @@ where
 
     /// `reaction` for every node and DOF in one pass over the elements and patterns. The per-DOF
     /// `reaction` sweeps every element on each call, so reading all of them with it is quadratic
-    /// in the model size.
+    /// in the model size. Resistance and applied load are summed separately and subtracted last, in
+    /// the same order `reaction` uses, so the two agree bit for bit.
     pub fn reactions_all(&self, pseudo_time: f64) -> slotmap::SecondaryMap<NId, [f64; NDOF]> {
         let view = self.node_view();
         let active = active_element_patterns(self.load_patterns.values(), pseudo_time);
-        let mut totals = slotmap::SecondaryMap::new();
-        for node in self.nodes.keys() {
-            totals.insert(node, [0.0; NDOF]);
-        }
+        let zeros = || {
+            let mut totals = slotmap::SecondaryMap::new();
+            for node in self.nodes.keys() {
+                totals.insert(node, [0.0; NDOF]);
+            }
+            totals
+        };
+        let (mut totals, mut applied) = (zeros(), zeros());
 
         let mut resistance = AccumulateDofs {
             totals: &mut totals,
@@ -536,19 +541,46 @@ where
             }
             for node in self.nodes.keys() {
                 if let Some(nodal_load) = pattern.nodal_load(node) {
-                    for (total, load) in totals[node].iter_mut().zip(nodal_load) {
-                        *total -= factor * load;
+                    for (total, load) in applied[node].iter_mut().zip(nodal_load) {
+                        *total += factor * load;
                     }
                 }
             }
-            let mut applied = AccumulateDofs {
-                totals: &mut totals,
-                sign: -factor,
+            let mut sink = AccumulateDofs {
+                totals: &mut applied,
+                sign: factor,
             };
             for (element_id, element) in self.elements.iter() {
                 if let Some(element_load) = pattern.element_load(element_id) {
-                    element.assemble_load(&view, Some(element_load), &mut applied);
+                    element.assemble_load(&view, Some(element_load), &mut sink);
                 }
+            }
+        }
+        for (node, total) in totals.iter_mut() {
+            for (t, a) in total.iter_mut().zip(applied[node]) {
+                *t -= a;
+            }
+        }
+        totals
+    }
+
+    /// `lumped_mass_at` for every node and DOF in one pass over the elements.
+    pub fn lumped_masses_all(&self) -> slotmap::SecondaryMap<NId, [f64; NDOF]> {
+        let view = self.node_view();
+        let mut totals = slotmap::SecondaryMap::new();
+        for node in self.nodes.keys() {
+            totals.insert(node, [0.0; NDOF]);
+        }
+        let mut sink = AccumulateDofs {
+            totals: &mut totals,
+            sign: 1.0,
+        };
+        for element in self.elements.values() {
+            element.assemble_mass(&view, &mut sink);
+        }
+        for (node, total) in totals.iter_mut() {
+            for (t, m) in total.iter_mut().zip(self.nodes[node].mass) {
+                *t += m; // `lumped_mass_at`'s `nodal + elements`; IEEE addition commutes exactly
             }
         }
         totals

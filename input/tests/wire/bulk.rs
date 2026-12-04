@@ -1,4 +1,4 @@
-//! Bulk recorders against the scalar recorders they replace: the same values, sample for sample, over
+//! Bulk recorders against the scalar recorders they replace: the same values bit for bit, sample for sample, over
 //! the modal, static, transient and reset stages of 3D frame and shell models compiled by PySees.
 
 use carapace_input::input_v1::sequence::{BulkQuantity, BulkTable, GaussQuantity, RecorderSpec};
@@ -213,12 +213,6 @@ fn check(name: &str) {
             "{name}: bulk {} frame width",
             c.bulk
         );
-        // Relative to the largest value of the whole recorder: a free DOF's reaction is rounding noise.
-        let scale = c
-            .scalars
-            .iter()
-            .flat_map(|&s| &scalar[s])
-            .fold(1e-300_f64, |m, &(_, v)| m.max(v.abs()));
         for (k, &s) in c.scalars.iter().enumerate() {
             let mut samples = scalar[s].iter();
             for (f, &(progress, transient)) in frames.iter().enumerate() {
@@ -235,8 +229,10 @@ fn check(name: &str) {
                     .next()
                     .unwrap_or_else(|| panic!("{name}: scalar {s} has fewer samples"));
                 assert_eq!(t, progress, "{name}: scalar {s} frame {f}");
-                assert!(
-                    (value - expected).abs() <= 1e-9 * scale,
+                // Bit for bit: a bulk recorder and its scalars read the same per-sample results.
+                assert_eq!(
+                    value.to_bits(),
+                    expected.to_bits(),
                     "{name}: bulk {} value {k} frame {f}: {value} vs {expected}",
                     c.bulk
                 );

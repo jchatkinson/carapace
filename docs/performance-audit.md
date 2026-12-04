@@ -68,6 +68,7 @@ Wasm is typically several times slower than native. Not profiled in wasm or the 
    | static cyclic 5x3 (control) | 86 -> 86 ms | 144 -> 151 ms (noise) |
 6. **`Domain::reaction` and `lumped_mass_at` scan every element per call.** ~60 ms per recorded step for 81
    base nodes x 6 DOFs on the largest frame. Build a node -> elements index once.
+   *Done (2026-12):* see "Recorder overhead" below.
 7. **Release profile untuned.** No `[profile.release]` (`lto`, `codegen-units = 1`) and the build script does
    not run `wasm-opt -O3`.
 
@@ -81,8 +82,74 @@ Wasm is typically several times slower than native. Not profiled in wasm or the 
    array: ~8M tiny arrays per 64-step advance plus a ~130 MB Rust clone, inside wasm32 memory. Likely cause
    of the freeze at step 64 (progress is only reported every `STEP_BUDGET = 64` steps, so a pause may be
    memory pressure rather than solve time). Fix: one typed array per `advance()`.
+   *Measured (2026-12):* see "Recorder overhead" below. Bulk recorders already cross as typed arrays;
+   scalar ones still do not.
 10. **`element_end_force` is recomputed once per component** (12x per element, 11 discarded). Only ~13 ms per
     step natively, but compute each element once.
+    *Done (2026-12):* consecutive recorders of one element share one evaluation (fiber recorders too).
+
+## Recorder overhead (measured 2026-12)
+
+Strut/OpenSees comparisons showed recorder setup dwarfing the solve with many recorders and repeated
+`analyze 1`. Carapace has no recorder files, so `advance(1)` reopens nothing. The cost was all in sampling and
+in the wasm boundary.
+
+Setup: `input/examples/benchmark_recorders.rs` (native, or `--dump-input` for
+`comparison/wasm_recorders.mjs`, which runs the shipped wasm build under Node and repacks batches the way
+PySees does). 3D elastic frame, 20 stories x 5 x 5 bays (756 nodes, 4,320 free DOFs, 1,920 elements), linear
+Newmark under a ground motion. `scalar` is PySees-style: one recorder per node and DOF for displacement,
+velocity, acceleration and reaction, plus one per end-force component (24,192 recorders, 41k values per step,
+16.5 MB per 50 steps). `bulk` records the same values in five `bulk` recorders.
+
+Cause: per scalar `reaction` recorder, `Domain::reaction` swept every element and rebuilt the tangent of those
+touching the node. In a transient stage `lumped_mass_at` then swept every element again for the ground-motion
+inertia. Both ran once per node and DOF, so cost grew with recorders x elements. `element_end_force` ran once
+per component. In wasm, each scalar recorder then became a JS object and an array of `[t, v]` pairs on every
+call.
+
+Fix (engine only, no wire change; recorded values identical bit for bit):
+- `sample_domain` serves every reaction recorder of a sample, scalar and bulk, from one `reactions_all` pass.
+  `reactions_all` now sums in `reaction`'s order, so bulk and scalar reactions agree bit for bit
+  (`input/tests/wire/bulk.rs` now asserts exact equality; it previously allowed 1e-9).
+- `TransientAnalysis` computes lumped masses once (`Domain::lumped_masses_all`), not per reaction.
+- Consecutive recorders of one element share one end-force and one fiber-response evaluation.
+- The transient arm of `record_sample` now uses `sample_domain` instead of its own copy.
+
+Native, ms per step (20x5 frame):
+
+| Recorders | Before | After |
+| --- | ---: | ---: |
+| none (solve only) | 16 | 16 |
+| bulk | 30 | 23 |
+| scalar, transient | 109 | 23.5 |
+| scalar, static (Newton, 5 steps) | 190 | 33 |
+
+`advance(1)` and `advance(N)` are within noise natively.
+
+Wasm (shipped build, Node 22), 20 steps, total ms including the consumer, median of 3 interleaved:
+
+| Recorders | `advance(1)` before | `advance(1)` after | `advance(N)` before | `advance(N)` after |
+| --- | ---: | ---: | ---: | ---: |
+| none | 881 | 855 | 891 | 877 |
+| bulk | 1113 | 934 | 1107 | 922 |
+| scalar | 4291 | 1624 | 3947 | 1248 |
+
+What remains for scalar recorders in wasm is the boundary: about 25 ms per step of conversion plus 10 ms of
+repacking at 24k recorders, and `advance(1)` costs 30% more than `advance(N)` because every call builds 24k
+objects. A prototype packing all of one call's scalar samples into typed arrays (`recorderIndex`, `firstSample`,
+`offsets` as `Uint32Array`, `progress`/`values` as `Float64Array`) measured 942 ms at `advance(1)` and 928 ms at
+`advance(N)`, level with bulk. One `Float64Array` per recorder was worse at `advance(1)` (2,140 ms), because
+creating 24k small typed arrays per call costs more than the arrays it replaces.
+
+Still open:
+- **Packed scalar batches** (above): a wire change, so PySees' `StorageStream` must change with it.
+  Alternatively, PySees could record whole-model results with `bulk` recorders, which give identical values,
+  and keep scalar recorders for a handful of user-picked channels.
+- **`reactions_all` assembles every element tangent** to get resisting forces. For fiber models that is
+  about one extra Newton iteration per recorded step whenever any reaction is recorded. A resistance-only
+  assembly, or reusing the resisting force from the last converged iteration, would remove it.
+- **`RecorderBatch` samples are cloned** out of the per-call buffers (`advance`); swapping buffers would avoid
+  one copy per call (small next to the above).
 
 ## Results reader findings (estimated from code)
 
