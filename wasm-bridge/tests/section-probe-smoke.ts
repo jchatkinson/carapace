@@ -21,7 +21,9 @@ const time = <T>(label: string, f: () => T): T => {
   return out;
 };
 
-const config = sectionFixture as unknown as SectionProbeConfig;
+// CalcsApp's engine evaluates every fibre at its centroid strain, so the parity checks turn the probe's step smoothing
+// off, as the native parity tests do (input/tests/wire/section_probe_parity.rs); smoothing is tested natively.
+const config = { ...sectionFixture, stepSmoothing: false } as unknown as SectionProbeConfig;
 const probe = time("createSectionProbe (418 fibers)", () => createSectionProbe(config));
 assert(probe.fiberCount() === config.fibers.y.length, "fiber count");
 assert(probe.groupCount() === 2, "concrete and bar groups");
