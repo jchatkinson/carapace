@@ -6,20 +6,35 @@
 //!
 //! Usage:
 //!   cargo run --release -p carapace-core --example benchmark_fiber_section -- [--core-layers N] [--steps N]
-//!       [--trials N] [--sections N] [--steel] [--json]
+//!       [--trials N] [--sections N] [--steel] [--materials 01] [--3d] [--json]
 //!
-//! `--steel` uses an all-`Steel02` section of `--core-layers` layers instead of the RC one.
+//! `--steel` uses an all-steel section of `--core-layers` layers instead of the RC one. `--materials 01`
+//! uses `Concrete01`/`Steel01` instead of `Concrete02`/`Steel02`. `--3d` drives a `FiberSection3` that
+//! splits every layer into 4 fibers across the width, with a second curvature about local y.
 
 use std::env;
 use std::time::Instant;
 
-use carapace_core::model::{Fiber, FiberSection, Material};
+use carapace_core::model::{Fiber, Fiber3, FiberSection, FiberSection3, Material};
 
-fn rc_section(core_layers: usize) -> Vec<Fiber> {
+fn steel(fy: f64, b: f64, materials01: bool) -> Material {
+    match materials01 {
+        true => Material::steel01(fy, 200000.0, b, 0.0, 1.0, 0.0, 1.0),
+        false => Material::steel02(fy, 200000.0, b, 18.0, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0),
+    }
+}
+
+fn rc_section(core_layers: usize, materials01: bool) -> Vec<Fiber> {
     let (width, depth, cover) = (500.0, 500.0, 40.0);
-    let core = || Material::concrete02(42.0, 0.0025, 30.0, 0.02, 0.1, 3.0, 1500.0);
-    let unconfined = || Material::concrete02(35.0, 0.002, 7.0, 0.006, 0.1, 3.0, 1500.0);
-    let steel = || Material::steel02(420.0, 200000.0, 0.01, 18.0, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0);
+    let core = || match materials01 {
+        true => Material::concrete01(42.0, 0.0025, 30.0, 0.02),
+        false => Material::concrete02(42.0, 0.0025, 30.0, 0.02, 0.1, 3.0, 1500.0),
+    };
+    let unconfined = || match materials01 {
+        true => Material::concrete01(35.0, 0.002, 7.0, 0.006),
+        false => Material::concrete02(35.0, 0.002, 7.0, 0.006, 0.1, 3.0, 1500.0),
+    };
+    let steel = || steel(420.0, 0.01, materials01);
     let mut fibers = Vec::new();
     let core_depth = depth - 2.0 * cover;
     let t = core_depth / core_layers as f64;
@@ -47,9 +62,12 @@ fn rc_section(core_layers: usize) -> Vec<Fiber> {
     fibers
 }
 
-/// A steel wide-flange-like section of `layers` Steel02 layers (flanges and web), all one material.
-fn steel_section(layers: usize) -> Vec<Fiber> {
-    let steel = || Material::steel02(355.0, 200000.0, 0.01, 20.0, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0);
+/// A steel wide-flange-like section of `layers` steel layers (flanges and web), all one material.
+fn steel_section(layers: usize, materials01: bool) -> Vec<Fiber> {
+    let steel = || match materials01 {
+        true => steel(355.0, 0.01, true),
+        false => Material::steel02(355.0, 200000.0, 0.01, 20.0, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0),
+    };
     let depth = 400.0;
     let t = depth / layers as f64;
     (0..layers)
@@ -82,15 +100,36 @@ fn main() {
     let json = args.iter().any(|a| a == "--json");
 
     let steel_only = args.iter().any(|a| a == "--steel");
+    let three_d = args.iter().any(|a| a == "--3d");
+    let materials01 = args
+        .windows(2)
+        .any(|w| w[0] == "--materials" && w[1] == "01");
     let fibers = if steel_only {
-        steel_section(core_layers)
+        steel_section(core_layers, materials01)
     } else {
-        rc_section(core_layers)
+        rc_section(core_layers, materials01)
     };
-    let n_fibers = fibers.len();
+    // 3D: each fiber split into 4 across a 400 mm width, in the 2D order.
+    let fibers3: Vec<Fiber3> = fibers
+        .iter()
+        .flat_map(|f| {
+            (0..4).map(move |k| {
+                Fiber3::new(
+                    f.y,
+                    -150.0 + 100.0 * k as f64,
+                    f.area / 4.0,
+                    f.material.clone(),
+                )
+            })
+        })
+        .collect();
+    let n_fibers = if three_d { fibers3.len() } else { fibers.len() };
     // Many independent sections, as in a real model, so the working set is not one hot cache line.
     let mut sections: Vec<FiberSection> = (0..n_sections)
         .map(|_| FiberSection::new(fibers.clone()))
+        .collect();
+    let mut sections3: Vec<FiberSection3> = (0..n_sections)
+        .map(|_| FiberSection3::new(fibers3.clone()))
         .collect();
 
     let mut hash = 0xcbf29ce484222325_u64;
@@ -100,6 +139,27 @@ fn main() {
         // Cyclic curvature with growing amplitude (to about 4x yield curvature), constant axial compression.
         let phase = step as f64 / 50.0 * std::f64::consts::TAU;
         let amp = 4.0e-5 * (1.0 + step as f64 / steps as f64 * 3.0);
+        if three_d {
+            for (s, section) in sections3.iter_mut().enumerate() {
+                let offset = 1.0 + 0.01 * s as f64;
+                let (kz, ky) = (
+                    amp * offset * phase.sin(),
+                    0.5 * amp * offset * (0.7 * phase).cos(),
+                );
+                let eps0 = -4.0e-4;
+                for t in 0..trials {
+                    let scale = 1.0 - 0.1 * (trials - 1 - t) as f64;
+                    let (n, mz, my, k) = section.trial(eps0, kz * scale, ky * scale);
+                    for v in [
+                        n, mz, my, k[0][0], k[0][1], k[0][2], k[1][1], k[1][2], k[2][2],
+                    ] {
+                        mix(v);
+                    }
+                }
+                section.commit(eps0, kz, ky);
+            }
+            continue;
+        }
         for (s, section) in sections.iter_mut().enumerate() {
             let offset = 1.0 + 0.01 * s as f64;
             let kappa = amp * offset * phase.sin();

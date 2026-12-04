@@ -1,4 +1,4 @@
-use super::fiber_kernels::{Concrete02Run, Steel02Chunk, Steel02Run, CHUNK, STEEL_CHUNK};
+use super::fiber_kernels::{group, MaterialRun};
 use super::Material;
 
 /// One fiber: a small patch of cross-section area at distance `y` from the
@@ -33,17 +33,17 @@ impl Fiber {
 /// natural extension, not built until needed).
 #[derive(Debug, Clone)]
 pub struct FiberSection {
-    /// The fibers in their original order, split into runs of consecutive fibers of one material type.
-    /// `Steel02` and `Concrete02` runs are stored field by field and evaluated by the batch kernels in
-    /// `fiber_kernels.rs`; anything else stays a plain `Vec<Fiber>`.
+    /// The fibers in their original order, split into runs of consecutive fibers of one material type
+    /// with identical parameters (`fiber_kernels::group`). `Steel01`, `Concrete01`, `Steel02` and
+    /// `Concrete02` runs are evaluated by the batch kernels in `fiber_kernels.rs`.
     runs: Vec<Run>,
 }
 
 #[derive(Debug, Clone)]
-enum Run {
-    Steel02(Steel02Run),
-    Concrete02(Concrete02Run),
-    Other(Vec<Fiber>),
+struct Run {
+    y: Vec<f64>,
+    area: Vec<f64>,
+    materials: MaterialRun,
 }
 
 /// `(N, M)` and the section tangent `[[dN/deps0, dN/dkappa], [dM/deps0, dM/dkappa]]`.
@@ -51,34 +51,20 @@ pub type SectionResponse = (f64, f64, [[f64; 2]; 2]);
 
 impl FiberSection {
     pub fn new(fibers: Vec<Fiber>) -> Self {
-        let mut runs = Vec::new();
-        let mut rest = &fibers[..];
-        while let Some(first) = rest.first() {
-            let steel = Steel02Run::compatible(&first.material, &first.material);
-            let concrete = Concrete02Run::compatible(&first.material, &first.material);
-            let len = rest
-                .iter()
-                .take_while(|f| {
-                    if steel {
-                        Steel02Run::compatible(&first.material, &f.material)
-                    } else if concrete {
-                        Concrete02Run::compatible(&first.material, &f.material)
-                    } else {
-                        !Steel02Run::compatible(&f.material, &f.material)
-                            && !Concrete02Run::compatible(&f.material, &f.material)
-                    }
-                })
-                .count();
-            let (group, tail) = rest.split_at(len);
-            runs.push(if steel {
-                Run::Steel02(Steel02Run::new(group))
-            } else if concrete {
-                Run::Concrete02(Concrete02Run::new(group))
-            } else {
-                Run::Other(group.to_vec())
-            });
-            rest = tail;
-        }
+        let materials: Vec<&Material> = fibers.iter().map(|f| &f.material).collect();
+        let mut start = 0;
+        let runs = group(&materials)
+            .into_iter()
+            .map(|(len, materials)| {
+                let fibers = &fibers[start..start + len];
+                start += len;
+                Run {
+                    y: fibers.iter().map(|f| f.y).collect(),
+                    area: fibers.iter().map(|f| f.area).collect(),
+                    materials,
+                }
+            })
+            .collect();
         FiberSection { runs }
     }
 
@@ -87,47 +73,11 @@ impl FiberSection {
     #[inline(always)]
     fn for_each_response(&self, eps0: f64, kappa: f64, mut f: impl FnMut(f64, f64, f64, f64, f64)) {
         for run in &self.runs {
-            match run {
-                Run::Steel02(run) => {
-                    let mut out = Steel02Chunk::new();
-                    let mut start = 0;
-                    while start < run.len() {
-                        let len = STEEL_CHUNK.min(run.len() - start);
-                        run.evaluate(start, len, eps0, kappa, &mut out);
-                        let (y, area) = run.geometry(start..start + len);
-                        for i in 0..len {
-                            f(
-                                y[i],
-                                area[i],
-                                eps0 - y[i] * kappa,
-                                out.stress[i],
-                                out.tangent[i],
-                            );
-                        }
-                        start += len;
-                    }
-                }
-                Run::Concrete02(run) => {
-                    let (mut stress, mut tangent) = ([0.0; CHUNK], [0.0; CHUNK]);
-                    let mut start = 0;
-                    while start < run.len() {
-                        let len = CHUNK.min(run.len() - start);
-                        run.evaluate(start, len, eps0, kappa, &mut stress, &mut tangent);
-                        let (y, area) = run.geometry(start..start + len);
-                        for i in 0..len {
-                            f(y[i], area[i], eps0 - y[i] * kappa, stress[i], tangent[i]);
-                        }
-                        start += len;
-                    }
-                }
-                Run::Other(fibers) => {
-                    for fiber in fibers {
-                        let strain = eps0 - fiber.y * kappa;
-                        let (stress, tangent) = fiber.material.trial_stress_tangent(strain);
-                        f(fiber.y, fiber.area, strain, stress, tangent);
-                    }
-                }
-            }
+            let (y, area) = (&run.y[..], &run.area[..]);
+            run.materials.for_each_response(
+                |j| eps0 - y[j] * kappa,
+                |j, strain, stress, tangent| f(y[j], area[j], strain, stress, tangent),
+            );
         }
     }
 
@@ -151,30 +101,13 @@ impl FiberSection {
     /// converged step, by `DispBeamColumn::commit`.
     pub fn commit(&mut self, eps0: f64, kappa: f64) {
         for run in &mut self.runs {
-            match run {
-                Run::Steel02(run) => run.commit(eps0, kappa),
-                Run::Concrete02(run) => run.commit(eps0, kappa),
-                Run::Other(fibers) => {
-                    for fiber in fibers {
-                        let strain = eps0 - fiber.y * kappa;
-                        fiber.material = fiber.material.commit(strain);
-                    }
-                }
-            }
+            let y = &run.y;
+            run.materials.commit_all(|j| eps0 - y[j] * kappa);
         }
     }
 
     pub fn total_area(&self) -> f64 {
-        self.runs
-            .iter()
-            .flat_map(|run| -> Box<dyn Iterator<Item = f64> + '_> {
-                match run {
-                    Run::Steel02(run) => Box::new(run.geometry(0..run.len()).1.iter().copied()),
-                    Run::Concrete02(run) => Box::new(run.geometry(0..run.len()).1.iter().copied()),
-                    Run::Other(fibers) => Box::new(fibers.iter().map(|f| f.area)),
-                }
-            })
-            .sum()
+        self.runs.iter().flat_map(|run| run.area.iter()).sum()
     }
 
     /// Every fiber's `(strain, stress)` at `(eps0, kappa)`, in the same
@@ -242,7 +175,16 @@ impl Fiber3 {
 /// the reference exactly, not just plausibly.
 #[derive(Debug, Clone)]
 pub struct FiberSection3 {
-    fibers: Vec<Fiber3>,
+    /// As `FiberSection::runs`, with both coordinates.
+    runs: Vec<Run3>,
+}
+
+#[derive(Debug, Clone)]
+struct Run3 {
+    y: Vec<f64>,
+    z: Vec<f64>,
+    area: Vec<f64>,
+    materials: MaterialRun,
 }
 
 /// `(N, Mz, My)` and the section tangent, ordered
@@ -251,7 +193,40 @@ pub type SectionResponse3 = (f64, f64, f64, [[f64; 3]; 3]);
 
 impl FiberSection3 {
     pub fn new(fibers: Vec<Fiber3>) -> Self {
-        FiberSection3 { fibers }
+        let materials: Vec<&Material> = fibers.iter().map(|f| &f.material).collect();
+        let mut start = 0;
+        let runs = group(&materials)
+            .into_iter()
+            .map(|(len, materials)| {
+                let fibers = &fibers[start..start + len];
+                start += len;
+                Run3 {
+                    y: fibers.iter().map(|f| f.y).collect(),
+                    z: fibers.iter().map(|f| f.z).collect(),
+                    area: fibers.iter().map(|f| f.area).collect(),
+                    materials,
+                }
+            })
+            .collect();
+        FiberSection3 { runs }
+    }
+
+    /// Calls `f(y, z, area, strain, stress, tangent)` for every fiber, in the original fiber order.
+    #[inline(always)]
+    fn for_each_response(
+        &self,
+        eps0: f64,
+        kappa_z: f64,
+        kappa_y: f64,
+        mut f: impl FnMut(f64, f64, f64, f64, f64, f64),
+    ) {
+        for run in &self.runs {
+            let (y, z, area) = (&run.y[..], &run.z[..], &run.area[..]);
+            run.materials.for_each_response(
+                |j| eps0 - y[j] * kappa_z + z[j] * kappa_y,
+                |j, strain, stress, tangent| f(y[j], z[j], area[j], strain, stress, tangent),
+            );
+        }
     }
 
     /// Trial evaluation at `(eps0, kappa_z, kappa_y)` — read-only, safe
@@ -261,22 +236,25 @@ impl FiberSection3 {
         let (mut n, mut mz, mut my) = (0.0, 0.0, 0.0);
         let (mut ea, mut eqz, mut eqy, mut eizz, mut eiyy, mut eiyz) =
             (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        for fiber in &self.fibers {
-            let strain = eps0 - fiber.y * kappa_z + fiber.z * kappa_y;
-            let (stress, tangent) = fiber.material.trial_stress_tangent(strain);
-            let fs = stress * fiber.area;
-            n += fs;
-            mz += -fiber.y * fs;
-            my += fiber.z * fs;
+        self.for_each_response(
+            eps0,
+            kappa_z,
+            kappa_y,
+            |y, z, area, _strain, stress, tangent| {
+                let fs = stress * area;
+                n += fs;
+                mz += -y * fs;
+                my += z * fs;
 
-            let ta = tangent * fiber.area;
-            ea += ta;
-            eqz += ta * fiber.y;
-            eqy += ta * fiber.z;
-            eizz += ta * fiber.y * fiber.y;
-            eiyy += ta * fiber.z * fiber.z;
-            eiyz += ta * fiber.y * fiber.z;
-        }
+                let ta = tangent * area;
+                ea += ta;
+                eqz += ta * y;
+                eqy += ta * z;
+                eizz += ta * y * y;
+                eiyy += ta * z * z;
+                eiyz += ta * y * z;
+            },
+        );
         (
             n,
             mz,
@@ -288,27 +266,28 @@ impl FiberSection3 {
     /// Commit every fiber's material at `(eps0, kappa_z, kappa_y)` — called
     /// once per converged step.
     pub fn commit(&mut self, eps0: f64, kappa_z: f64, kappa_y: f64) {
-        for fiber in &mut self.fibers {
-            let strain = eps0 - fiber.y * kappa_z + fiber.z * kappa_y;
-            fiber.material = fiber.material.commit(strain);
+        for run in &mut self.runs {
+            let (y, z) = (&run.y, &run.z);
+            run.materials
+                .commit_all(|j| eps0 - y[j] * kappa_z + z[j] * kappa_y);
         }
     }
 
     pub fn total_area(&self) -> f64 {
-        self.fibers.iter().map(|f| f.area).sum()
+        self.runs.iter().flat_map(|run| run.area.iter()).sum()
     }
 
     /// See `FiberSection::fiber_responses`'s doc comment — same contract,
     /// biaxial strain field.
     pub fn fiber_responses(&self, eps0: f64, kappa_z: f64, kappa_y: f64) -> Vec<(f64, f64)> {
-        self.fibers
-            .iter()
-            .map(|fiber| {
-                let strain = eps0 - fiber.y * kappa_z + fiber.z * kappa_y;
-                let (stress, _tangent) = fiber.material.trial_stress_tangent(strain);
-                (strain, stress)
-            })
-            .collect()
+        let mut responses = Vec::new();
+        self.for_each_response(
+            eps0,
+            kappa_z,
+            kappa_y,
+            |_y, _z, _area, strain, stress, _tangent| responses.push((strain, stress)),
+        );
+        responses
     }
 }
 
@@ -499,5 +478,120 @@ mod tests {
         assert!((n - e * area * 0.001).abs() < 1e-6);
         assert!((mz - e * iz * 0.0002).abs() < 1e-6);
         assert!((my - e * iy * 0.0003).abs() < 1e-6);
+    }
+
+    /// Mixed materials in interleaved runs (all four batched kinds, two parameter sets each, and an
+    /// unbatched `Elastic`), 2D and 3D: every trial response, tangent and per-fiber stress must equal a
+    /// naive fiber-by-fiber evaluation of each `Material` bit for bit, through 300 cyclic committed steps.
+    #[test]
+    fn grouped_sections_match_naive_fiber_loop_bit_for_bit_2d_and_3d() {
+        let mats = [
+            Material::concrete02(42.0, 0.0025, 30.0, 0.02, 0.1, 3.0, 1500.0),
+            Material::concrete02(35.0, 0.002, 7.0, 0.006, 0.1, 3.0, 1500.0),
+            Material::concrete01(42.0, 0.0025, 30.0, 0.02),
+            Material::concrete01(35.0, 0.002, 7.0, 0.006),
+            Material::steel02(420.0, 200000.0, 0.01, 18.0, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0),
+            Material::steel01(420.0, 200000.0, 0.01, 0.0, 1.0, 0.0, 1.0),
+            Material::steel01(420.0, 200000.0, 0.02, 0.04, 2.0, 0.04, 2.0),
+            Material::Elastic { e: 30000.0 },
+        ];
+        // Runs of varied length (some longer than a chunk), materials revisited out of order.
+        let layout = [
+            (0, 21),
+            (2, 3),
+            (1, 2),
+            (4, 3),
+            (7, 2),
+            (3, 17),
+            (5, 4),
+            (6, 1),
+            (0, 5),
+            (4, 9),
+        ];
+        let mut fibers3 = Vec::new();
+        for (m, count) in layout {
+            for _ in 0..count {
+                let k = fibers3.len() as f64;
+                let (y, z) = (((k * 0.61).sin()) * 250.0, ((k * 0.37).cos()) * 200.0);
+                fibers3.push(Fiber3::new(y, z, 50.0 + k, mats[m].clone()));
+            }
+        }
+        let fibers: Vec<Fiber> = fibers3
+            .iter()
+            .map(|f| Fiber::new(f.y, f.area, f.material.clone()))
+            .collect();
+        let (mut section, mut section3) = (
+            FiberSection::new(fibers.clone()),
+            FiberSection3::new(fibers3.clone()),
+        );
+        let (mut naive, mut naive3) = (fibers, fibers3);
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        for step in 0..300 {
+            let amp = 2.0e-5 * (1.0 + step as f64 / 60.0);
+            let (kz, ky) = (
+                amp * (step as f64 * 0.3).sin(),
+                amp * (step as f64 * 0.17).cos(),
+            );
+            let eps0 = -3.0e-4 + 2.0e-4 * (step as f64 * 0.11).sin();
+            for scale in [0.8, 0.95, 1.0] {
+                let (e, z_, y_) = (eps0, kz * scale, ky * scale);
+                let (mut n, mut m, mut ea, mut eq, mut ei) = (0.0, 0.0, 0.0, 0.0, 0.0);
+                for f in &naive {
+                    let (stress, tangent) = f.material.trial_stress_tangent(e - f.y * z_);
+                    n += stress * f.area;
+                    m += -stress * f.area * f.y;
+                    ea += tangent * f.area;
+                    eq += tangent * f.area * f.y;
+                    ei += tangent * f.area * f.y * f.y;
+                }
+                let (gn, gm, gk) = section.trial(e, z_);
+                assert_eq!(
+                    bits(&[gn, gm, gk[0][0], gk[0][1], gk[1][1]]),
+                    bits(&[n, m, ea, -eq, ei]),
+                    "2D step {step}"
+                );
+
+                let (mut n, mut mz, mut my) = (0.0, 0.0, 0.0);
+                let mut k = [0.0; 6];
+                for f in &naive3 {
+                    let (stress, tangent) =
+                        f.material.trial_stress_tangent(e - f.y * z_ + f.z * y_);
+                    let (fs, ta) = (stress * f.area, tangent * f.area);
+                    n += fs;
+                    mz += -f.y * fs;
+                    my += f.z * fs;
+                    k[0] += ta;
+                    k[1] += ta * f.y;
+                    k[2] += ta * f.z;
+                    k[3] += ta * f.y * f.y;
+                    k[4] += ta * f.z * f.z;
+                    k[5] += ta * f.y * f.z;
+                }
+                let (gn, gmz, gmy, g) = section3.trial(e, z_, y_);
+                assert_eq!(
+                    bits(&[gn, gmz, gmy, g[0][0], g[0][1], g[0][2], g[1][1], g[2][2], g[1][2]]),
+                    bits(&[n, mz, my, k[0], -k[1], k[2], k[3], k[4], -k[5]]),
+                    "3D step {step}"
+                );
+            }
+            let expected: Vec<f64> = naive
+                .iter()
+                .map(|f| f.material.trial_stress_tangent(eps0 - f.y * kz).0)
+                .collect();
+            let got: Vec<f64> = section
+                .fiber_responses(eps0, kz)
+                .iter()
+                .map(|r| r.1)
+                .collect();
+            assert_eq!(bits(&got), bits(&expected), "2D fiber stresses step {step}");
+            section.commit(eps0, kz);
+            section3.commit(eps0, kz, ky);
+            for f in &mut naive {
+                f.material = f.material.commit(eps0 - f.y * kz);
+            }
+            for f in &mut naive3 {
+                f.material = f.material.commit(eps0 - f.y * kz + f.z * ky);
+            }
+        }
     }
 }

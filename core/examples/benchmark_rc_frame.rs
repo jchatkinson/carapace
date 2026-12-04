@@ -5,6 +5,10 @@
 //! `benchmark_frame --model fiber` (two `Steel01` fibers per section), the material update dominates,
 //! so this is the case for measuring the fiber-section kernels.
 //!
+//! `--materials 01` uses `Concrete01` and `Steel01` instead. `--3d` builds a 3D frame of `DispBeamColumn3`
+//! (`--bays` in both plan directions) whose sections split each concrete layer into 4 strips across the
+//! width and each bar layer into 2 bars, pushed diagonally so every section bends about both axes.
+//!
 //! Usage:
 //!   cargo run --release -p carapace-core --example benchmark_rc_frame -- [OPTIONS]
 //!
@@ -15,6 +19,8 @@
 //!   --points <usize>         Legendre points per element (default 5)
 //!   --steps <usize>          Steps per quarter cycle (default 10)
 //!   --drifts <list>          Comma-separated roof drift amplitudes in % (default 0.25,0.5,1,2)
+//!   --materials <02|01>      Concrete02/Steel02 (default) or Concrete01/Steel01
+//!   --3d                     3D frame
 //!   --json                   Machine-readable output
 
 use std::collections::HashMap;
@@ -25,7 +31,8 @@ use carapace_core::analysis::{
     Algorithm, AnalysisBuilder, ConstraintHandler, ConvergenceTest, Integrator, TangentStrategy,
 };
 use carapace_core::model::{
-    BeamIntegration, DispBeamColumn, Domain, Element, Fiber, Material, Node,
+    BeamIntegration, DispBeamColumn, DispBeamColumn3, Domain, Domain3, Element, Element3, Fiber,
+    Fiber3, Material, Node, Node3,
 };
 
 struct Config {
@@ -35,6 +42,8 @@ struct Config {
     points: usize,
     steps: usize,
     drifts: Vec<f64>,
+    materials01: bool,
+    three_d: bool,
     json: bool,
 }
 
@@ -46,6 +55,8 @@ fn parse_args() -> Config {
         points: 5,
         steps: 10,
         drifts: vec![0.25, 0.5, 1.0, 2.0],
+        materials01: false,
+        three_d: false,
         json: false,
     };
     let args: Vec<String> = env::args().skip(1).collect();
@@ -64,8 +75,10 @@ fn parse_args() -> Config {
                     .map(|s| s.trim().parse().expect("drift"))
                     .collect()
             }
-            "--json" => {
-                c.json = true;
+            "--materials" => c.materials01 = value() == "01",
+            "--json" | "--3d" => {
+                c.json |= args[i] == "--json";
+                c.three_d |= args[i] == "--3d";
                 i += 1;
                 continue;
             }
@@ -84,10 +97,20 @@ fn rc_section(
     cover: f64,
     core_layers: usize,
     bars: [f64; 3],
+    materials01: bool,
 ) -> Vec<Fiber> {
-    let core = || Material::concrete02(42.0, 0.0025, 30.0, 0.02, 0.1, 3.0, 1500.0);
-    let unconfined = || Material::concrete02(35.0, 0.002, 7.0, 0.006, 0.1, 3.0, 1500.0);
-    let steel = || Material::steel02(420.0, 200000.0, 0.01, 18.0, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0);
+    let core = || match materials01 {
+        true => Material::concrete01(42.0, 0.0025, 30.0, 0.02),
+        false => Material::concrete02(42.0, 0.0025, 30.0, 0.02, 0.1, 3.0, 1500.0),
+    };
+    let unconfined = || match materials01 {
+        true => Material::concrete01(35.0, 0.002, 7.0, 0.006),
+        false => Material::concrete02(35.0, 0.002, 7.0, 0.006, 0.1, 3.0, 1500.0),
+    };
+    let steel = || match materials01 {
+        true => Material::steel01(420.0, 200000.0, 0.01, 0.0, 1.0, 0.0, 1.0),
+        false => Material::steel02(420.0, 200000.0, 0.01, 18.0, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0),
+    };
 
     let mut fibers = Vec::new();
     let core_depth = depth - 2.0 * cover;
@@ -111,6 +134,29 @@ fn rc_section(
     fibers
 }
 
+/// The 3D version of a 2D section: each concrete layer split into 4 strips across `width`, each bar layer
+/// into 2 bars at `±(width / 2 - cover)`, in the 2D section's order.
+fn section_3d(fibers: &[Fiber], width: f64, cover: f64) -> Vec<Fiber3> {
+    let mut out = Vec::new();
+    for f in fibers {
+        let concrete = !matches!(
+            f.material,
+            Material::Steel01 { .. } | Material::Steel02 { .. }
+        );
+        if concrete {
+            for k in 0..4 {
+                let z = -width / 2.0 + (k as f64 + 0.5) * width / 4.0;
+                out.push(Fiber3::new(f.y, z, f.area / 4.0, f.material.clone()));
+            }
+        } else {
+            for z in [width / 2.0 - cover, -(width / 2.0 - cover)] {
+                out.push(Fiber3::new(f.y, z, f.area / 2.0, f.material.clone()));
+            }
+        }
+    }
+    out
+}
+
 fn main() {
     let c = parse_args();
     let (h_story, l_bay) = (3500.0_f64, 6000.0_f64);
@@ -121,6 +167,7 @@ fn main() {
         40.0,
         c.core_layers,
         [bar(4.0, 25.0), bar(2.0, 25.0), bar(4.0, 25.0)],
+        c.materials01,
     );
     let beam = rc_section(
         400.0,
@@ -128,7 +175,15 @@ fn main() {
         40.0,
         c.core_layers,
         [bar(4.0, 22.0), bar(2.0, 16.0), bar(3.0, 22.0)],
+        c.materials01,
     );
+    if c.three_d {
+        let (col, beam) = (
+            section_3d(&col, 500.0, 40.0),
+            section_3d(&beam, 400.0, 40.0),
+        );
+        return run_3d(&c, col, beam);
+    }
     let fibers_per_section = col.len();
 
     let setup_start = Instant::now();
@@ -211,6 +266,143 @@ fn main() {
     }
     let solve_ms = solve_start.elapsed().as_secs_f64() * 1000.0;
 
+    report(
+        &c,
+        elements,
+        fibers_per_section,
+        iterations,
+        setup_ms,
+        solve_ms,
+        &load_factors,
+    );
+}
+
+/// The 3D frame: `stories` stories of `bays x bays` bays, z vertical, pushed along the plan diagonal by
+/// controlling the x displacement of one roof corner.
+fn run_3d(c: &Config, col: Vec<Fiber3>, beam: Vec<Fiber3>) {
+    let (h_story, l_bay) = (3500.0_f64, 6000.0_f64);
+    let (g, j) = (12000.0, 0.14 * 500.0_f64.powi(4));
+    let fibers_per_section = col.len();
+    let setup_start = Instant::now();
+    let mut domain = Domain3::new();
+    let mut nodes = HashMap::new();
+    for s in 0..=c.stories {
+        for a in 0..=c.bays {
+            for b in 0..=c.bays {
+                let mut node = Node3::new([a as f64 * l_bay, b as f64 * l_bay, s as f64 * h_story]);
+                if s == 0 {
+                    node = (0..6).fold(node, |n, d| n.fix(d));
+                }
+                nodes.insert((s, a, b), domain.add_node(node));
+            }
+        }
+    }
+    let integration = BeamIntegration::Legendre { points: c.points };
+    let mut elements = 0;
+    let mut add = |domain: &mut Domain3, i, k, vec_xz, fibers: &Vec<Fiber3>| {
+        domain.add_element(Element3::DispBeamColumn3(DispBeamColumn3::new(
+            nodes[&i],
+            nodes[&k],
+            g,
+            j,
+            vec_xz,
+            fibers.clone(),
+            integration,
+        )));
+        elements += 1;
+    };
+    for s in 0..c.stories {
+        for a in 0..=c.bays {
+            for b in 0..=c.bays {
+                add(&mut domain, (s, a, b), (s + 1, a, b), [1.0, 0.0, 0.0], &col);
+            }
+        }
+    }
+    for s in 1..=c.stories {
+        for a in 0..=c.bays {
+            for b in 0..=c.bays {
+                if a < c.bays {
+                    add(
+                        &mut domain,
+                        (s, a, b),
+                        (s, a + 1, b),
+                        [0.0, 0.0, 1.0],
+                        &beam,
+                    );
+                }
+                if b < c.bays {
+                    add(
+                        &mut domain,
+                        (s, a, b),
+                        (s, a, b + 1),
+                        [0.0, 0.0, 1.0],
+                        &beam,
+                    );
+                }
+            }
+        }
+    }
+    for s in 1..=c.stories {
+        domain.load_node(nodes[&(s, 0, 0)], 0, 1000.0 * s as f64);
+        domain.load_node(nodes[&(s, 0, 0)], 1, 700.0 * s as f64);
+    }
+    let roof = nodes[&(c.stories, 0, 0)];
+    let height = c.stories as f64 * h_story;
+    let mut quarters = Vec::new();
+    for &drift in &c.drifts {
+        let a = drift / 100.0 * height;
+        quarters.extend([a, -a, -a, a]);
+    }
+    let control = |increment: f64| Integrator::DisplacementControl {
+        node: roof,
+        dof: 0,
+        increment,
+    };
+    let mut analysis = AnalysisBuilder::new()
+        .constraint_handler(ConstraintHandler::Plain)
+        .integrator(control(quarters[0] / c.steps as f64))
+        .algorithm(Algorithm::Newton {
+            tangent: TangentStrategy::Current,
+            line_search: None,
+        })
+        .test(ConvergenceTest::NormDispIncr {
+            tol: 1e-6,
+            max_iter: 50,
+        })
+        .build(domain);
+    let setup_ms = setup_start.elapsed().as_secs_f64() * 1000.0;
+    let mut load_factors = Vec::new();
+    let mut iterations = 0;
+    let solve_start = Instant::now();
+    for &quarter in &quarters {
+        analysis.set_integrator(control(quarter / c.steps as f64));
+        for _ in 0..c.steps {
+            let result = analysis.step().expect("step failed to converge");
+            iterations += result.iterations;
+            load_factors.push(result.load_factor);
+        }
+    }
+    let solve_ms = solve_start.elapsed().as_secs_f64() * 1000.0;
+    report(
+        c,
+        elements,
+        fibers_per_section,
+        iterations,
+        setup_ms,
+        solve_ms,
+        &load_factors,
+    );
+}
+
+fn report(
+    c: &Config,
+    elements: usize,
+    fibers_per_section: usize,
+    iterations: usize,
+    setup_ms: f64,
+    solve_ms: f64,
+    load_factors: &[f64],
+) {
     // Order-sensitive fingerprint of the exact load-factor bits, to check that two builds agree bit for bit.
     let fingerprint = load_factors.iter().fold(0xcbf29ce484222325_u64, |h, v| {
         (h ^ v.to_bits()).wrapping_mul(0x100000001b3)

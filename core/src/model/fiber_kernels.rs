@@ -1,21 +1,25 @@
-//! Grouped fiber storage and batch kernels for `Steel02` and `Concrete02` (prototype).
+//! Grouped fiber storage and batch kernels for `Steel01`, `Concrete01`, `Steel02` and `Concrete02`.
 //!
-//! `FiberSection` splits its fibers into runs of consecutive fibers of one material type and identical
-//! parameters. A `Steel02` or `Concrete02` run keeps its parameters once and every per-fiber field as its
-//! own column (structure of arrays, one allocation per run), and is evaluated by a kernel that handles a
-//! chunk of fibers per call with no `match` and no branches inside the per-fiber loop: every branch of the
-//! scalar `Material::evaluate` is computed and the right result is chosen with a select. The loops can then
-//! be vectorized; on x86-64 they also run through a copy compiled with AVX2 when the CPU has it.
+//! `FiberSection` and `FiberSection3` split their fibers into runs of consecutive fibers of one material
+//! type with identical parameters ([`group`]). A run of one of these four materials keeps its parameters
+//! once and every per-fiber history field as its own column (structure of arrays, one allocation per run).
+//! It is evaluated a chunk of fibers at a time, from strains the section computes, by a kernel with no
+//! `match` and no branches inside the per-fiber loop: every branch of the scalar `Material::evaluate` is
+//! computed and the right result chosen with a select. The loops can then be vectorized; on x86-64 they
+//! also run through a copy compiled with AVX2 when the CPU has it. Any other material stays a plain
+//! `Material` per fiber ([`MaterialRun::Other`]).
 //!
-//! Each fiber does exactly the same floating-point operations as the scalar port in
-//! `materials/steel02.rs` / `materials/concrete02.rs`, so results are bit-identical to it (the test below
-//! checks this). `Steel02`'s three `powf` calls are library calls, so its loops stay scalar; the gain there
-//! is the layout and the cached values. `Concrete02` vectorizes.
+//! Each fiber does exactly the same floating-point operations as the scalar ports in `materials/`, so
+//! results are bit-identical to them (the tests below check this). Values the ports recompute on every call
+//! but that depend only on the parameters or only on the committed history are cached, computed with the
+//! ports' own expressions. `powf` is a library call, so the passes that need it (`Steel02` reversals and
+//! curve, `Steel01`'s hardening shift at commit) stay scalar.
 
 // The per-fiber loops index several arrays by the same `i` on purpose: that is the shape that vectorizes.
 #![allow(clippy::needless_range_loop)]
 
-use super::{Fiber, Material};
+use super::materials::{Steel01Loading, Steel02Kon};
+use super::Material;
 
 /// Fibers per chunk: the per-fiber temporaries live on the stack in arrays of this length.
 pub(super) const CHUNK: usize = 16;
@@ -64,6 +68,11 @@ impl<const K: usize> Columns<K> {
     }
 
     #[inline(always)]
+    fn get(&self, k: usize, j: usize) -> f64 {
+        self.data[k * self.n + j]
+    }
+
+    #[inline(always)]
     fn set(&mut self, k: usize, j: usize, v: f64) {
         self.data[k * self.n + j] = v;
     }
@@ -74,16 +83,655 @@ impl<const K: usize> Columns<K> {
     }
 }
 
-/// Whether two `f64` parameters are the same value (bitwise, so `-0.0`/`0.0` and NaNs stay distinct).
-fn same(a: f64, b: f64) -> bool {
-    a.to_bits() == b.to_bits()
+// ---------------------------------------------------------------------------------------------------------
+// Runs of any material
+
+/// The materials of a run of consecutive fibers, in the original fiber order.
+#[derive(Debug, Clone)]
+pub(super) enum MaterialRun {
+    Steel01(Steel01Run),
+    Concrete01(Concrete01Run),
+    Steel02(Steel02Run),
+    Concrete02(Concrete02Run),
+    Other(Vec<Material>),
+}
+
+/// Which batch kernel, if any, handles `m`, and the parameters a run of it must share.
+fn kind(m: &Material) -> Option<(u8, Vec<u64>)> {
+    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect();
+    match *m {
+        Material::Steel01 {
+            fy,
+            e0,
+            b,
+            a1,
+            a2,
+            a3,
+            a4,
+            ..
+        } => Some((1, bits(&[fy, e0, b, a1, a2, a3, a4]))),
+        Material::Concrete01 {
+            fpc,
+            epsc0,
+            fpcu,
+            epscu,
+            ..
+        } => Some((2, bits(&[fpc, epsc0, fpcu, epscu]))),
+        Material::Steel02 {
+            fy,
+            e0,
+            b,
+            r0,
+            cr1,
+            cr2,
+            a1,
+            a2,
+            a3,
+            a4,
+            ..
+        } => Some((3, bits(&[fy, e0, b, r0, cr1, cr2, a1, a2, a3, a4]))),
+        Material::Concrete02 {
+            fc,
+            epsc0,
+            fcu,
+            epscu,
+            rat,
+            ft,
+            ets,
+            ..
+        } => Some((4, bits(&[fc, epsc0, fcu, epscu, rat, ft, ets]))),
+        _ => None,
+    }
+}
+
+/// Splits `materials` into runs of consecutive fibers that share a kernel and its parameters (any other
+/// materials form `Other` runs), returning each run's length and materials.
+pub(super) fn group(materials: &[&Material]) -> Vec<(usize, MaterialRun)> {
+    let mut runs = Vec::new();
+    let mut rest = materials;
+    while let Some(first) = rest.first() {
+        let key = kind(first);
+        let len = rest
+            .iter()
+            .take_while(|m| match &key {
+                Some(_) => kind(m) == key,
+                None => kind(m).is_none(),
+            })
+            .count();
+        let (group, tail) = rest.split_at(len);
+        let run = match key.map(|(k, _)| k) {
+            Some(1) => MaterialRun::Steel01(Steel01Run::new(group)),
+            Some(2) => MaterialRun::Concrete01(Concrete01Run::new(group)),
+            Some(3) => MaterialRun::Steel02(Steel02Run::new(group)),
+            Some(4) => MaterialRun::Concrete02(Concrete02Run::new(group)),
+            _ => MaterialRun::Other(group.iter().map(|m| (*m).clone()).collect()),
+        };
+        runs.push((len, run));
+        rest = tail;
+    }
+    runs
+}
+
+impl MaterialRun {
+    pub fn len(&self) -> usize {
+        match self {
+            MaterialRun::Steel01(r) => r.c.n,
+            MaterialRun::Concrete01(r) => r.c.n,
+            MaterialRun::Steel02(r) => r.c.n,
+            MaterialRun::Concrete02(r) => r.c.n,
+            MaterialRun::Other(m) => m.len(),
+        }
+    }
+
+    /// Stress and tangent of fibers `start..start + strain.len()` (at most `CHUNK`) at `strain`.
+    #[inline(always)]
+    fn trial(
+        &self,
+        start: usize,
+        strain: &[f64],
+        stress: &mut [f64; CHUNK],
+        tangent: &mut [f64; CHUNK],
+    ) {
+        match self {
+            MaterialRun::Steel01(r) => r.trial(start, strain, stress, tangent),
+            MaterialRun::Concrete01(r) => r.trial(start, strain, stress, tangent),
+            MaterialRun::Steel02(r) => r.trial(start, strain, stress, tangent),
+            MaterialRun::Concrete02(r) => r.trial(start, strain, stress, tangent),
+            MaterialRun::Other(m) => {
+                for (i, &e) in strain.iter().enumerate() {
+                    (stress[i], tangent[i]) = m[start + i].trial_stress_tangent(e);
+                }
+            }
+        }
+    }
+
+    /// Commits fibers `start..start + strain.len()` (at most `CHUNK`) at `strain`.
+    fn commit(&mut self, start: usize, strain: &[f64]) {
+        match self {
+            MaterialRun::Steel01(r) => r.commit(start, strain),
+            MaterialRun::Concrete01(r) => r.commit(start, strain),
+            MaterialRun::Steel02(r) => r.commit(start, strain),
+            MaterialRun::Concrete02(r) => r.commit(start, strain),
+            MaterialRun::Other(m) => {
+                for (i, &e) in strain.iter().enumerate() {
+                    m[start + i] = m[start + i].commit(e);
+                }
+            }
+        }
+    }
+
+    /// Calls `f(j, strain, stress, tangent)` for every fiber `j` of the run in order, where fiber `j`'s
+    /// strain is `strain_of(j)`.
+    #[inline(always)]
+    pub fn for_each_response(
+        &self,
+        strain_of: impl Fn(usize) -> f64,
+        mut f: impl FnMut(usize, f64, f64, f64),
+    ) {
+        let (mut strain, mut stress, mut tangent) = ([0.0; CHUNK], [0.0; CHUNK], [0.0; CHUNK]);
+        let n = self.len();
+        let mut start = 0;
+        while start < n {
+            let len = CHUNK.min(n - start);
+            for i in 0..len {
+                strain[i] = strain_of(start + i);
+            }
+            self.trial(start, &strain[..len], &mut stress, &mut tangent);
+            for i in 0..len {
+                f(start + i, strain[i], stress[i], tangent[i]);
+            }
+            start += len;
+        }
+    }
+
+    /// Commits every fiber `j` of the run at `strain_of(j)`.
+    pub fn commit_all(&mut self, strain_of: impl Fn(usize) -> f64) {
+        let mut strain = [0.0; CHUNK];
+        let n = self.len();
+        let mut start = 0;
+        while start < n {
+            let len = CHUNK.min(n - start);
+            for i in 0..len {
+                strain[i] = strain_of(start + i);
+            }
+            self.commit(start, &strain[..len]);
+            start += len;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Steel01
+
+/// `Steel01` parameters shared by a run, plus the parameter-only values `steel01::evaluate` recomputes.
+#[derive(Debug, Clone, Copy)]
+struct Steel01Params {
+    e0: f64,
+    a1: f64,
+    a2: f64,
+    a3: f64,
+    a4: f64,
+    fy_one_minus_b: f64,
+    esh: f64,
+    epsy: f64,
+}
+
+/// Column indices of a `Steel01Run`: `Material::Steel01`'s history, `loading` as 0 (none), 1 (loading)
+/// or 2 (unloading).
+mod s01 {
+    pub const MIN: usize = 0;
+    pub const MAX: usize = 1;
+    pub const SHIFT_P: usize = 2;
+    pub const SHIFT_N: usize = 3;
+    pub const LOADING: usize = 4;
+    pub const STRAIN: usize = 5;
+    pub const STRESS: usize = 6;
+    pub const TANGENT: usize = 7;
+    pub const COUNT: usize = 8;
+}
+
+/// A run of consecutive `Steel01` fibers with identical parameters. The trial stress does not depend on
+/// the loading-direction bookkeeping (it only updates the hardening shifts for later steps), so a trial is
+/// branch-free and needs no `powf`; the bookkeeping runs on commit.
+#[derive(Debug, Clone)]
+pub(super) struct Steel01Run {
+    p: Steel01Params,
+    c: Columns<{ s01::COUNT }>,
+}
+
+impl Steel01Run {
+    fn new(materials: &[&Material]) -> Self {
+        let Material::Steel01 {
+            fy,
+            e0,
+            b,
+            a1,
+            a2,
+            a3,
+            a4,
+            ..
+        } = *materials[0]
+        else {
+            unreachable!()
+        };
+        let p = Steel01Params {
+            e0,
+            a1,
+            a2,
+            a3,
+            a4,
+            fy_one_minus_b: fy * (1.0 - b),
+            esh: b * e0,
+            epsy: fy / e0,
+        };
+        let mut c = Columns::new(materials.len());
+        for (j, m) in materials.iter().enumerate() {
+            let Material::Steel01 {
+                min_strain,
+                max_strain,
+                shift_p,
+                shift_n,
+                loading,
+                strain,
+                stress,
+                tangent,
+                ..
+            } = **m
+            else {
+                unreachable!()
+            };
+            let loading = match loading {
+                Steel01Loading::None => 0.0,
+                Steel01Loading::Loading => 1.0,
+                Steel01Loading::Unloading => 2.0,
+            };
+            let values = [
+                min_strain, max_strain, shift_p, shift_n, loading, strain, stress, tangent,
+            ];
+            for (k, v) in values.into_iter().enumerate() {
+                c.set(k, j, v);
+            }
+        }
+        Steel01Run { p, c }
+    }
+
+    fn trial(
+        &self,
+        start: usize,
+        strain: &[f64],
+        stress: &mut [f64; CHUNK],
+        tangent: &mut [f64; CHUNK],
+    ) {
+        dispatch_avx2!(
+            self,
+            trial_avx2,
+            trial_generic,
+            (start, strain, stress, tangent)
+        )
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn trial_avx2(
+        &self,
+        start: usize,
+        strain: &[f64],
+        stress: &mut [f64; CHUNK],
+        tangent: &mut [f64; CHUNK],
+    ) {
+        self.trial_generic(start, strain, stress, tangent)
+    }
+
+    /// `steel01::evaluate`'s stress and tangent, branch-free.
+    #[inline(always)]
+    fn trial_generic(
+        &self,
+        start: usize,
+        strain: &[f64],
+        stress: &mut [f64; CHUNK],
+        tangent: &mut [f64; CHUNK],
+    ) {
+        use s01::*;
+        let len = strain.len();
+        let r = start..start + len;
+        let col = |k| self.c.col(k, r.clone());
+        let (cstrain, cstress, ctangent) = (col(STRAIN), col(STRESS), col(TANGENT));
+        let (shift_p, shift_n) = (col(SHIFT_P), col(SHIFT_N));
+        let (stress, tangent) = (&mut stress[..len], &mut tangent[..len]);
+        let p = self.p;
+        for i in 0..len {
+            let e = strain[i];
+            let dstrain = e - cstrain[i];
+            let unchanged = dstrain.abs() <= f64::EPSILON;
+            let c1 = p.esh * e;
+            let c2 = shift_n[i] * p.fy_one_minus_b;
+            let c3 = shift_p[i] * p.fy_one_minus_b;
+            let c = cstress[i] + p.e0 * dstrain;
+            let s = (c1 - c2).max((c1 + c3).min(c));
+            let t = sel((s - c).abs() < f64::EPSILON, p.e0, p.esh);
+            stress[i] = sel(unchanged, cstress[i], s);
+            tangent[i] = sel(unchanged, ctangent[i], t);
+        }
+    }
+
+    /// The stress and tangent from `trial`, then `steel01::evaluate`'s loading bookkeeping per fiber.
+    fn commit(&mut self, start: usize, strain: &[f64]) {
+        use s01::*;
+        let (mut stress, mut tangent) = ([0.0; CHUNK], [0.0; CHUNK]);
+        self.trial(start, strain, &mut stress, &mut tangent);
+        let p = self.p;
+        for (i, &e) in strain.iter().enumerate() {
+            let j = start + i;
+            let dstrain = e - self.c.get(STRAIN, j);
+            if dstrain.abs() <= f64::EPSILON {
+                continue;
+            }
+            let cstrain = self.c.get(STRAIN, j);
+            let (mut min_strain, mut max_strain) = (self.c.get(MIN, j), self.c.get(MAX, j));
+            let mut loading = self.c.get(LOADING, j);
+            if loading == 0.0 && dstrain != 0.0 {
+                loading = if dstrain > 0.0 { 1.0 } else { 2.0 };
+            }
+            if loading == 1.0 && dstrain < 0.0 {
+                loading = 2.0;
+                if cstrain > max_strain {
+                    max_strain = cstrain;
+                }
+                let shift_n =
+                    1.0 + p.a1 * ((max_strain - min_strain) / (2.0 * p.a2 * p.epsy)).powf(0.8);
+                self.c.set(SHIFT_N, j, shift_n);
+            }
+            if loading == 2.0 && dstrain > 0.0 {
+                loading = 1.0;
+                if cstrain < min_strain {
+                    min_strain = cstrain;
+                }
+                let shift_p =
+                    1.0 + p.a3 * ((max_strain - min_strain) / (2.0 * p.a4 * p.epsy)).powf(0.8);
+                self.c.set(SHIFT_P, j, shift_p);
+            }
+            self.c.set(MIN, j, min_strain);
+            self.c.set(MAX, j, max_strain);
+            self.c.set(LOADING, j, loading);
+            self.c.set(STRAIN, j, e);
+            self.c.set(STRESS, j, stress[i]);
+            self.c.set(TANGENT, j, tangent[i]);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Concrete01
+
+/// `Concrete01` parameters shared by a run, plus `ec0` and the softening slope, which
+/// `concrete01::evaluate` recomputes.
+#[derive(Debug, Clone, Copy)]
+struct Concrete01Params {
+    fpc: f64,
+    epsc0: f64,
+    fpcu: f64,
+    epscu: f64,
+    ec0: f64,
+    soft_tangent: f64,
+}
+
+/// Column indices of a `Concrete01Run`: `Material::Concrete01`'s history.
+mod c01 {
+    pub const MIN: usize = 0;
+    pub const END: usize = 1;
+    pub const SLOPE: usize = 2;
+    pub const STRAIN: usize = 3;
+    pub const STRESS: usize = 4;
+    pub const TANGENT: usize = 5;
+    pub const COUNT: usize = 6;
+}
+
+/// A run of consecutive `Concrete01` fibers with identical parameters.
+#[derive(Debug, Clone)]
+pub(super) struct Concrete01Run {
+    p: Concrete01Params,
+    c: Columns<{ c01::COUNT }>,
+}
+
+/// `concrete01_envelope`, branch-free.
+#[inline(always)]
+fn c01_envelope(p: &Concrete01Params, strain: f64) -> (f64, f64) {
+    let rising = strain > p.epsc0;
+    let softening = strain > p.epscu;
+    let eta = strain / p.epsc0;
+    let rise_stress = p.fpc * (2.0 * eta - eta * eta);
+    let rise_tangent = p.ec0 * (1.0 - eta);
+    let soft_stress = p.fpc + p.soft_tangent * (strain - p.epsc0);
+    (
+        sel(rising, rise_stress, sel(softening, soft_stress, p.fpcu)),
+        sel(rising, rise_tangent, sel(softening, p.soft_tangent, 0.0)),
+    )
+}
+
+/// `concrete01_unload`, branch-free: `(end_strain, unload_slope)`.
+#[inline(always)]
+fn c01_unload(p: &Concrete01Params, min_strain: f64, stress_at_min: f64) -> (f64, f64) {
+    let temp_strain = sel(min_strain < p.epscu, p.epscu, min_strain);
+    let eta = temp_strain / p.epsc0;
+    let ratio = sel(
+        eta < 2.0,
+        0.145 * eta * eta + 0.13 * eta,
+        0.707 * (eta - 2.0) + 0.834,
+    );
+    let end_strain = ratio * p.epsc0;
+    let temp1 = min_strain - end_strain;
+    let temp2 = stress_at_min / p.ec0;
+    let first = temp1 > -f64::EPSILON;
+    let second = temp1 <= temp2;
+    (
+        sel(
+            first,
+            end_strain,
+            sel(second, min_strain - temp1, min_strain - temp2),
+        ),
+        sel(first, p.ec0, sel(second, stress_at_min / temp1, p.ec0)),
+    )
+}
+
+/// One `Concrete01` fiber's trial result and the history it would commit.
+struct C01Next {
+    stress: f64,
+    tangent: f64,
+    strain: f64,
+    min_strain: f64,
+    end_strain: f64,
+    unload_slope: f64,
+}
+
+/// `concrete01::evaluate`, every branch computed and the right one selected.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn c01_trial(
+    p: &Concrete01Params,
+    strain: f64,
+    cstrain: f64,
+    cstress: f64,
+    ctangent: f64,
+    min_strain: f64,
+    end_strain: f64,
+    unload_slope: f64,
+) -> C01Next {
+    let unchanged = (strain - cstrain).abs() < f64::EPSILON;
+    let tension = strain > 0.0;
+    let temp_stress = cstress + unload_slope * strain - unload_slope * cstrain;
+
+    // Further into compression: `reload()`.
+    let further = strain < cstrain;
+    let on_envelope = strain <= min_strain;
+    let (env_stress, env_tangent) = c01_envelope(p, strain);
+    let (env_end, env_slope) = c01_unload(p, strain, env_stress);
+    let on_line = strain <= end_strain;
+    let line_stress = unload_slope * (strain - end_strain);
+    let r_stress = sel(on_envelope, env_stress, sel(on_line, line_stress, 0.0));
+    let r_tangent = sel(on_envelope, env_tangent, sel(on_line, unload_slope, 0.0));
+    let r_min = sel(on_envelope, strain, min_strain);
+    let r_end = sel(on_envelope, env_end, end_strain);
+    let r_slope = sel(on_envelope, env_slope, unload_slope);
+    let unload_wins = temp_stress > r_stress;
+    let r_stress = sel(unload_wins, temp_stress, r_stress);
+    let r_tangent = sel(unload_wins, r_slope, r_tangent);
+
+    // Otherwise on the unload line, or at zero stress past it.
+    let below = temp_stress <= 0.0;
+    let u_stress = sel(below, temp_stress, 0.0);
+    let u_tangent = sel(below, unload_slope, 0.0);
+
+    let stress = sel(further, r_stress, u_stress);
+    let tangent = sel(further, r_tangent, u_tangent);
+    let compressed = !unchanged && !tension && further;
+    C01Next {
+        stress: sel(unchanged, cstress, sel(tension, 0.0, stress)),
+        tangent: sel(unchanged, ctangent, sel(tension, 0.0, tangent)),
+        strain: sel(unchanged, cstrain, strain),
+        min_strain: sel(compressed, r_min, min_strain),
+        end_strain: sel(compressed, r_end, end_strain),
+        unload_slope: sel(compressed, r_slope, unload_slope),
+    }
+}
+
+impl Concrete01Run {
+    fn new(materials: &[&Material]) -> Self {
+        let Material::Concrete01 {
+            fpc,
+            epsc0,
+            fpcu,
+            epscu,
+            ..
+        } = *materials[0]
+        else {
+            unreachable!()
+        };
+        let p = Concrete01Params {
+            fpc,
+            epsc0,
+            fpcu,
+            epscu,
+            ec0: 2.0 * fpc / epsc0,
+            soft_tangent: (fpc - fpcu) / (epsc0 - epscu),
+        };
+        let mut c = Columns::new(materials.len());
+        for (j, m) in materials.iter().enumerate() {
+            let Material::Concrete01 {
+                min_strain,
+                end_strain,
+                unload_slope,
+                strain,
+                stress,
+                tangent,
+                ..
+            } = **m
+            else {
+                unreachable!()
+            };
+            let values = [
+                min_strain,
+                end_strain,
+                unload_slope,
+                strain,
+                stress,
+                tangent,
+            ];
+            for (k, v) in values.into_iter().enumerate() {
+                c.set(k, j, v);
+            }
+        }
+        Concrete01Run { p, c }
+    }
+
+    #[inline(always)]
+    fn for_each_trial(&self, start: usize, strain: &[f64], mut f: impl FnMut(usize, C01Next)) {
+        use c01::*;
+        let len = strain.len();
+        let r = start..start + len;
+        let col = |k| self.c.col(k, r.clone());
+        let (cstrain, cstress, ctangent) = (col(STRAIN), col(STRESS), col(TANGENT));
+        let (min, end, slope) = (col(MIN), col(END), col(SLOPE));
+        for i in 0..len {
+            let next = c01_trial(
+                &self.p,
+                strain[i],
+                cstrain[i],
+                cstress[i],
+                ctangent[i],
+                min[i],
+                end[i],
+                slope[i],
+            );
+            f(i, next);
+        }
+    }
+
+    fn trial(
+        &self,
+        start: usize,
+        strain: &[f64],
+        stress: &mut [f64; CHUNK],
+        tangent: &mut [f64; CHUNK],
+    ) {
+        dispatch_avx2!(
+            self,
+            trial_avx2,
+            trial_generic,
+            (start, strain, stress, tangent)
+        )
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn trial_avx2(
+        &self,
+        start: usize,
+        strain: &[f64],
+        stress: &mut [f64; CHUNK],
+        tangent: &mut [f64; CHUNK],
+    ) {
+        self.trial_generic(start, strain, stress, tangent)
+    }
+
+    #[inline(always)]
+    fn trial_generic(
+        &self,
+        start: usize,
+        strain: &[f64],
+        stress: &mut [f64; CHUNK],
+        tangent: &mut [f64; CHUNK],
+    ) {
+        let (stress, tangent) = (&mut stress[..strain.len()], &mut tangent[..strain.len()]);
+        self.for_each_trial(start, strain, |i, t| {
+            stress[i] = t.stress;
+            tangent[i] = t.tangent;
+        });
+    }
+
+    fn commit(&mut self, start: usize, strain: &[f64]) {
+        use c01::*;
+        let mut next = [[0.0; CHUNK]; COUNT];
+        self.for_each_trial(start, strain, |i, t| {
+            next[MIN][i] = t.min_strain;
+            next[END][i] = t.end_strain;
+            next[SLOPE][i] = t.unload_slope;
+            next[STRAIN][i] = t.strain;
+            next[STRESS][i] = t.stress;
+            next[TANGENT][i] = t.tangent;
+        });
+        let len = strain.len();
+        for (k, values) in next.iter().enumerate() {
+            self.c
+                .col_mut(k, start..start + len)
+                .copy_from_slice(&values[..len]);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------
 // Steel02
 
-/// `Steel02` parameters shared by every fiber of a run, plus `epsy` and `esh`, which the scalar port
-/// recomputes on every call (computed here once, with its expressions, so caching changes no bits).
+/// `Steel02` parameters shared by a run, plus `epsy` and `esh`, which `steel02::evaluate` recomputes.
 #[derive(Debug, Clone, Copy)]
 struct Steel02Params {
     fy: f64,
@@ -100,24 +748,21 @@ struct Steel02Params {
     esh: f64,
 }
 
-/// Column indices of a `Steel02Run`: geometry, `Material::Steel02`'s history fields (`kon` as 0/1/2 so it
-/// vectorizes with the rest), and `r`, the committed curve's curvature (a function of the history, kept
-/// up to date on commit).
+/// Column indices of a `Steel02Run`: `Material::Steel02`'s history (`kon` as 0/1/2 so it vectorizes with
+/// the rest) and `r`, the committed curve's curvature (a function of the history, kept up to date).
 mod s02 {
-    pub const Y: usize = 0;
-    pub const AREA: usize = 1;
-    pub const MIN: usize = 2;
-    pub const MAX: usize = 3;
-    pub const PL: usize = 4;
-    pub const ASYM_STRAIN: usize = 5;
-    pub const ASYM_STRESS: usize = 6;
-    pub const REV_STRAIN: usize = 7;
-    pub const REV_STRESS: usize = 8;
-    pub const KON: usize = 9;
-    pub const STRAIN: usize = 10;
-    pub const STRESS: usize = 11;
-    pub const R: usize = 12;
-    pub const COUNT: usize = 13;
+    pub const MIN: usize = 0;
+    pub const MAX: usize = 1;
+    pub const PL: usize = 2;
+    pub const ASYM_STRAIN: usize = 3;
+    pub const ASYM_STRESS: usize = 4;
+    pub const REV_STRAIN: usize = 5;
+    pub const REV_STRESS: usize = 6;
+    pub const KON: usize = 7;
+    pub const STRAIN: usize = 8;
+    pub const STRESS: usize = 9;
+    pub const R: usize = 10;
+    pub const COUNT: usize = 11;
 }
 
 /// A run of consecutive `Steel02` fibers with identical parameters.
@@ -127,19 +772,18 @@ pub(super) struct Steel02Run {
     c: Columns<{ s02::COUNT }>,
 }
 
-/// Fibers per `Steel02` chunk (rebar runs are short, and every temporary below is an array this long).
-pub(super) const STEEL_CHUNK: usize = 8;
+/// Fibers per `Steel02` sub-chunk (every temporary of `evaluate` is an array this long).
+const STEEL_CHUNK: usize = 8;
 
-/// One chunk's results: stress, tangent and the new history of each fiber, in `s02` column order
-/// (`Y`/`AREA` unused).
-pub(super) struct Steel02Chunk {
-    pub stress: [f64; STEEL_CHUNK],
-    pub tangent: [f64; STEEL_CHUNK],
+/// One sub-chunk's results: stress, tangent and the new history of each fiber, in `s02` column order.
+struct Steel02Chunk {
+    stress: [f64; STEEL_CHUNK],
+    tangent: [f64; STEEL_CHUNK],
     h: [[f64; STEEL_CHUNK]; s02::COUNT],
 }
 
 impl Steel02Chunk {
-    pub fn new() -> Self {
+    fn new() -> Self {
         Steel02Chunk {
             stress: [0.0; STEEL_CHUNK],
             tangent: [0.0; STEEL_CHUNK],
@@ -156,8 +800,7 @@ fn curvature(p: &Steel02Params, pl_strain: f64, asymptote_strain: f64) -> f64 {
 }
 
 impl Steel02Run {
-    /// Parameters of a `Steel02` material, or `None` for any other material.
-    fn params(material: &Material) -> Option<Steel02Params> {
+    fn new(materials: &[&Material]) -> Self {
         let Material::Steel02 {
             fy,
             e0,
@@ -170,11 +813,11 @@ impl Steel02Run {
             a3,
             a4,
             ..
-        } = *material
+        } = *materials[0]
         else {
-            return None;
+            unreachable!()
         };
-        Some(Steel02Params {
+        let p = Steel02Params {
             fy,
             e0,
             b,
@@ -187,36 +830,9 @@ impl Steel02Run {
             a4,
             epsy: fy / e0,
             esh: b * e0,
-        })
-    }
-
-    /// Whether `a` and `b` can share a run: both `Steel02` with the same parameters.
-    pub fn compatible(a: &Material, b: &Material) -> bool {
-        match (Self::params(a), Self::params(b)) {
-            (Some(p), Some(q)) => [
-                (p.fy, q.fy),
-                (p.e0, q.e0),
-                (p.b, q.b),
-                (p.r0, q.r0),
-                (p.cr1, q.cr1),
-                (p.cr2, q.cr2),
-                (p.a1, q.a1),
-                (p.a2, q.a2),
-                (p.a3, q.a3),
-                (p.a4, q.a4),
-            ]
-            .iter()
-            .all(|&(x, y)| same(x, y)),
-            _ => false,
-        }
-    }
-
-    /// A run of `fibers`, which must all be `compatible` with the first.
-    pub fn new(fibers: &[Fiber]) -> Self {
-        let p = Self::params(&fibers[0].material).expect("Steel02 run of a non-Steel02 fiber");
-        let mut c = Columns::new(fibers.len());
-        for (j, fiber) in fibers.iter().enumerate() {
-            debug_assert!(Self::compatible(&fibers[0].material, &fiber.material));
+        };
+        let mut c = Columns::new(materials.len());
+        for (j, m) in materials.iter().enumerate() {
             let Material::Steel02 {
                 min_strain,
                 max_strain,
@@ -229,19 +845,17 @@ impl Steel02Run {
                 strain,
                 stress,
                 ..
-            } = fiber.material
+            } = **m
             else {
                 unreachable!()
             };
             let kon = match kon {
-                super::materials::Steel02Kon::Initial => 0.0,
-                super::materials::Steel02Kon::Positive => 1.0,
-                super::materials::Steel02Kon::Negative => 2.0,
+                Steel02Kon::Initial => 0.0,
+                Steel02Kon::Positive => 1.0,
+                Steel02Kon::Negative => 2.0,
             };
             let r = curvature(&p, pl_strain, asymptote_strain);
             let values = [
-                fiber.y,
-                fiber.area,
                 min_strain,
                 max_strain,
                 pl_strain,
@@ -261,77 +875,72 @@ impl Steel02Run {
         Steel02Run { p, c }
     }
 
-    pub fn len(&self) -> usize {
-        self.c.n
-    }
-
-    /// `(y, area)` of fibers `r`.
-    pub fn geometry(&self, r: std::ops::Range<usize>) -> (&[f64], &[f64]) {
-        (self.c.col(s02::Y, r.clone()), self.c.col(s02::AREA, r))
-    }
-
-    /// Evaluates fibers `start..start + len` (`len <= STEEL_CHUNK`) at `strain = eps0 - y * kappa` into
-    /// `out`. Same operations per fiber as `steel02::evaluate`.
-    pub fn evaluate(
+    fn trial(
         &self,
         start: usize,
-        len: usize,
-        eps0: f64,
-        kappa: f64,
-        out: &mut Steel02Chunk,
+        strain: &[f64],
+        stress: &mut [f64; CHUNK],
+        tangent: &mut [f64; CHUNK],
     ) {
-        dispatch_avx2!(
-            self,
-            evaluate_avx2,
-            evaluate_generic,
-            (start, len, eps0, kappa, out)
-        )
+        let mut out = Steel02Chunk::new();
+        for (k, part) in strain.chunks(STEEL_CHUNK).enumerate() {
+            let offset = k * STEEL_CHUNK;
+            self.evaluate(start + offset, part, &mut out);
+            stress[offset..offset + part.len()].copy_from_slice(&out.stress[..part.len()]);
+            tangent[offset..offset + part.len()].copy_from_slice(&out.tangent[..part.len()]);
+        }
+    }
+
+    fn commit(&mut self, start: usize, strain: &[f64]) {
+        let mut out = Steel02Chunk::new();
+        for (k, part) in strain.chunks(STEEL_CHUNK).enumerate() {
+            let s = start + k * STEEL_CHUNK;
+            self.evaluate(s, part, &mut out);
+            for (col, values) in out.h.iter().enumerate() {
+                self.c
+                    .col_mut(col, s..s + part.len())
+                    .copy_from_slice(&values[..part.len()]);
+            }
+        }
+    }
+
+    /// Evaluates fibers `start..start + strain.len()` (at most `STEEL_CHUNK`) into `out`. Same
+    /// operations per fiber as `steel02::evaluate`.
+    fn evaluate(&self, start: usize, strain: &[f64], out: &mut Steel02Chunk) {
+        dispatch_avx2!(self, evaluate_avx2, evaluate_generic, (start, strain, out))
     }
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2")]
-    fn evaluate_avx2(
-        &self,
-        start: usize,
-        len: usize,
-        eps0: f64,
-        kappa: f64,
-        out: &mut Steel02Chunk,
-    ) {
-        self.evaluate_generic(start, len, eps0, kappa, out)
+    fn evaluate_avx2(&self, start: usize, strain: &[f64], out: &mut Steel02Chunk) {
+        self.evaluate_generic(start, strain, out)
     }
 
     #[inline(always)]
-    fn evaluate_generic(
-        &self,
-        start: usize,
-        len: usize,
-        eps0: f64,
-        kappa: f64,
-        out: &mut Steel02Chunk,
-    ) {
+    fn evaluate_generic(&self, start: usize, strain: &[f64], out: &mut Steel02Chunk) {
         use s02::*;
+        let len = strain.len();
         assert!(len <= STEEL_CHUNK);
         let p = self.p;
         let r = start..start + len;
         let col = |k| self.c.col(k, r.clone());
-        let (y, cstrain, cstress, ckon) = (col(Y), col(STRAIN), col(STRESS), col(KON));
+        let (cstrain, cstress, ckon) = (col(STRAIN), col(STRESS), col(KON));
         let (cmin, cmax, cpl, cr) = (col(MIN), col(MAX), col(PL), col(R));
         let (casym_strain, casym_stress) = (col(ASYM_STRAIN), col(ASYM_STRESS));
         let (crev_strain, crev_stress) = (col(REV_STRAIN), col(REV_STRESS));
         let h = &mut out.h;
 
-        // Pass 1: strain, first-increment initialization, and whether any fiber reverses or starts.
+        // Pass 1: first-increment initialization, and whether any fiber reverses or starts.
         let mut any_change = false;
         for i in 0..len {
-            let strain = eps0 - y[i] * kappa;
-            let dstrain = strain - cstrain[i];
+            let e = strain[i];
+            let dstrain = e - cstrain[i];
             let init = ckon[i] == 0.0;
             let neg = dstrain < 0.0;
             let max_strain = sel(init, p.epsy, cmax[i]);
             let min_strain = sel(init, -p.epsy, cmin[i]);
             let kon = sel(init, sel(neg, 2.0, 1.0), ckon[i]);
-            h[STRAIN][i] = strain;
+            h[STRAIN][i] = e;
             h[MAX][i] = max_strain;
             h[MIN][i] = min_strain;
             h[KON][i] = kon;
@@ -345,7 +954,7 @@ impl Steel02Run {
         }
 
         // Pass 2, only when some fiber reverses (or takes its first increment): the new asymptote
-        // intersection (one `pow` per fiber) and the curvature of the new curve.
+        // intersection (one `powf` per fiber) and the curvature of the new curve.
         if any_change {
             let (fy, e0, epsy, esh) = (p.fy, p.e0, p.epsy, p.esh);
             for i in 0..len {
@@ -381,7 +990,7 @@ impl Steel02Run {
             }
         }
 
-        // Pass 3: Menegotto-Pinto curve (two `pow`s per fiber).
+        // Pass 3: Menegotto-Pinto curve (two `powf`s per fiber).
         let b = p.b;
         for i in 0..len {
             let (asym_strain, asym_stress) = (h[ASYM_STRAIN][i], h[ASYM_STRESS][i]);
@@ -399,37 +1008,19 @@ impl Steel02Run {
                 / (asym_strain - rev_strain);
         }
     }
-
-    /// Commits every fiber at `(eps0, kappa)`.
-    pub fn commit(&mut self, eps0: f64, kappa: f64) {
-        let mut out = Steel02Chunk::new();
-        let mut start = 0;
-        while start < self.len() {
-            let len = STEEL_CHUNK.min(self.len() - start);
-            self.evaluate(start, len, eps0, kappa, &mut out);
-            for k in s02::MIN..s02::COUNT {
-                self.c
-                    .col_mut(k, start..start + len)
-                    .copy_from_slice(&out.h[k][..len]);
-            }
-            start += len;
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------------------------------------
 // Concrete02
 
-/// `Concrete02` parameters shared by every fiber of a run, plus what the scalar port recomputes on every
-/// call although it depends only on them (`ec0`, the softening slope, the tension envelope's corners and
-/// point R), computed once with its expressions.
+/// `Concrete02` parameters shared by a run, plus what `concrete02::evaluate` recomputes although it
+/// depends only on them (`ec0`, the softening slope, the tension envelope's corners and point R).
 #[derive(Debug, Clone, Copy)]
 struct Concrete02Params {
     fc: f64,
     epsc0: f64,
     fcu: f64,
     epscu: f64,
-    rat: f64,
     ft: f64,
     ets: f64,
     ec0: f64,
@@ -440,22 +1031,20 @@ struct Concrete02Params {
     tens_epsu: f64,
 }
 
-/// Column indices of a `Concrete02Run`: geometry, `Material::Concrete02`'s history, and four functions of
-/// the committed history the scalar port recomputes on every call (the reloading line through the previous
-/// minimum and the tension unloading slope), kept up to date on commit.
+/// Column indices of a `Concrete02Run`: `Material::Concrete02`'s history, and four functions of the
+/// committed history `concrete02::evaluate` recomputes on every call (the reloading line through the
+/// previous minimum and the tension unloading slope), kept up to date on commit.
 mod c02 {
-    pub const Y: usize = 0;
-    pub const AREA: usize = 1;
-    pub const MIN: usize = 2;
-    pub const TENSION: usize = 3;
-    pub const STRAIN: usize = 4;
-    pub const STRESS: usize = 5;
-    pub const TANGENT: usize = 6;
-    pub const MIN_STRESS: usize = 7;
-    pub const RELOAD_SLOPE: usize = 8;
-    pub const ZERO_STRESS: usize = 9;
-    pub const WITHIN_TANGENT: usize = 10;
-    pub const COUNT: usize = 11;
+    pub const MIN: usize = 0;
+    pub const TENSION: usize = 1;
+    pub const STRAIN: usize = 2;
+    pub const STRESS: usize = 3;
+    pub const TANGENT: usize = 4;
+    pub const MIN_STRESS: usize = 5;
+    pub const RELOAD_SLOPE: usize = 6;
+    pub const ZERO_STRESS: usize = 7;
+    pub const WITHIN_TANGENT: usize = 8;
+    pub const COUNT: usize = 9;
 }
 
 /// A run of consecutive `Concrete02` fibers with identical parameters. A trial needs one division per
@@ -575,7 +1164,7 @@ fn c02_trial(p: &Concrete02Params, s: &C02State, strain: f64) -> C02Next {
 }
 
 impl Concrete02Run {
-    fn params(material: &Material) -> Option<Concrete02Params> {
+    fn new(materials: &[&Material]) -> Self {
         let Material::Concrete02 {
             fc,
             epsc0,
@@ -585,18 +1174,17 @@ impl Concrete02Run {
             ft,
             ets,
             ..
-        } = *material
+        } = *materials[0]
         else {
-            return None;
+            unreachable!()
         };
         let ec0 = 2.0 * fc / epsc0;
         let reload_strain = (fcu - rat * ec0 * epscu) / (ec0 * (1.0 - rat));
-        Some(Concrete02Params {
+        let p = Concrete02Params {
             fc,
             epsc0,
             fcu,
             epscu,
-            rat,
             ft,
             ets,
             ec0,
@@ -605,34 +1193,9 @@ impl Concrete02Run {
             reload_stress: ec0 * reload_strain,
             tens_eps0: ft / ec0,
             tens_epsu: ft * (1.0 / ets + 1.0 / ec0),
-        })
-    }
-
-    /// Whether `a` and `b` can share a run: both `Concrete02` with the same parameters.
-    pub fn compatible(a: &Material, b: &Material) -> bool {
-        match (Self::params(a), Self::params(b)) {
-            (Some(p), Some(q)) => [
-                (p.fc, q.fc),
-                (p.epsc0, q.epsc0),
-                (p.fcu, q.fcu),
-                (p.epscu, q.epscu),
-                (p.rat, q.rat),
-                (p.ft, q.ft),
-                (p.ets, q.ets),
-            ]
-            .iter()
-            .all(|&(x, y)| same(x, y)),
-            _ => false,
-        }
-    }
-
-    /// A run of `fibers`, which must all be `compatible` with the first.
-    pub fn new(fibers: &[Fiber]) -> Self {
-        let p =
-            Self::params(&fibers[0].material).expect("Concrete02 run of a non-Concrete02 fiber");
-        let mut c = Columns::new(fibers.len());
-        for (j, fiber) in fibers.iter().enumerate() {
-            debug_assert!(Self::compatible(&fibers[0].material, &fiber.material));
+        };
+        let mut c = Columns::new(materials.len());
+        for (j, m) in materials.iter().enumerate() {
             let Material::Concrete02 {
                 min_strain,
                 tension_strain,
@@ -640,14 +1203,12 @@ impl Concrete02Run {
                 stress,
                 tangent,
                 ..
-            } = fiber.material
+            } = **m
             else {
                 unreachable!()
             };
             let [a, b, d, e] = c02_derived(&p, min_strain, tension_strain);
             let values = [
-                fiber.y,
-                fiber.area,
                 min_strain,
                 tension_strain,
                 strain,
@@ -665,30 +1226,13 @@ impl Concrete02Run {
         Concrete02Run { p, c }
     }
 
-    pub fn len(&self) -> usize {
-        self.c.n
-    }
-
-    /// `(y, area)` of fibers `r`.
-    pub fn geometry(&self, r: std::ops::Range<usize>) -> (&[f64], &[f64]) {
-        (self.c.col(c02::Y, r.clone()), self.c.col(c02::AREA, r))
-    }
-
-    /// Calls `f(i, trial)` for fibers `start..start + len` (`i` counted from `start`).
     #[inline(always)]
-    fn for_each_trial(
-        &self,
-        start: usize,
-        len: usize,
-        eps0: f64,
-        kappa: f64,
-        mut f: impl FnMut(usize, C02Next),
-    ) {
+    fn for_each_trial(&self, start: usize, strain: &[f64], mut f: impl FnMut(usize, C02Next)) {
         use c02::*;
+        let len = strain.len();
         let r = start..start + len;
         let col = |k| self.c.col(k, r.clone());
-        let (y, strain, stress, tangent, min, tension) = (
-            col(Y),
+        let (cstrain, stress, tangent, min, tension) = (
             col(STRAIN),
             col(STRESS),
             col(TANGENT),
@@ -703,7 +1247,7 @@ impl Concrete02Run {
         );
         for i in 0..len {
             let s = C02State {
-                strain: strain[i],
+                strain: cstrain[i],
                 stress: stress[i],
                 tangent: tangent[i],
                 min_strain: min[i],
@@ -713,96 +1257,84 @@ impl Concrete02Run {
                 zero_stress_strain: zero_stress[i],
                 within_tangent: within[i],
             };
-            f(i, c02_trial(&self.p, &s, eps0 - y[i] * kappa));
+            f(i, c02_trial(&self.p, &s, strain[i]));
         }
     }
 
-    /// Stress and tangent of fibers `start..start + len` (`len <= CHUNK`) at `strain = eps0 - y * kappa`.
-    pub fn evaluate(
+    fn trial(
         &self,
         start: usize,
-        len: usize,
-        eps0: f64,
-        kappa: f64,
+        strain: &[f64],
         stress: &mut [f64; CHUNK],
         tangent: &mut [f64; CHUNK],
     ) {
         dispatch_avx2!(
             self,
-            evaluate_avx2,
-            evaluate_generic,
-            (start, len, eps0, kappa, stress, tangent)
+            trial_avx2,
+            trial_generic,
+            (start, strain, stress, tangent)
         )
     }
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2")]
-    fn evaluate_avx2(
+    fn trial_avx2(
         &self,
         start: usize,
-        len: usize,
-        eps0: f64,
-        kappa: f64,
+        strain: &[f64],
         stress: &mut [f64; CHUNK],
         tangent: &mut [f64; CHUNK],
     ) {
-        self.evaluate_generic(start, len, eps0, kappa, stress, tangent)
+        self.trial_generic(start, strain, stress, tangent)
     }
 
     #[inline(always)]
-    fn evaluate_generic(
+    fn trial_generic(
         &self,
         start: usize,
-        len: usize,
-        eps0: f64,
-        kappa: f64,
+        strain: &[f64],
         stress: &mut [f64; CHUNK],
         tangent: &mut [f64; CHUNK],
     ) {
-        let (stress, tangent) = (&mut stress[..len], &mut tangent[..len]);
-        self.for_each_trial(start, len, eps0, kappa, |i, t| {
+        let (stress, tangent) = (&mut stress[..strain.len()], &mut tangent[..strain.len()]);
+        self.for_each_trial(start, strain, |i, t| {
             stress[i] = t.stress;
             tangent[i] = t.tangent;
         });
     }
 
-    /// Commits every fiber at `(eps0, kappa)`.
-    pub fn commit(&mut self, eps0: f64, kappa: f64) {
-        dispatch_avx2!(self, commit_avx2, commit_generic, (eps0, kappa))
+    fn commit(&mut self, start: usize, strain: &[f64]) {
+        dispatch_avx2!(self, commit_avx2, commit_generic, (start, strain))
     }
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2")]
-    fn commit_avx2(&mut self, eps0: f64, kappa: f64) {
-        self.commit_generic(eps0, kappa)
+    fn commit_avx2(&mut self, start: usize, strain: &[f64]) {
+        self.commit_generic(start, strain)
     }
 
     #[inline(always)]
-    fn commit_generic(&mut self, eps0: f64, kappa: f64) {
+    fn commit_generic(&mut self, start: usize, strain: &[f64]) {
         use c02::*;
         let mut next = [[0.0; CHUNK]; COUNT];
-        let mut start = 0;
-        while start < self.len() {
-            let len = CHUNK.min(self.len() - start);
-            let p = self.p;
-            self.for_each_trial(start, len, eps0, kappa, |i, t| {
-                let [a, b, c, d] = c02_derived(&p, t.min_strain, t.tension_strain);
-                next[MIN][i] = t.min_strain;
-                next[TENSION][i] = t.tension_strain;
-                next[STRAIN][i] = t.strain;
-                next[STRESS][i] = t.stress;
-                next[TANGENT][i] = t.tangent;
-                next[MIN_STRESS][i] = a;
-                next[RELOAD_SLOPE][i] = b;
-                next[ZERO_STRESS][i] = c;
-                next[WITHIN_TANGENT][i] = d;
-            });
-            for (k, values) in next.iter().enumerate().skip(MIN) {
-                self.c
-                    .col_mut(k, start..start + len)
-                    .copy_from_slice(&values[..len]);
-            }
-            start += len;
+        let p = self.p;
+        self.for_each_trial(start, strain, |i, t| {
+            let [a, b, c, d] = c02_derived(&p, t.min_strain, t.tension_strain);
+            next[MIN][i] = t.min_strain;
+            next[TENSION][i] = t.tension_strain;
+            next[STRAIN][i] = t.strain;
+            next[STRESS][i] = t.stress;
+            next[TANGENT][i] = t.tangent;
+            next[MIN_STRESS][i] = a;
+            next[RELOAD_SLOPE][i] = b;
+            next[ZERO_STRESS][i] = c;
+            next[WITHIN_TANGENT][i] = d;
+        });
+        let len = strain.len();
+        for (k, values) in next.iter().enumerate() {
+            self.c
+                .col_mut(k, start..start + len)
+                .copy_from_slice(&values[..len]);
         }
     }
 }
@@ -812,9 +1344,9 @@ mod tests {
     use super::*;
 
     /// Deterministic pseudo-random sequence (no `rand` dependency).
-    struct Lcg(u64);
+    pub(crate) struct Lcg(pub u64);
     impl Lcg {
-        fn next(&mut self) -> f64 {
+        pub fn next(&mut self) -> f64 {
             self.0 = self
                 .0
                 .wrapping_mul(6364136223846793005)
@@ -823,57 +1355,17 @@ mod tests {
         }
     }
 
-    enum AnyRun {
-        Steel(Steel02Run),
-        Concrete(Concrete02Run),
-    }
-
-    impl AnyRun {
-        fn new(fibers: &[Fiber]) -> Self {
-            match fibers[0].material {
-                Material::Steel02 { .. } => AnyRun::Steel(Steel02Run::new(fibers)),
-                _ => AnyRun::Concrete(Concrete02Run::new(fibers)),
-            }
-        }
-
-        /// `(stress, tangent)` of every fiber, chunk by chunk.
-        fn trial(&self, eps0: f64, kappa: f64) -> Vec<(f64, f64)> {
-            let mut responses = Vec::new();
-            match self {
-                AnyRun::Steel(run) => {
-                    let mut out = Steel02Chunk::new();
-                    for start in (0..run.len()).step_by(STEEL_CHUNK) {
-                        let len = STEEL_CHUNK.min(run.len() - start);
-                        run.evaluate(start, len, eps0, kappa, &mut out);
-                        responses.extend((0..len).map(|i| (out.stress[i], out.tangent[i])));
-                    }
-                }
-                AnyRun::Concrete(run) => {
-                    let (mut stress, mut tangent) = ([0.0; CHUNK], [0.0; CHUNK]);
-                    for start in (0..run.len()).step_by(CHUNK) {
-                        let len = CHUNK.min(run.len() - start);
-                        run.evaluate(start, len, eps0, kappa, &mut stress, &mut tangent);
-                        responses.extend((0..len).map(|i| (stress[i], tangent[i])));
-                    }
-                }
-            }
-            responses
-        }
-
-        fn commit(&mut self, eps0: f64, kappa: f64) {
-            match self {
-                AnyRun::Steel(run) => run.commit(eps0, kappa),
-                AnyRun::Concrete(run) => run.commit(eps0, kappa),
-            }
-        }
-    }
-
-    /// Random cyclic strain histories with several trials per commit (including repeats of the committed
-    /// strain, which hit Concrete02's early return) over 37 fibers (not a multiple of any chunk or vector
-    /// width): the batch kernels must match `Material::evaluate` bit for bit.
+    /// Random cyclic strain histories, several trials per commit (including repeats of the committed
+    /// strain, which hit every port's early return), over 37 fibers of one material (not a multiple of any
+    /// chunk or vector width): each batch kernel must match `Material::evaluate` bit for bit, through
+    /// compression crushing, tension, reversals and (Steel01/Steel02) isotropic hardening.
     #[test]
     fn batch_kernels_match_scalar_material_evaluate() {
         let materials = [
+            Material::steel01(420.0, 200000.0, 0.01, 0.0, 1.0, 0.0, 1.0),
+            Material::steel01(355.0, 200000.0, 0.02, 0.04, 2.0, 0.04, 2.0),
+            Material::concrete01(42.0, 0.0025, 30.0, 0.02),
+            Material::concrete01(35.0, 0.002, 7.0, 0.006),
             Material::steel02(420.0, 200000.0, 0.01, 18.0, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0),
             Material::steel02(
                 355.0, 200000.0, 0.02, 20.0, 0.925, 0.15, 0.04, 1.0, 0.04, 1.0,
@@ -884,11 +1376,16 @@ mod tests {
         let mut rng = Lcg(42);
         for material in materials {
             let n = 37;
-            let fibers: Vec<Fiber> = (0..n)
-                .map(|k| Fiber::new(k as f64 - 18.0, 1.0, material.clone()))
-                .collect();
-            let mut scalar: Vec<Material> = fibers.iter().map(|f| f.material.clone()).collect();
-            let mut run = AnyRun::new(&fibers);
+            let y: Vec<f64> = (0..n).map(|k| k as f64 - 18.0).collect();
+            let mut scalar = vec![material.clone(); n];
+            let refs: Vec<&Material> = scalar.iter().collect();
+            let mut runs = group(&refs);
+            assert_eq!(runs.len(), 1, "one run for one material");
+            assert!(
+                !matches!(runs[0].1, MaterialRun::Other(_)),
+                "{material:?} should have a kernel"
+            );
+            let run = &mut runs[0].1;
             let mut amp = 0.0;
             let (mut eps0, mut kappa) = (0.0, 0.0);
             for step in 0..400 {
@@ -904,24 +1401,36 @@ mod tests {
                             base_k * (1.0 + 0.2 * (rng.next() - 0.5)),
                         )
                     };
-                    let batch = run.trial(e, k);
-                    for (i, m) in scalar.iter().enumerate() {
-                        let (s, t) = m.trial_stress_tangent(e - fibers[i].y * k);
-                        let (bs, bt) = batch[i];
-                        assert_eq!(
-                            (s.to_bits(), t.to_bits()),
-                            (bs.to_bits(), bt.to_bits()),
-                            "step {step} trial {trial} fiber {i}: {s} {t} vs {bs} {bt}"
-                        );
-                    }
+                    run.for_each_response(
+                        |j| e - y[j] * k,
+                        |j, strain, bs, bt| {
+                            let (s, t) = scalar[j].trial_stress_tangent(strain);
+                            assert_eq!(
+                                (s.to_bits(), t.to_bits()),
+                                (bs.to_bits(), bt.to_bits()),
+                                "{material:?} step {step} trial {trial} fiber {j}: {s} {t} vs {bs} {bt}"
+                            );
+                        },
+                    );
                 }
                 eps0 = base_e;
                 kappa = base_k;
-                for (i, m) in scalar.iter_mut().enumerate() {
-                    *m = m.commit(eps0 - fibers[i].y * kappa);
+                for (j, m) in scalar.iter_mut().enumerate() {
+                    *m = m.commit(eps0 - y[j] * kappa);
                 }
-                run.commit(eps0, kappa);
+                run.commit_all(|j| eps0 - y[j] * kappa);
             }
         }
+    }
+
+    #[test]
+    fn group_splits_by_material_and_parameters() {
+        let s = Material::steel02(420.0, 200000.0, 0.01, 18.0, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0);
+        let s2 = Material::steel02(500.0, 200000.0, 0.01, 18.0, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0);
+        let c = Material::concrete01(30.0, 0.002, 6.0, 0.006);
+        let e = Material::Elastic { e: 1.0 };
+        let list = [&c, &c, &s, &s2, &s2, &e, &e, &c];
+        let lens: Vec<usize> = group(&list).iter().map(|(n, _)| *n).collect();
+        assert_eq!(lens, [2, 1, 2, 2, 1]);
     }
 }
