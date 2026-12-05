@@ -478,6 +478,7 @@ Stages run in order.
 |---|---|
 | `static` | `id`, `steps`, `integrator`, `algorithm`, `convergence?`, `holdPatternsAfter: number[]` |
 | `modal` | `id`, `modes` |
+| `responseSpectrum` | `id`, `modes`, `direction` (global translation, 0-based), `series: TimeSeriesSpec` (Sa against period), `scaleFactor` |
 | `reset` | `id` |
 | `installSheathing` | `id` |
 | `transient` | `id`, `steps`, `dt`, `damping: { alphaM, betaK, betaKComm?, betaKInit?, modalAnchors? }`, `groundMotions: GroundMotionSpec[]`, `algorithm?`, `convergence?` |
@@ -677,11 +678,20 @@ stages.
 (`{ reason, landedExactly, overshoot }`, where `reason` is
 `"displacementTarget" | "loadFactorTarget" | "loadFactorZeroCrossing" | "chordLength" | "stepCount" | "materialLimit"`).
 
+### Response spectrum stages
+
+A `responseSpectrum` stage solves the `modes` lowest modes of the current state, then takes one step per mode
+(progress = the mode number, 1-based) recording that mode's peak response alone: `u = φ Γ Sa(T) scaleFactor / ω²`
+with `Γ = φᵀ M r_direction` and `Sa(T)` the series at the mode's period, imposed on the as-built model with no load
+acting (OpenSees' `responseSpectrumAnalysis -mode m`). Displacements, reactions and element forces are the mode's;
+velocities and accelerations are zero. The model the next stage starts from is unchanged. Its modes are reported in
+`modalResults()` under its own `stageId`. Combining the modes (SRSS, CQC) is left to the caller.
+
 ### Modal results: `modalResults()`
 
 A `modal` stage records nothing in the step timeline. After it finishes,
 `session.modalResults()` returns `{ stages: ModalStageResult[] }` (every modal
-stage finished so far, in order; empty until one completes):
+or response spectrum stage finished so far, in order; empty until one completes):
 
 `ModalStageResult`: `{ stageIndex, stageId, ndf, modes: ModeResult[], totalMass: number[] }`.
 `totalMass[d]` is the total mass `rᵀMr` in global translation direction `d`.

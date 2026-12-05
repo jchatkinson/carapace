@@ -1,0 +1,141 @@
+//! Response spectrum stages through the wire format: one recorded step per mode, matching OpenSees'
+//! `responseSpectrumAnalysis` mode by mode on a six-storey cantilever (values from OpenSeesPy 3.7.1.2).
+
+use crate::common::empty_input;
+use carapace_input::input_v1::sequence::{RecorderSpec, SequenceSpec, StageSpec};
+use carapace_input::input_v1::tables::*;
+use carapace_input::input_v1::{decode, CarapaceInputV1};
+
+fn cantilever(stages: Vec<StageSpec>) -> CarapaceInputV1 {
+    let n = 6;
+    let mut input = empty_input(2);
+    input.nodes = NodeTable {
+        coords: (0..=n).flat_map(|i| [0.0, 3.0 * i as f64]).collect(),
+        fixed: (0..=n).map(|i| if i == 0 { 0b111 } else { 0 }).collect(),
+        mass_node_index: (1..=n as u32).collect(),
+        mass: (1..=n).flat_map(|_| [1000.0, 1000.0, 0.0]).collect(),
+    };
+    input.elastic_beam_columns_2d = ElasticBeamColumn2dTable {
+        node_i: (0..n as u32).collect(),
+        node_j: (1..=n as u32).collect(),
+        e: vec![200e9; n],
+        a: vec![0.01; n],
+        iz: vec![1e-4; n],
+        transform: vec![TransformSpec::Linear; n],
+        density: vec![0.0; n],
+        ..Default::default()
+    };
+    let force = |component| RecorderSpec::ElementForce {
+        element_kind: ElementKind::ElasticBeamColumn2d,
+        element_index: 0,
+        component,
+    };
+    input.sequence = SequenceSpec {
+        stages,
+        recorders: vec![
+            RecorderSpec::NodeDisp {
+                node: n as u32,
+                dof: 0,
+            },
+            force(1),
+            force(2),
+            force(5),
+        ],
+    };
+    input
+}
+
+fn spectrum(id: &str) -> StageSpec {
+    StageSpec::ResponseSpectrum {
+        id: id.to_string(),
+        modes: 3,
+        direction: 0,
+        series: TimeSeriesSpec::Path {
+            times: vec![0.0, 0.5, 1.0, 4.0],
+            factors: vec![9.81, 9.81, 5.0, 2.0],
+        },
+        scale_factor: 1.0,
+    }
+}
+
+fn samples(outcome: &carapace_input::input_v1::StepOutcome, recorder: usize) -> Vec<(f64, f64)> {
+    outcome
+        .recorder_samples
+        .batches()
+        .into_iter()
+        .filter(|b| b.recorder_index == recorder)
+        .flat_map(|b| b.samples.clone())
+        .collect()
+}
+
+fn close(got: f64, want: f64, scale: f64) {
+    assert!((got - want).abs() <= 1e-6 * scale, "got {got}, want {want}");
+}
+
+/// Each mode's top displacement and base element forces, as OpenSees records them per `-mode`.
+#[test]
+fn records_each_modes_peak_response_like_opensees() {
+    let mut session = decode(cantilever(vec![spectrum("rsa")])).expect("decodes");
+    let outcome = session.advance(100);
+    assert!(outcome.done && outcome.error.is_none(), "{outcome:?}");
+    let disp = samples(&outcome, 0);
+    assert_eq!(
+        disp.iter().map(|s| s.0).collect::<Vec<_>>(),
+        vec![1.0, 2.0, 3.0]
+    );
+    for (got, want) in disp.iter().zip([
+        0.8813650673639493,
+        -0.026997149444273807,
+        0.0014286069303746985,
+    ]) {
+        close(got.1, want, 0.88);
+    }
+    let v = samples(&outcome, 1);
+    let mi = samples(&outcome, 2);
+    let mj = samples(&outcome, 3);
+    for (k, (want_v, want_mi, want_mj)) in [
+        (12974.391489733243, 182885.9512635872, -143962.77679438746),
+        (11978.21483216766, 48505.34307885426, -12570.69858235128),
+        (4099.180639115278, 10138.193933279092, 2159.347984066741),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        close(v[k].1, want_v, 2e5);
+        close(mi[k].1, want_mi, 2e5);
+        close(mj[k].1, want_mj, 2e5);
+    }
+    // The stage reports its modes like a modal stage, and leaves the model as it found it.
+    let modal = session.modal_results();
+    assert_eq!(modal.stages.len(), 1);
+    assert_eq!(modal.stages[0].stage_id, "rsa");
+    assert_eq!(modal.stages[0].modes.len(), 3);
+}
+
+/// A second spectrum stage after the first sees the same model: its modes record the same response.
+#[test]
+fn leaves_the_model_unchanged_for_the_next_stage() {
+    let mut session = decode(cantilever(vec![spectrum("a"), spectrum("b")])).expect("decodes");
+    let mut disp = Vec::new();
+    loop {
+        let outcome = session.advance(100);
+        assert!(outcome.error.is_none(), "{outcome:?}");
+        disp.extend(samples(&outcome, 0));
+        if outcome.done {
+            break;
+        }
+    }
+    assert_eq!(disp.len(), 6);
+    for k in 0..3 {
+        close(disp[k + 3].1, disp[k].1, 1.0);
+    }
+}
+
+#[test]
+fn rejects_a_direction_beyond_the_model() {
+    let mut input = cantilever(vec![spectrum("rsa")]);
+    if let StageSpec::ResponseSpectrum { direction, .. } = &mut input.sequence.stages[0] {
+        *direction = 2;
+    }
+    assert!(decode(input).is_err());
+}

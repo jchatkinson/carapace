@@ -46,6 +46,9 @@ pub fn decode(input: CarapaceInputV1) -> Result<Session, DecodeError> {
         check(series)?;
     }
     for stage in &input.sequence.stages {
+        if let super::sequence::StageSpec::ResponseSpectrum { series, .. } = stage {
+            check(series)?;
+        }
         if let super::sequence::StageSpec::Transient {
             ground_motions,
             damping,

@@ -21,7 +21,7 @@ use carapace_core::analysis::{
 use carapace_core::model::NodeKey;
 use carapace_core::model::{
     Domain, Element, Element3, ElementForce, ElementOps, LimitKind, LimitStateConfig,
-    LoadPatternId, Node3Id, NodeId, NDF, PLANAR_NDIM, SPATIAL_NDF, SPATIAL_NDIM,
+    LoadPatternId, LoadSeries, Node3Id, NodeId, NDF, PLANAR_NDIM, SPATIAL_NDF, SPATIAL_NDIM,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -840,6 +840,13 @@ pub(super) enum CompiledStageKind<NId> {
     /// A single eigensolve, not an iterative loop — `CompiledStage::steps`
     /// is always `1` for this kind (`decode.rs`'s `compile_stages`).
     Modal { num_modes: usize },
+    /// An eigensolve, then one step per mode (`StageSpec::ResponseSpectrum`).
+    ResponseSpectrum {
+        num_modes: usize,
+        direction: usize,
+        series: LoadSeries,
+        scale: f64,
+    },
     /// Swaps the domain for its as-built copy (`ModelSession::pristine`); `steps` is `0`.
     Reset,
     /// Installs the staged stud walls' sheathing; `steps` is `0`.
@@ -877,6 +884,16 @@ where
     },
     Transient {
         analysis: TransientAnalysis<NDIM, NDOF, NId, E>,
+        steps_remaining: u32,
+    },
+    /// The stage's domain, untouched, with its modes and each mode's amplitude (`Gamma Sa scale /
+    /// omega^2`); `state` is the as-built copy the last step imposed its mode on, what it records.
+    ResponseSpectrum {
+        domain: Domain<NDIM, NDOF, NId, E>,
+        modes: Vec<Mode>,
+        amplitudes: Vec<f64>,
+        state: Option<Domain<NDIM, NDOF, NId, E>>,
+        next: usize,
         steps_remaining: u32,
     },
     /// The restored domain, handed to the next stage by `finish_current_stage`.
@@ -1267,7 +1284,12 @@ where
     ) -> Self {
         let pristine = stages
             .iter()
-            .any(|stage| matches!(stage.kind, CompiledStageKind::Reset))
+            .any(|stage| {
+                matches!(
+                    stage.kind,
+                    CompiledStageKind::Reset | CompiledStageKind::ResponseSpectrum { .. }
+                )
+            })
             .then(|| domain.clone());
         let current_batch = vec![Vec::new(); recorders.len()];
         let recorder_sample_counts = vec![0; recorders.len()];
@@ -1485,8 +1507,11 @@ where
         }
         // The first loading stage after a reset re-applies the freezes, once it has recorded the reset state as its
         // initial row (a modal stage reads no loads and leaves them pending).
-        let after_reset =
-            self.holds_pending && !matches!(stage.kind, CompiledStageKind::Modal { .. });
+        let after_reset = self.holds_pending
+            && !matches!(
+                stage.kind,
+                CompiledStageKind::Modal { .. } | CompiledStageKind::ResponseSpectrum { .. }
+            );
         if after_reset {
             self.holds_pending = false;
             if matches!(stage.kind, CompiledStageKind::InstallSheathing) {
@@ -1580,6 +1605,41 @@ where
                 }
                 Err(error) => self.error = Some(error.into()),
             },
+            CompiledStageKind::ResponseSpectrum {
+                num_modes,
+                direction,
+                series,
+                scale,
+            } => match modal_analysis(&mut domain, *num_modes) {
+                Ok(modes) => {
+                    let mass = domain.assemble_mass_diagonal();
+                    let influence = domain.direction_incidence(*direction);
+                    let amplitudes = modes
+                        .iter()
+                        .map(|mode| {
+                            let gamma: f64 = (0..mass.len())
+                                .map(|i| mode.shape[i] * mass[i] * influence[i])
+                                .sum();
+                            let w2 = mode.frequency * mode.frequency;
+                            if w2 > 0.0 {
+                                let period = 2.0 * std::f64::consts::PI / mode.frequency;
+                                gamma * series.factor(period) * scale / w2
+                            } else {
+                                0.0
+                            }
+                        })
+                        .collect();
+                    self.runner = Some(StageRunner::ResponseSpectrum {
+                        domain,
+                        modes,
+                        amplitudes,
+                        state: None,
+                        next: 0,
+                        steps_remaining: stage.steps,
+                    });
+                }
+                Err(error) => self.error = Some(error.into()),
+            },
             CompiledStageKind::Reset | CompiledStageKind::InstallSheathing => {
                 unreachable!("handled above")
             }
@@ -1662,6 +1722,9 @@ where
             }
             | StageRunner::Transient {
                 steps_remaining, ..
+            }
+            | StageRunner::ResponseSpectrum {
+                steps_remaining, ..
             } => *steps_remaining,
         }
     }
@@ -1718,6 +1781,25 @@ where
             } => {
                 *steps_remaining -= 1;
             }
+            StageRunner::ResponseSpectrum {
+                modes,
+                amplitudes,
+                state,
+                next,
+                steps_remaining,
+                ..
+            } => {
+                // Each mode on a fresh as-built copy: no load, no history, only the mode's displacement.
+                let mut copy = self
+                    .pristine
+                    .clone()
+                    .expect("kept for response spectrum stages");
+                copy.impose_displacement(&(&modes[*next].shape * amplitudes[*next]));
+                *state = Some(copy);
+                *next += 1;
+                self.load_factor = *next as f64;
+                *steps_remaining -= 1;
+            }
             StageRunner::Reset { .. } => {}
         }
         self.record_sample();
@@ -1738,6 +1820,7 @@ where
                 ..
             } => hold_patterns_after.clone(),
             CompiledStageKind::Modal { .. }
+            | CompiledStageKind::ResponseSpectrum { .. }
             | CompiledStageKind::Transient { .. }
             | CompiledStageKind::Reset
             | CompiledStageKind::InstallSheathing => Vec::new(),
@@ -1753,14 +1836,21 @@ where
                 self.modal_results.push(result);
                 domain
             }
+            StageRunner::ResponseSpectrum {
+                mut domain, modes, ..
+            } => {
+                let result = self.modal_stage_result(&mut domain, &modes);
+                self.modal_results.push(result);
+                domain
+            }
             StageRunner::Transient { analysis, .. } => analysis.into_domain(),
             StageRunner::Reset { domain, .. } => domain,
         };
         self.carried_load_factor = match &self.stages[self.current_stage].kind {
             CompiledStageKind::Static { .. } if hold_patterns_after.is_empty() => load_factor,
-            CompiledStageKind::Modal { .. } | CompiledStageKind::InstallSheathing => {
-                self.carried_load_factor
-            }
+            CompiledStageKind::Modal { .. }
+            | CompiledStageKind::ResponseSpectrum { .. }
+            | CompiledStageKind::InstallSheathing => self.carried_load_factor,
             _ => 0.0,
         };
         for pattern in hold_patterns_after {
@@ -1887,6 +1977,21 @@ where
                 );
             }
             StageRunner::Reset { .. } => {}
+            StageRunner::ResponseSpectrum { state, .. } => {
+                if let Some(state) = state {
+                    let progress = self.load_factor;
+                    sample_domain(
+                        state,
+                        progress,
+                        false,
+                        &|| state.reactions_all(progress),
+                        &self.recorders,
+                        &mut self.current_batch,
+                        &self.bulks,
+                        &mut self.current_bulk,
+                    );
+                }
+            }
             StageRunner::Modal { domain, modes, .. } => {
                 for (recorder, batch) in self.recorders.iter().zip(self.current_batch.iter_mut()) {
                     let ResolvedRecorder::ModeShape { mode, node, dof } = *recorder else {

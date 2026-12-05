@@ -139,6 +139,31 @@ pub(super) fn compile_stages<NId: Copy, EId: Copy, Load: Clone>(
                         num_modes: *modes as usize,
                     },
                 ),
+                // One recorded step per mode, after the eigensolve the stage starts with.
+                StageSpec::ResponseSpectrum {
+                    modes,
+                    direction,
+                    series,
+                    scale_factor,
+                    ..
+                } => {
+                    if *modes == 0 {
+                        return Err(invalid_option(stage.id(), "modes"));
+                    }
+                    if !scale_factor.is_finite() {
+                        return Err(invalid_option(stage.id(), "scaleFactor"));
+                    }
+                    check_dof_within("sequence.responseSpectrum", 0, *direction, ndim)?;
+                    (
+                        *modes,
+                        CompiledStageKind::ResponseSpectrum {
+                            num_modes: *modes as usize,
+                            direction: *direction as usize,
+                            series: load_series_of(series),
+                            scale: *scale_factor,
+                        },
+                    )
+                }
                 // Takes no steps: the domain is swapped for its pristine copy when the stage starts.
                 StageSpec::Reset { .. } => (0, CompiledStageKind::Reset),
                 // Takes no steps: the walls' sheathing is installed when the stage starts.

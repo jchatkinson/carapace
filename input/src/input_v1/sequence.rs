@@ -445,6 +445,23 @@ pub enum StageSpec {
     /// `steps: 1` for it). `modes` is the number of lowest-frequency modes
     /// to compute (`1..=free_dof_count`).
     Modal { id: String, modes: u32 },
+    /// Response spectrum analysis (OpenSees `eigen` then `responseSpectrumAnalysis` mode by mode): an
+    /// eigensolve for the `modes` lowest modes of the domain's current state, then one recorded step per
+    /// mode holding that mode's peak response, `u = phi Gamma Sa(T) scale / omega^2`, with `Gamma` the
+    /// participation factor along global translation `direction` and `Sa(T)` the `series` evaluated at
+    /// the mode's period (`series.factor(T)`, as OpenSees reads a time series at the period). Each mode's
+    /// response is linear and on its own: it is imposed on the as-built model with no load acting, so the
+    /// recorded displacements, reactions and element forces are the mode's alone, and the domain the next
+    /// stage gets is the one this stage started with. Combining the modes (SRSS, CQC) is the caller's.
+    /// The stage's modes are reported like a `Modal` stage's (`ModalStageResult`); a recorded step's
+    /// progress is its mode number, 1-based.
+    ResponseSpectrum {
+        id: String,
+        modes: u32,
+        direction: u8,
+        series: TimeSeriesSpec,
+        scale_factor: f64,
+    },
     /// Reverts the model to its initial state (OpenSees `reset`): displacements, velocities and
     /// every element/material history return to their as-built values and time to `0`. Like
     /// OpenSees, it does not undo `holdPatternsAfter` freezes (`loadConst`): a held pattern
@@ -484,6 +501,7 @@ impl StageSpec {
         match self {
             StageSpec::Static { id, .. }
             | StageSpec::Modal { id, .. }
+            | StageSpec::ResponseSpectrum { id, .. }
             | StageSpec::Reset { id }
             | StageSpec::InstallSheathing { id }
             | StageSpec::Transient { id, .. } => id,

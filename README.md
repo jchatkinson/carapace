@@ -98,6 +98,7 @@ how to extend it are described in [`docs/architecture.md`](docs/architecture.md)
   state
 - [x] Multi-phase/staged analysis with frozen (held-constant) load patterns
 - [x] Modal analysis (Lanczos eigensolver)
+- [x] Response spectrum analysis (each mode's peak response, as OpenSees `responseSpectrumAnalysis`)
 - [x] Transient analysis (Newmark-β, Rayleigh damping, ground motion),
   including a Newton corrector (`TransientAnalysis::with_algorithm`) for
   nonlinear response driven dynamically — `Algorithm::Linear` (one

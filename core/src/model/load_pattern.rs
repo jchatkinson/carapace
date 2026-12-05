@@ -48,7 +48,8 @@ pub enum LoadSeries {
 }
 
 impl LoadSeries {
-    pub(crate) fn factor(&self, pseudo_time: f64) -> f64 {
+    /// The series' factor at `pseudo_time` (a period, for a response spectrum).
+    pub fn factor(&self, pseudo_time: f64) -> f64 {
         match self {
             LoadSeries::Constant => 1.0,
             LoadSeries::Linear { slope } => slope * pseudo_time,

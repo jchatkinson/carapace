@@ -1545,6 +1545,16 @@ where
         }
     }
 
+    /// Puts the model at the free-DOF displacement `u` (a vector over the free unknowns, as a
+    /// `Mode::shape`), at rest, and commits every element there: a static state imposed rather than
+    /// solved for, as a response spectrum analysis imposes each mode's peak displacement. Constrained
+    /// dofs follow their ties; fixed dofs stay at zero.
+    pub fn impose_displacement(&mut self, u: &DVector<f64>) {
+        let rest = DVector::<f64>::zeros(u.len());
+        self.scatter_state(u, &rest, &rest);
+        self.commit(self.committed_time);
+    }
+
     /// `K * v` for an arbitrary free-DOF vector `v` — used once, to compute
     /// `TransientAnalysis`'s initial acceleration from equilibrium (`M*a0 =
     /// F0 - K*u0 - C*v0`, and `C` has a `K*v0` term). Reuses the same
