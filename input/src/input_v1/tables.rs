@@ -115,6 +115,40 @@ pub struct ElasticBeamColumn2dTable {
     pub iz: Vec<f64>,
     pub transform: Vec<TransformSpec>,
     pub density: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub releases: Vec<ReleaseRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub joint_offsets: Vec<JointOffsetRow>,
+}
+
+/// A beam-column's rigid end offsets (OpenSees `geomTransf ... -jntOffset dI dJ`): global vectors from node i and node
+/// j to the ends of the member's deformable part, `ndm` components each. Sparse: rows without an entry have none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct JointOffsetRow {
+    pub row: u32,
+    pub i: Vec<f64>,
+    pub j: Vec<f64>,
+}
+
+/// An elastic beam-column's end moment releases, as OpenSees release codes (`0` none, `1` end i, `2` end j, `3` both):
+/// `z` is the moment about local z (2D `-release`, 3D `-releasez`), `y` about local y (3D `-releasey`, absent in 2D).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseRow {
+    pub row: u32,
+    #[serde(default)]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub z: u8,
+    #[serde(default)]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub y: u8,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -133,6 +167,12 @@ pub struct ElasticBeamColumn3dTable {
     pub iz: Vec<f64>,
     pub transform: Vec<TransformSpec3>,
     pub density: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub releases: Vec<ReleaseRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub joint_offsets: Vec<JointOffsetRow>,
 }
 
 /// Shared shape for 2D `DispBeamColumn` and `ForceBeamColumn` — both are one
@@ -150,6 +190,10 @@ pub struct FiberBeamColumn2dTable {
     pub integration: Vec<IntegrationSpec>,
     pub corotational: Vec<bool>,
     pub density: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    /// Rigid end offsets (2D: not with `corotational`).
+    pub joint_offsets: Vec<JointOffsetRow>,
 }
 
 /// Shared shape for `DispBeamColumn3` and `ForceBeamColumn3` — both are one
@@ -178,6 +222,10 @@ pub struct FiberBeamColumn3dTable {
     pub fiber_section: Vec<u32>,
     pub integration: Vec<IntegrationSpec>,
     pub density: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    /// Rigid end offsets (2D: not with `corotational`).
+    pub joint_offsets: Vec<JointOffsetRow>,
 }
 
 /// One sparse `friction` row of [`ZeroLengthTable`]: the row's one `Friction`

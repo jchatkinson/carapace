@@ -5,6 +5,7 @@ use super::super::{
     BeamIntegration, Fiber, Fiber3, FiberSection, FiberSection3, GeomTransf, GeomTransf3, Node,
     Node3, Node3Id, NodeId,
 };
+use super::joint_offset::JointOffsets;
 use super::truss::{SpatialElementMatrix, SpatialElementVector};
 use super::uniform_load;
 
@@ -45,6 +46,8 @@ pub struct DispBeamColumn {
     /// Mass per unit volume, applied uniformly over the section's total
     /// fiber area. Zero (the default) means massless.
     pub density: f64,
+    /// Rigid end offsets (`-jntOffset`), applied by the element dispatch.
+    pub joint_offsets: Option<JointOffsets<2>>,
 }
 
 impl DispBeamColumn {
@@ -65,7 +68,13 @@ impl DispBeamColumn {
             sections,
             transform: GeomTransf::Linear,
             density: 0.0,
+            joint_offsets: None,
         }
+    }
+
+    pub fn with_joint_offsets(mut self, offsets: Option<JointOffsets<2>>) -> Self {
+        self.joint_offsets = offsets;
+        self
     }
 
     pub fn with_density(mut self, density: f64) -> Self {
@@ -370,6 +379,8 @@ pub struct DispBeamColumn3 {
     sections: Vec<FiberSection3>,
     /// Mass per unit volume, same convention as `DispBeamColumn::density`.
     pub density: f64,
+    /// Rigid end offsets (`-jntOffset`), applied by the element dispatch.
+    pub joint_offsets: Option<JointOffsets<3>>,
 }
 
 impl DispBeamColumn3 {
@@ -395,11 +406,17 @@ impl DispBeamColumn3 {
             integration,
             sections,
             density: 0.0,
+            joint_offsets: None,
         }
     }
 
     pub fn with_density(mut self, density: f64) -> Self {
         self.density = density;
+        self
+    }
+
+    pub fn with_joint_offsets(mut self, offsets: Option<JointOffsets<3>>) -> Self {
+        self.joint_offsets = offsets;
         self
     }
 

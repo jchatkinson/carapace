@@ -15,8 +15,9 @@ use carapace_core::model::{
 use super::shared::{
     add_equal_dofs, add_linear_constraints, add_nodes, add_rigid_diaphragms, add_rigid_links,
     build_fiber_section, check_fibers, decode_stud_wall_row, finish, friction_by_row,
-    integration_of, material_lookup, materials_by_row, node_lookup, orientations_by_row,
-    reject_tables, stud_wall_error, wall_load_plan, ElementIds,
+    integration_of, invalid_row, joint_offsets_by_row, material_lookup, materials_by_row,
+    node_lookup, orientations_by_row, reject_tables, releases_by_row, stud_wall_error,
+    wall_load_plan, ElementIds,
 };
 use crate::input_v1::error::DecodeError;
 use crate::input_v1::materials::resolve_materials;
@@ -100,7 +101,25 @@ pub(super) fn decode(input: CarapaceInputV1) -> Result<Session2, DecodeError> {
 
     let table = &input.elastic_beam_columns_2d;
     let mut ids = Vec::with_capacity(table.node_i.len());
+    let offsets = joint_offsets_by_row::<2>(
+        &table.joint_offsets,
+        table.node_i.len(),
+        "elastic_beam_columns_2d",
+    )?;
+    let releases = releases_by_row(
+        &table.releases,
+        table.node_i.len(),
+        NDM,
+        "elastic_beam_columns_2d",
+    )?;
     for i in 0..table.node_i.len() {
+        if offsets[i].is_some() && table.transform[i] == TransformSpec::Corotational {
+            return Err(invalid_row(
+                "elastic_beam_columns_2d",
+                i,
+                "joint offsets need Linear or PDelta geometry, not Corotational",
+            ));
+        }
         let element = ElasticBeamColumn::new(
             node_at(table.node_i[i], "elastic_beam_columns_2d")?,
             node_at(table.node_j[i], "elastic_beam_columns_2d")?,
@@ -109,22 +128,37 @@ pub(super) fn decode(input: CarapaceInputV1) -> Result<Session2, DecodeError> {
             table.iz[i],
             transform_of(table.transform[i]),
         )
-        .with_density(table.density[i]);
+        .with_density(table.density[i])
+        .with_release(releases[i].0)
+        .with_joint_offsets(offsets[i]);
         ids.push(domain.add_element(Element::ElasticBeamColumn(element)));
     }
     elements.set(ElementKind::ElasticBeamColumn2d, ids);
 
     let table = &input.disp_beam_columns_2d;
     let mut ids = Vec::with_capacity(table.node_i.len());
-    for i in 0..table.node_i.len() {
+    let offsets = joint_offsets_by_row::<2>(
+        &table.joint_offsets,
+        table.node_i.len(),
+        "disp_beam_columns_2d",
+    )?;
+    for (i, &offset) in offsets.iter().enumerate() {
         let mut element = DispBeamColumn::new(
             node_at(table.node_i[i], "disp_beam_columns_2d")?,
             node_at(table.node_j[i], "disp_beam_columns_2d")?,
             fiber_section_at(table.fiber_section[i])?,
             integration_of(table.integration[i]),
         )
-        .with_density(table.density[i]);
+        .with_density(table.density[i])
+        .with_joint_offsets(offset);
         if table.corotational[i] {
+            if offset.is_some() {
+                return Err(invalid_row(
+                    "disp_beam_columns_2d",
+                    i,
+                    "joint offsets need Linear geometry, not Corotational",
+                ));
+            }
             element = element.with_corotational();
         }
         ids.push(domain.add_element(Element::DispBeamColumn(element)));

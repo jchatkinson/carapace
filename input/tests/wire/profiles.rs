@@ -800,6 +800,7 @@ fn profile_dependent_row_shapes_are_checked() {
         iz: vec![1.0],
         transform: vec![TransformSpec::Linear],
         density: vec![0.0],
+        ..Default::default()
     };
     unit_pattern(&mut input);
     input.sequence = one_linear_step(vec![]);

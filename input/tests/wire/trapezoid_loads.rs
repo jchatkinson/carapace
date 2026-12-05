@@ -50,6 +50,7 @@ fn solve(end: [f64; 2], fixed_j: u8, loads: Vec<ElementLoadSpec>) -> Vec<f64> {
         iz: vec![IZ],
         transform: vec![TransformSpec::Linear],
         density: vec![0.0],
+        ..Default::default()
     };
     input.load_patterns = LoadPatternTable {
         series: vec![TimeSeriesSpec::Linear { slope: 1.0 }],
@@ -285,6 +286,7 @@ fn rejects_a_trapezoid_on_other_element_kinds() {
             vec_xz: [0.0, 0.0, 1.0],
         }],
         density: vec![0.0],
+        ..Default::default()
     };
     input.load_patterns = LoadPatternTable {
         series: vec![TimeSeriesSpec::Constant],

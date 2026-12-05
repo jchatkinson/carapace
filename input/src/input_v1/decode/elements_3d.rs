@@ -11,8 +11,9 @@ use carapace_core::model::{
 use super::shared::{
     add_equal_dofs, add_linear_constraints, add_nodes, add_rigid_diaphragms, add_rigid_links,
     build_fiber_section, check_fibers, decode_stud_wall_row, finish, friction_by_row,
-    integration_of, material_lookup, materials_by_row, node_lookup, orientations_by_row,
-    reject_tables, stud_wall_error, wall_load_plan, ElementIds,
+    integration_of, joint_offsets_by_row, material_lookup, materials_by_row, node_lookup,
+    orientations_by_row, reject_tables, releases_by_row, stud_wall_error, wall_load_plan,
+    ElementIds,
 };
 use crate::input_v1::error::DecodeError;
 use crate::input_v1::materials::resolve_materials;
@@ -105,6 +106,17 @@ pub(super) fn decode(input: CarapaceInputV1) -> Result<Session3, DecodeError> {
 
     let table = &input.elastic_beam_columns_3d;
     let mut ids = Vec::with_capacity(table.node_i.len());
+    let offsets = joint_offsets_by_row::<3>(
+        &table.joint_offsets,
+        table.node_i.len(),
+        "elastic_beam_columns_3d",
+    )?;
+    let releases = releases_by_row(
+        &table.releases,
+        table.node_i.len(),
+        NDM,
+        "elastic_beam_columns_3d",
+    )?;
     for i in 0..table.node_i.len() {
         let element = ElasticBeamColumn3::new(
             node_at(table.node_i[i], "elastic_beam_columns_3d")?,
@@ -117,14 +129,21 @@ pub(super) fn decode(input: CarapaceInputV1) -> Result<Session3, DecodeError> {
             table.iz[i],
             transform_of(table.transform[i]),
         )
-        .with_density(table.density[i]);
+        .with_density(table.density[i])
+        .with_releases(releases[i].0, releases[i].1)
+        .with_joint_offsets(offsets[i]);
         ids.push(domain.add_element(Element3::ElasticBeamColumn3(element)));
     }
     elements.set(ElementKind::ElasticBeamColumn3d, ids);
 
     let table = &input.disp_beam_columns_3d;
     let mut ids = Vec::with_capacity(table.node_i.len());
-    for i in 0..table.node_i.len() {
+    let offsets = joint_offsets_by_row::<3>(
+        &table.joint_offsets,
+        table.node_i.len(),
+        "disp_beam_columns_3d",
+    )?;
+    for (i, &offset) in offsets.iter().enumerate() {
         let element = DispBeamColumn3::new(
             node_at(table.node_i[i], "disp_beam_columns_3d")?,
             node_at(table.node_j[i], "disp_beam_columns_3d")?,
@@ -134,7 +153,8 @@ pub(super) fn decode(input: CarapaceInputV1) -> Result<Session3, DecodeError> {
             fiber_section_at(table.fiber_section[i])?,
             integration_of(table.integration[i]),
         )
-        .with_density(table.density[i]);
+        .with_density(table.density[i])
+        .with_joint_offsets(offset);
         ids.push(domain.add_element(Element3::DispBeamColumn3(element)));
     }
     elements.set(ElementKind::DispBeamColumn3d, ids);

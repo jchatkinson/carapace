@@ -27,6 +27,8 @@ how to extend it are described in [`docs/architecture.md`](docs/architecture.md)
 - [x] ElasticBeamColumn — axial, bending, torsion, `Linear`/`PDelta`
   transforms (2D + 3D); `PDelta` uses the consistent geometric stiffness (exact beam-column result,
   about 1% from OpenSees' simplified `PDelta` per element)
+- [x] End moment releases on ElasticBeamColumn (OpenSees `-release`, `-releasez`, `-releasey`), by static condensation
+- [x] Rigid joint offsets (`-jntOffset`) on elastic and displacement-based fiber beam-columns, `Linear`/`PDelta` (2D + 3D)
 - [x] DispBeamColumn — fiber-discretized, displacement-based (2D uniaxial,
   3D biaxial)
 - [x] Tri3 (constant strain) and Quad4 (full 2x2 or enhanced incompatible-mode)

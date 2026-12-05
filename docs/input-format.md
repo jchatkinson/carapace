@@ -195,10 +195,10 @@ where present, a `density` array for mass.
 | Table | Fields beyond `nodeI`, `nodeJ`, `density` |
 |---|---|
 | `TrussTable` (2D and 3D) | `area`, `material` (arena index) |
-| `ElasticBeamColumn2dTable` | `e`, `a`, `iz`, `transform: TransformSpec[]` |
-| `ElasticBeamColumn3dTable` | `e`, `g`, `a`, `j`, `iy`, `iz`, `transform: TransformSpec3[]` |
-| `FiberBeamColumn2dTable` (disp and force) | `fiberSection` (index into `FiberTable.sectionOffsets`), `integration: IntegrationSpec[]`, `corotational: boolean[]` |
-| `FiberBeamColumn3dTable` (disp and force) | `g`, `j` (decoupled elastic torsion), `vecXz: [x,y,z][]`, `fiberSection`, `integration` |
+| `ElasticBeamColumn2dTable` | `e`, `a`, `iz`, `transform: TransformSpec[]`, `releases?: ReleaseRow[]`, `jointOffsets?: JointOffsetRow[]` |
+| `ElasticBeamColumn3dTable` | `e`, `g`, `a`, `j`, `iy`, `iz`, `transform: TransformSpec3[]`, `releases?: ReleaseRow[]`, `jointOffsets?: JointOffsetRow[]` |
+| `FiberBeamColumn2dTable` (disp and force) | `fiberSection` (index into `FiberTable.sectionOffsets`), `integration: IntegrationSpec[]`, `corotational: boolean[]`, `jointOffsets?: JointOffsetRow[]` |
+| `FiberBeamColumn3dTable` (disp and force) | `g`, `j` (decoupled elastic torsion), `vecXz: [x,y,z][]`, `fiberSection`, `integration`, `jointOffsets?: JointOffsetRow[]` |
 | `ZeroLengthTable` (2D and 3D) | `materials: [row, dof, material][]` (sparse), `friction?: FrictionRow[]`, `orient?: OrientRow[]` |
 | `TriangleTable` (2D) | `nodeIds` (stride 3, counter-clockwise), `thickness`, `material` (index into `planeMaterials`), `density` |
 | `QuadTable` (2D) | `nodeIds` (stride 4, counter-clockwise), `thickness`, `material`, `density`, `formulation: ("full" \| "enhanced")[]` |
@@ -222,6 +222,18 @@ Notes:
   omitted. A zero vector (or, in 3D, parallel vectors; in 2D, `x3 != 0`) decodes
   to `invalidOrientation`; a `yp` in 2D, or none in 3D, to `invalidRow`.
   Element forces recorded for an oriented element are still in global DOFs.
+- `ReleaseRow` (elastic beam-columns): `{ row, z?, y? }`, at most one per row, OpenSees release codes (`0` none, `1` end
+  i, `2` end j, `3` both). `z` releases the moment about local z (2D `-release`, 3D `-releasez`), `y` about local y (3D
+  `-releasey`; non-zero in 2D is `invalidRow`). A released end moment is condensed out of the element stiffness and of
+  its member-load end forces, so the end turns freely of its node and records zero moment. Nothing else holds the
+  node's rotation for it: a node whose every member is released there needs a support or another element, as in OpenSees.
+- `JointOffsetRow` (elastic and fiber beam-columns, disp only for fiber): `{ row, i: number[], j: number[] }`, `ndm`
+  components each, at most one per row: OpenSees `geomTransf ... -jntOffset dI dJ`, global vectors from node i and node j to
+  the ends of the deformable part. The element is formed between those points and tied to its nodes by rigid arms
+  (small rotations), so it matches the member between explicit `rigidLinks`. Element forces and member loads are those
+  of the deformable part (its length, its ends), as OpenSees reports them; lumped mass is over the deformable length,
+  at the nodes. Offsets need `linear`/`pDelta` geometry: on a `corotational` member they are `invalidRow`, as is a
+  wrong component count or a non-finite value. Both fields may be omitted.
 - `TransformSpec` (2D): `"linear" | "pDelta" | "corotational"`. `pDelta` on an elastic beam uses the consistent
   geometric stiffness `Kg(N)` in both the resisting force and the tangent (`N` from the elastic axial force), so a
   converged solution includes P-Delta and P-small-delta. OpenSees' `PDelta` keeps only the chord-rotation terms, so

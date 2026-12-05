@@ -9,8 +9,8 @@ use std::collections::HashMap;
 
 use carapace_core::model::{
     transfer_floor, BeamIntegration, Domain, ElementLoadComponents, ElementOps, FloorBounds,
-    FloorLoad, FloorSupport, LoadPatternId, Material, Node, Orientation, StudWallLayout,
-    WallCaseLoad, WallLoad, WallStation,
+    FloorLoad, FloorSupport, JointOffsets, LoadPatternId, Material, Node, Orientation,
+    StudWallLayout, WallCaseLoad, WallLoad, WallStation,
 };
 
 use super::stages::{compile_stages, load_series_of};
@@ -20,8 +20,8 @@ use crate::input_v1::sequence::{BulkQuantity, BulkTable, GaussQuantity, Recorder
 use crate::input_v1::session::{BulkSource, ModelSession, ResolvedBulk, ResolvedRecorder};
 use crate::input_v1::tables::{
     Axis3Spec, ElementKind, ElementLoadSpec, EqualDofTable, FiberTable, FrictionRow,
-    IntegrationSpec, LinearConstraintTable, LoadPatternTable, NodeTable, OrientRow,
-    RigidDiaphragmTable, RigidLinkTable, StudWallSpec,
+    IntegrationSpec, JointOffsetRow, LinearConstraintTable, LoadPatternTable, NodeTable, OrientRow,
+    ReleaseRow, RigidDiaphragmTable, RigidLinkTable, StudWallSpec,
 };
 use crate::input_v1::walls::WallChordSpec;
 use crate::input_v1::CarapaceInputV1;
@@ -109,7 +109,7 @@ pub(super) fn validate_stud_wall_geometry(
     Ok(())
 }
 
-fn invalid_row(table: &'static str, row: usize, reason: &'static str) -> DecodeError {
+pub(super) fn invalid_row(table: &'static str, row: usize, reason: &'static str) -> DecodeError {
     DecodeError::InvalidRow {
         table,
         row: row as u32,
@@ -585,6 +585,73 @@ pub(super) fn friction_by_row<'a>(
 /// `None` means "global axes". A row past the end of the owning table is
 /// `UnknownElementIndex`; zero or parallel vectors (or, in 2D, `x[2] != 0`) are
 /// `InvalidOrientation`; a `yp` in 2D, or none in 3D, is `InvalidRow`.
+/// `JointOffsetRow`s by element row: `ndm`-component offsets, finite; rows without an entry `None`.
+pub(super) fn joint_offsets_by_row<const NDIM: usize>(
+    rows_in: &[JointOffsetRow],
+    rows: usize,
+    table: &'static str,
+) -> Result<Vec<Option<JointOffsets<NDIM>>>, DecodeError> {
+    let mut by_row = vec![None; rows];
+    for entry in rows_in {
+        let row = entry.row;
+        let slot = by_row
+            .get_mut(row as usize)
+            .ok_or(DecodeError::UnknownElementIndex { table, row })?;
+        let vec = |v: &[f64]| -> Result<[f64; NDIM], DecodeError> {
+            let out: [f64; NDIM] = v.try_into().map_err(|_| {
+                invalid_row(
+                    table,
+                    row as usize,
+                    "joint offsets need ndm components at each end",
+                )
+            })?;
+            if out.iter().all(|x| x.is_finite()) {
+                Ok(out)
+            } else {
+                Err(invalid_row(
+                    table,
+                    row as usize,
+                    "joint offsets must be finite",
+                ))
+            }
+        };
+        *slot = JointOffsets::new(vec(&entry.i)?, vec(&entry.j)?);
+    }
+    Ok(by_row)
+}
+
+/// `ReleaseRow`s by element row as `(z, y)` release codes (each 0-3; `y` must be 0 in 2D).
+pub(super) fn releases_by_row(
+    rows_in: &[ReleaseRow],
+    rows: usize,
+    ndm: u8,
+    table: &'static str,
+) -> Result<Vec<(u8, u8)>, DecodeError> {
+    let mut by_row = vec![(0, 0); rows];
+    for entry in rows_in {
+        let row = entry.row;
+        let slot = by_row
+            .get_mut(row as usize)
+            .ok_or(DecodeError::UnknownElementIndex { table, row })?;
+        if entry.z > 3 || entry.y > 3 {
+            return Err(invalid_row(
+                table,
+                row as usize,
+                "release codes are 0 (none), 1 (end i), 2 (end j) or 3 (both)",
+            ));
+        }
+        if ndm == 2 && entry.y != 0 {
+            return Err(invalid_row(
+                table,
+                row as usize,
+                "a release about local y is only valid in a 3D model",
+            ));
+        }
+        *slot = (entry.z, entry.y);
+    }
+    Ok(by_row)
+}
+
 pub(super) fn orientations_by_row(
     orient: &[OrientRow],
     rows: usize,

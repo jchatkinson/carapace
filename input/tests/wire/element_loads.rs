@@ -31,6 +31,7 @@ fn decodes_a_uniform_element_load_and_records_loaded_member_end_forces() {
         iz: vec![iz],
         transform: vec![TransformSpec::Linear],
         density: vec![0.0],
+        ..Default::default()
     };
     input.load_patterns = LoadPatternTable {
         series: vec![TimeSeriesSpec::Linear { slope: 1.0 }],
@@ -185,6 +186,7 @@ fn decodes_a_uniform_load_on_a_disp_beam_column() {
         integration: vec![IntegrationSpec::Lobatto { points: 5 }],
         corotational: vec![false],
         density: vec![0.0],
+        ..Default::default()
     };
     input.load_patterns = LoadPatternTable {
         series: vec![TimeSeriesSpec::Linear { slope: 1.0 }],
@@ -276,6 +278,7 @@ fn decodes_a_uniform_load_on_a_force_beam_column() {
         integration: vec![IntegrationSpec::Lobatto { points: 5 }],
         corotational: vec![false],
         density: vec![0.0],
+        ..Default::default()
     };
     input.load_patterns = LoadPatternTable {
         series: vec![TimeSeriesSpec::Linear { slope: 1.0 }],

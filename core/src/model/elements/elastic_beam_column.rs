@@ -3,7 +3,47 @@ use nalgebra::{SMatrix, SVector};
 
 use super::super::transform::Corotational2d;
 use super::super::{GeomTransf, GeomTransf3, Node, Node3, Node3Id, NodeId};
+use super::joint_offset::JointOffsets;
 use super::truss::{SpatialElementMatrix, SpatialElementVector};
+
+/// Statically condenses the local dofs `dofs` out of `k` (and of the equivalent nodal load `f`, when given): their
+/// rows and columns become zero and the rest carry their effect, `K_c = K_rr - K_rx K_xx^-1 K_xr`,
+/// `f_c = f_r - K_rx K_xx^-1 f_x`, one dof at a time. A released end moment (OpenSees `-release`) is such a dof: the
+/// member end turns freely of its node, so the moment there is zero.
+fn condense<const N: usize>(
+    k: &SMatrix<f64, N, N>,
+    mut f: Option<&mut SVector<f64, N>>,
+    dofs: &[usize],
+) -> SMatrix<f64, N, N> {
+    let mut k = *k;
+    for &x in dofs {
+        let kxx = k[(x, x)];
+        if kxx == 0.0 {
+            continue;
+        }
+        let col = k.column(x).into_owned();
+        if let Some(f) = f.as_deref_mut() {
+            let fx = f[x];
+            *f -= col * (fx / kxx);
+            f[x] = 0.0;
+        }
+        k -= col * col.transpose() / kxx;
+        k.row_mut(x).fill(0.0);
+        k.column_mut(x).fill(0.0);
+    }
+    k
+}
+
+/// The released local dofs of an OpenSees release code (`0` none, `1` end i, `2` end j, `3` both) for the rotation at
+/// local index `at_i` of end i (end j's is `at_i + per_node`).
+fn released(code: u8, at_i: usize, per_node: usize, out: &mut Vec<usize>) {
+    if code & 1 != 0 {
+        out.push(at_i);
+    }
+    if code & 2 != 0 {
+        out.push(at_i + per_node);
+    }
+}
 
 /// A 2-node, prismatic, linear-elastic 2D beam-column (Euler-Bernoulli, no
 /// shear deformation): closed-form stiffness, no iteration — unlike
@@ -21,6 +61,10 @@ pub struct ElasticBeamColumn {
     /// Mass per unit volume. Zero (the default) means massless — existing
     /// models are unaffected unless they opt in via `with_density`.
     pub density: f64,
+    /// OpenSees `-release` code: `0` none, `1` moment released at end i, `2` at end j, `3` both.
+    pub release: u8,
+    /// Rigid end offsets (`-jntOffset`), applied by the element dispatch.
+    pub joint_offsets: Option<JointOffsets<2>>,
 }
 
 impl ElasticBeamColumn {
@@ -40,12 +84,54 @@ impl ElasticBeamColumn {
             iz,
             transform,
             density: 0.0,
+            release: 0,
+            joint_offsets: None,
         }
     }
 
     pub fn with_density(mut self, density: f64) -> Self {
         self.density = density;
         self
+    }
+
+    pub fn with_release(mut self, release: u8) -> Self {
+        self.release = release;
+        self
+    }
+
+    pub fn with_joint_offsets(mut self, offsets: Option<JointOffsets<2>>) -> Self {
+        self.joint_offsets = offsets;
+        self
+    }
+
+    /// The released local dofs: the end rotations `[2, 5]` named by `release`.
+    fn released(&self) -> Vec<usize> {
+        let mut out = Vec::new();
+        released(self.release, 2, 3, &mut out);
+        out
+    }
+
+    /// The Corotational basic stiffness `[N, M_i, M_j]`, its released end moments condensed out.
+    fn basic_stiffness(&self, l: f64) -> SMatrix<f64, 3, 3> {
+        let ea_l = self.e * self.a / l;
+        let eiz_l = self.e * self.iz / l;
+        #[rustfmt::skip]
+        let k = SMatrix::<f64, 3, 3>::new(ea_l, 0.0, 0.0, 0.0, 4.0 * eiz_l, 2.0 * eiz_l, 0.0, 2.0 * eiz_l, 4.0 * eiz_l);
+        let mut dofs = Vec::new();
+        released(self.release, 1, 1, &mut dofs);
+        condense(&k, None, &dofs)
+    }
+
+    /// A local equivalent nodal load with the released end moments condensed out (end forces of a member pinned there).
+    fn condensed_load(&self, length: f64, mut f: SVector<f64, 6>) -> SVector<f64, 6> {
+        if self.release != 0 {
+            condense(
+                &self.local_elastic_stiffness(length),
+                Some(&mut f),
+                &self.released(),
+            );
+        }
+        f
     }
 
     fn geometry(&self, node_i: &Node, node_j: &Node) -> (f64, f64, f64) {
@@ -109,6 +195,15 @@ impl ElasticBeamColumn {
         d_local: &SVector<f64, 6>,
         length: f64,
     ) -> (SVector<f64, 6>, SMatrix<f64, 6, 6>) {
+        if self.release != 0 {
+            // Axial force is independent of the end rotations, so `N` is the same before condensing.
+            let mut k = *k_local;
+            if self.transform == GeomTransf::PDelta {
+                k += self.geometric_stiffness((k_local * d_local)[3], length);
+            }
+            let k = condense(&k, None, &self.released());
+            return (k * d_local, k);
+        }
         let mut resistance = k_local * d_local;
         if self.transform != GeomTransf::PDelta {
             return (resistance, *k_local);
@@ -139,20 +234,7 @@ impl ElasticBeamColumn {
     ) -> (SMatrix<f64, 6, 6>, SVector<f64, 6>) {
         if self.transform == GeomTransf::Corotational {
             let transform = Corotational2d::new(node_i, node_j);
-            let l = transform.initial_length();
-            let ea_l = self.e * self.a / l;
-            let eiz_l = self.e * self.iz / l;
-            let k_basic = SMatrix::<f64, 3, 3>::new(
-                ea_l,
-                0.0,
-                0.0,
-                0.0,
-                4.0 * eiz_l,
-                2.0 * eiz_l,
-                0.0,
-                2.0 * eiz_l,
-                4.0 * eiz_l,
-            );
+            let k_basic = self.basic_stiffness(transform.initial_length());
             let q = k_basic * transform.basic_deformation();
             return (
                 transform.global_tangent(&k_basic, &q),
@@ -190,20 +272,7 @@ impl ElasticBeamColumn {
     pub(super) fn local_force(&self, node_i: &Node, node_j: &Node) -> SVector<f64, 6> {
         if self.transform == GeomTransf::Corotational {
             let transform = Corotational2d::new(node_i, node_j);
-            let l = transform.initial_length();
-            let ea_l = self.e * self.a / l;
-            let eiz_l = self.e * self.iz / l;
-            let k_basic = SMatrix::<f64, 3, 3>::new(
-                ea_l,
-                0.0,
-                0.0,
-                0.0,
-                4.0 * eiz_l,
-                2.0 * eiz_l,
-                0.0,
-                2.0 * eiz_l,
-                4.0 * eiz_l,
-            );
+            let k_basic = self.basic_stiffness(transform.initial_length());
             let q = k_basic * transform.basic_deformation();
             return transform.local_resistance(&q);
         }
@@ -240,12 +309,13 @@ impl ElasticBeamColumn {
         }
         if self.transform == GeomTransf::Corotational {
             let transform = Corotational2d::new(node_i, node_j);
+            let l = transform.initial_length();
             return transform.global_to_local().transpose()
-                * Self::beam_load_local(transform.initial_length(), load);
+                * self.condensed_load(l, Self::beam_load_local(l, load));
         }
         let (length, cx, cy) = self.geometry(node_i, node_j);
         let t = self.transformation(cx, cy);
-        t.transpose() * Self::beam_load_local(length, load)
+        t.transpose() * self.condensed_load(length, Self::beam_load_local(length, load))
     }
 
     /// `form_load_vector`'s equivalent nodal load in the element-local frame
@@ -258,10 +328,10 @@ impl ElasticBeamColumn {
     ) -> SVector<f64, 6> {
         if self.transform == GeomTransf::Corotational {
             let length = Corotational2d::new(node_i, node_j).initial_length();
-            return Self::beam_load_local(length, load);
+            return self.condensed_load(length, Self::beam_load_local(length, load));
         }
         let (length, _cx, _cy) = self.geometry(node_i, node_j);
-        Self::beam_load_local(length, load)
+        self.condensed_load(length, Self::beam_load_local(length, load))
     }
 
     /// The uniform part plus the linear taper (zero at node i, `beam_taper` at node j).
@@ -317,6 +387,12 @@ pub struct ElasticBeamColumn3 {
     pub transform: GeomTransf3,
     /// Mass per unit volume; zero means massless.
     pub density: f64,
+    /// OpenSees `-releasez` code (moment about local z, `0` none, `1` end i, `2` end j, `3` both).
+    pub release_z: u8,
+    /// OpenSees `-releasey` code (moment about local y).
+    pub release_y: u8,
+    /// Rigid end offsets (`-jntOffset`), applied by the element dispatch.
+    pub joint_offsets: Option<JointOffsets<3>>,
 }
 
 impl ElasticBeamColumn3 {
@@ -343,12 +419,45 @@ impl ElasticBeamColumn3 {
             iz,
             transform,
             density: 0.0,
+            release_z: 0,
+            release_y: 0,
+            joint_offsets: None,
         }
     }
 
     pub fn with_density(mut self, density: f64) -> Self {
         self.density = density;
         self
+    }
+
+    pub fn with_releases(mut self, release_z: u8, release_y: u8) -> Self {
+        self.release_z = release_z;
+        self.release_y = release_y;
+        self
+    }
+
+    pub fn with_joint_offsets(mut self, offsets: Option<JointOffsets<3>>) -> Self {
+        self.joint_offsets = offsets;
+        self
+    }
+
+    /// The released local dofs: `rz` `[5, 11]` by `release_z`, `ry` `[4, 10]` by `release_y`.
+    fn released(&self) -> Vec<usize> {
+        let mut out = Vec::new();
+        released(self.release_z, 5, 6, &mut out);
+        released(self.release_y, 4, 6, &mut out);
+        out
+    }
+
+    fn condensed_load(&self, length: f64, mut f: SpatialElementVector) -> SpatialElementVector {
+        if self.release_z != 0 || self.release_y != 0 {
+            condense(
+                &self.local_elastic_stiffness(length),
+                Some(&mut f),
+                &self.released(),
+            );
+        }
+        f
     }
 
     /// Local-DOF-order 3D Euler-Bernoulli stiffness (no shear deformation).
@@ -421,6 +530,14 @@ impl ElasticBeamColumn3 {
         d_local: &SpatialElementVector,
         length: f64,
     ) -> (SpatialElementVector, SpatialElementMatrix) {
+        if self.release_z != 0 || self.release_y != 0 {
+            let mut k = *k_local;
+            if matches!(self.transform, GeomTransf3::PDelta3 { .. }) {
+                k += self.geometric_stiffness((k_local * d_local)[6], length);
+            }
+            let k = condense(&k, None, &self.released());
+            return (k * d_local, k);
+        }
         let mut resistance = k_local * d_local;
         if !matches!(self.transform, GeomTransf3::PDelta3 { .. }) {
             return (resistance, *k_local);
@@ -557,7 +674,7 @@ impl ElasticBeamColumn3 {
         }
         let (length, r) = self.transform.local_axes(node_i, node_j);
         let t = GeomTransf3::rotation_matrix(&r);
-        t.transpose() * Self::uniform_load_local(length, wx, wy, wz)
+        t.transpose() * self.condensed_load(length, Self::uniform_load_local(length, wx, wy, wz))
     }
 
     /// `form_load_vector`'s equivalent nodal load in the element-local
@@ -571,7 +688,7 @@ impl ElasticBeamColumn3 {
         wz: f64,
     ) -> SpatialElementVector {
         let (length, _r) = self.transform.local_axes(node_i, node_j);
-        Self::uniform_load_local(length, wx, wy, wz)
+        self.condensed_load(length, Self::uniform_load_local(length, wx, wy, wz))
     }
 
     fn uniform_load_local(l: f64, wx: f64, wy: f64, wz: f64) -> SpatialElementVector {

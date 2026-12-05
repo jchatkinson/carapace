@@ -18,6 +18,7 @@ mod elastic_beam_column;
 mod embedded_bar;
 mod floor_zone;
 mod force_beam_column;
+mod joint_offset;
 mod plane_common;
 mod quad4;
 mod shear_law;
@@ -35,6 +36,7 @@ pub use disp_beam_column::{DispBeamColumn, DispBeamColumn3};
 pub use elastic_beam_column::{ElasticBeamColumn, ElasticBeamColumn3};
 pub use embedded_bar::{EmbeddedBar, EmbeddedBarHost};
 pub use force_beam_column::{ForceBeamColumn, ForceBeamColumn3};
+pub use joint_offset::JointOffsets;
 pub use quad4::{Quad4, Quad4Formulation};
 pub use shear_law::WallShearLaw;
 pub use shell3::Shell3;
@@ -86,6 +88,20 @@ const CONTINUUM: &str =
     "continuum and embedded-bar elements assemble through ElementOps, not the two-node path";
 
 impl Element {
+    /// A beam-column's rigid end offsets, if it has any.
+    fn joint_offsets(&self) -> Option<JointOffsets<2>> {
+        match self {
+            Element::ElasticBeamColumn(b) => b.joint_offsets,
+            Element::DispBeamColumn(b) => b.joint_offsets,
+            _ => None,
+        }
+    }
+
+    /// The virtual nodes at the ends of an offset member's deformable part (see `JointOffsets`).
+    fn offset_nodes(&self, node_i: &Node, node_j: &Node) -> Option<(Node, Node)> {
+        self.joint_offsets()
+            .map(|o| (o.node(node_i, 0), o.node(node_j, 1)))
+    }
     /// The nodes this element connects, in local order.
     pub fn nodes(&self) -> NodeList<'_, NodeId> {
         match self {
@@ -134,6 +150,25 @@ impl Element {
         SMatrix<f64, ELEMENT_DOF, ELEMENT_DOF>,
         SVector<f64, ELEMENT_DOF>,
     ) {
+        match self.joint_offsets() {
+            Some(o) => o.tangent(self.form_tangent_and_resistance_on(
+                &o.node(node_i, 0),
+                &o.node(node_j, 1),
+                load,
+            )),
+            None => self.form_tangent_and_resistance_on(node_i, node_j, load),
+        }
+    }
+
+    fn form_tangent_and_resistance_on(
+        &self,
+        node_i: &Node,
+        node_j: &Node,
+        load: Option<&ElementLoad>,
+    ) -> (
+        SMatrix<f64, ELEMENT_DOF, ELEMENT_DOF>,
+        SVector<f64, ELEMENT_DOF>,
+    ) {
         match self {
             Element::Truss(t) => t.form_tangent_and_resistance(node_i, node_j),
             Element::ZeroLength(z) => z.form_tangent_and_resistance(node_i, node_j),
@@ -162,6 +197,20 @@ impl Element {
         node_j: &Node,
         load: Option<&ElementLoad>,
     ) -> SVector<f64, ELEMENT_DOF> {
+        match self.joint_offsets() {
+            Some(o) => {
+                o.force(self.form_load_vector_on(&o.node(node_i, 0), &o.node(node_j, 1), load))
+            }
+            None => self.form_load_vector_on(node_i, node_j, load),
+        }
+    }
+
+    fn form_load_vector_on(
+        &self,
+        node_i: &Node,
+        node_j: &Node,
+        load: Option<&ElementLoad>,
+    ) -> SVector<f64, ELEMENT_DOF> {
         match (self, load) {
             (Element::ElasticBeamColumn(b), Some(load)) => b.form_load_vector(node_i, node_j, load),
             (Element::DispBeamColumn(b), Some(load)) => {
@@ -181,6 +230,8 @@ impl Element {
         node_j: &Node,
         load: Option<&ElementLoad>,
     ) -> SVector<f64, ELEMENT_DOF> {
+        let offset = self.offset_nodes(node_i, node_j);
+        let (node_i, node_j) = offset.as_ref().map_or((node_i, node_j), |(a, b)| (a, b));
         match (self, load) {
             (Element::ElasticBeamColumn(b), Some(load)) => {
                 b.form_local_load_vector(node_i, node_j, load)
@@ -200,6 +251,8 @@ impl Element {
     /// connector, not a mass-bearing member) and for any element with the
     /// default `density = 0.0`.
     fn form_mass(&self, node_i: &Node, node_j: &Node) -> SVector<f64, ELEMENT_DOF> {
+        let offset = self.offset_nodes(node_i, node_j);
+        let (node_i, node_j) = offset.as_ref().map_or((node_i, node_j), |(a, b)| (a, b));
         match self {
             Element::Truss(t) => t.form_mass(node_i, node_j),
             Element::ZeroLength(_) => SVector::<f64, ELEMENT_DOF>::zeros(),
@@ -222,6 +275,8 @@ impl Element {
     /// (no `Material` — its response is closed-form) and for any
     /// `ZeroLength` direction with no material assigned.
     fn commit(&mut self, node_i: &Node, node_j: &Node, load: Option<&ElementLoad>) {
+        let offset = self.offset_nodes(node_i, node_j);
+        let (node_i, node_j) = offset.as_ref().map_or((node_i, node_j), |(a, b)| (a, b));
         match self {
             Element::Truss(t) => t.commit(node_i, node_j),
             Element::ZeroLength(z) => z.commit(node_i, node_j),
@@ -243,6 +298,8 @@ impl Element {
     /// takes no node arguments — reading the cache, not recomputing);
     /// every other variant recomputes fresh from `node_i`/`node_j`.
     fn local_force(&self, node_i: &Node, node_j: &Node) -> SVector<f64, ELEMENT_DOF> {
+        let offset = self.offset_nodes(node_i, node_j);
+        let (node_i, node_j) = offset.as_ref().map_or((node_i, node_j), |(a, b)| (a, b));
         match self {
             Element::Truss(t) => t.local_force(node_i, node_j),
             Element::ZeroLength(z) => z.local_force(node_i, node_j),
@@ -261,6 +318,8 @@ impl Element {
 
     /// See `ElementOps::fiber_responses`'s doc comment.
     fn fiber_responses(&self, node_i: &Node, node_j: &Node) -> Option<Vec<Vec<(f64, f64)>>> {
+        let offset = self.offset_nodes(node_i, node_j);
+        let (node_i, node_j) = offset.as_ref().map_or((node_i, node_j), |(a, b)| (a, b));
         match self {
             Element::DispBeamColumn(b) => Some(b.fiber_responses(node_i, node_j)),
             Element::ForceBeamColumn(b) => Some(b.fiber_responses()),
@@ -654,6 +713,20 @@ pub enum Element3 {
 const SHELL: &str = "shell elements assemble through ElementOps, not the two-node path";
 
 impl Element3 {
+    /// A beam-column's rigid end offsets, if it has any.
+    fn joint_offsets(&self) -> Option<JointOffsets<3>> {
+        match self {
+            Element3::ElasticBeamColumn3(b) => b.joint_offsets,
+            Element3::DispBeamColumn3(b) => b.joint_offsets,
+            _ => None,
+        }
+    }
+
+    /// The virtual nodes at the ends of an offset member's deformable part (see `JointOffsets`).
+    fn offset_nodes(&self, node_i: &Node3, node_j: &Node3) -> Option<(Node3, Node3)> {
+        self.joint_offsets()
+            .map(|o| (o.node(node_i, 0), o.node(node_j, 1)))
+    }
     /// The nodes this element connects, in local order.
     pub fn nodes(&self) -> NodeList<'_, Node3Id> {
         match self {
@@ -690,6 +763,25 @@ impl Element3 {
         SMatrix<f64, SPATIAL_ELEMENT_DOF, SPATIAL_ELEMENT_DOF>,
         SVector<f64, SPATIAL_ELEMENT_DOF>,
     ) {
+        match self.joint_offsets() {
+            Some(o) => o.tangent(self.form_tangent_and_resistance_on(
+                &o.node(node_i, 0),
+                &o.node(node_j, 1),
+                load,
+            )),
+            None => self.form_tangent_and_resistance_on(node_i, node_j, load),
+        }
+    }
+
+    fn form_tangent_and_resistance_on(
+        &self,
+        node_i: &Node3,
+        node_j: &Node3,
+        load: Option<&ElementLoad3>,
+    ) -> (
+        SMatrix<f64, SPATIAL_ELEMENT_DOF, SPATIAL_ELEMENT_DOF>,
+        SVector<f64, SPATIAL_ELEMENT_DOF>,
+    ) {
         match self {
             Element3::Truss3(t) => t.form_tangent_and_resistance(node_i, node_j),
             Element3::ZeroLength3(z) => z.form_tangent_and_resistance(node_i, node_j),
@@ -709,6 +801,20 @@ impl Element3 {
     /// `load` is `None`, and for elements with no element-load support
     /// (`Truss3`, `ZeroLength3`).
     fn form_load_vector(
+        &self,
+        node_i: &Node3,
+        node_j: &Node3,
+        load: Option<&ElementLoad3>,
+    ) -> SVector<f64, SPATIAL_ELEMENT_DOF> {
+        match self.joint_offsets() {
+            Some(o) => {
+                o.force(self.form_load_vector_on(&o.node(node_i, 0), &o.node(node_j, 1), load))
+            }
+            None => self.form_load_vector_on(node_i, node_j, load),
+        }
+    }
+
+    fn form_load_vector_on(
         &self,
         node_i: &Node3,
         node_j: &Node3,
@@ -738,6 +844,8 @@ impl Element3 {
         node_j: &Node3,
         load: Option<&ElementLoad3>,
     ) -> SVector<f64, SPATIAL_ELEMENT_DOF> {
+        let offset = self.offset_nodes(node_i, node_j);
+        let (node_i, node_j) = offset.as_ref().map_or((node_i, node_j), |(a, b)| (a, b));
         match (self, load) {
             (Element3::ElasticBeamColumn3(b), Some(l)) => {
                 let [wx, wy, wz] = l.uniform;
@@ -757,6 +865,8 @@ impl Element3 {
 
     /// This element's lumped-mass contribution — see `Element::form_mass`.
     fn form_mass(&self, node_i: &Node3, node_j: &Node3) -> SVector<f64, SPATIAL_ELEMENT_DOF> {
+        let offset = self.offset_nodes(node_i, node_j);
+        let (node_i, node_j) = offset.as_ref().map_or((node_i, node_j), |(a, b)| (a, b));
         match self {
             Element3::Truss3(t) => t.form_mass(node_i, node_j),
             Element3::ZeroLength3(_) => SVector::<f64, SPATIAL_ELEMENT_DOF>::zeros(),
@@ -772,6 +882,8 @@ impl Element3 {
     }
 
     fn commit(&mut self, node_i: &Node3, node_j: &Node3, load: Option<&ElementLoad3>) {
+        let offset = self.offset_nodes(node_i, node_j);
+        let (node_i, node_j) = offset.as_ref().map_or((node_i, node_j), |(a, b)| (a, b));
         match self {
             Element3::Truss3(t) => t.commit(node_i, node_j),
             Element3::ZeroLength3(z) => z.commit(node_i, node_j),
@@ -788,6 +900,8 @@ impl Element3 {
 
     /// See `Element::local_force`'s doc comment.
     fn local_force(&self, node_i: &Node3, node_j: &Node3) -> SVector<f64, SPATIAL_ELEMENT_DOF> {
+        let offset = self.offset_nodes(node_i, node_j);
+        let (node_i, node_j) = offset.as_ref().map_or((node_i, node_j), |(a, b)| (a, b));
         match self {
             Element3::Truss3(t) => t.local_force(node_i, node_j),
             Element3::ZeroLength3(z) => z.local_force(node_i, node_j),
@@ -804,6 +918,8 @@ impl Element3 {
 
     /// See `ElementOps::fiber_responses`'s doc comment.
     fn fiber_responses(&self, node_i: &Node3, node_j: &Node3) -> Option<Vec<Vec<(f64, f64)>>> {
+        let offset = self.offset_nodes(node_i, node_j);
+        let (node_i, node_j) = offset.as_ref().map_or((node_i, node_j), |(a, b)| (a, b));
         match self {
             Element3::DispBeamColumn3(b) => Some(b.fiber_responses(node_i, node_j)),
             Element3::ForceBeamColumn3(b) => Some(b.fiber_responses()),

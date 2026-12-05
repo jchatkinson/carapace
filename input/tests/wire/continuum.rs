@@ -436,6 +436,7 @@ fn wrong_kind_loads_and_out_of_range_edges_are_rejected_without_accumulating() {
             iz: vec![1.0],
             transform: vec![TransformSpec::Linear],
             density: vec![0.0],
+            ..Default::default()
         };
         input.element_loads = ElementLoadTable {
             pattern: vec![0],

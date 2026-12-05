@@ -376,6 +376,7 @@ fn gravity_then_pushover_matches_native_force_beam_column_behavior() {
         integration: vec![IntegrationSpec::Lobatto { points: 3 }],
         corotational: vec![false],
         density: vec![0.0],
+        ..Default::default()
     };
     // Pattern 0: gravity (axial, dof 0), registered on stage 0. Pattern 1:
     // lateral reference load (transverse, dof 1), registered only on stage
@@ -844,6 +845,7 @@ fn the_initial_row_after_a_reset_has_no_held_element_load_forces() {
         iz: vec![1000.0],
         transform: vec![TransformSpec::Linear],
         density: vec![0.0],
+        ..Default::default()
     };
     input.load_patterns = LoadPatternTable {
         series: vec![TimeSeriesSpec::Linear { slope: 1.0 }],

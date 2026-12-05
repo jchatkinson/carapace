@@ -36,6 +36,7 @@ fn decodes_an_element_force_recorder_alongside_a_node_disp_recorder() {
         iz: vec![iz],
         transform: vec![TransformSpec::Linear],
         density: vec![0.0],
+        ..Default::default()
     };
     input.load_patterns = LoadPatternTable {
         series: vec![TimeSeriesSpec::Linear { slope: 1.0 }],
@@ -133,6 +134,7 @@ fn decodes_an_elastic_beam_column3_element_force_recorder() {
             vec_xz: [0.0, 0.0, 1.0],
         }],
         density: vec![0.0],
+        ..Default::default()
     };
     input.load_patterns = LoadPatternTable {
         series: vec![TimeSeriesSpec::Linear { slope: 1.0 }],
@@ -287,6 +289,7 @@ fn decodes_a_fiber_recorder_and_matches_hand_computed_strain_and_stress() {
         integration: vec![IntegrationSpec::Legendre { points: 2 }],
         corotational: vec![false],
         density: vec![0.0],
+        ..Default::default()
     };
     input.load_patterns = LoadPatternTable {
         series: vec![TimeSeriesSpec::Linear { slope: 1.0 }],
@@ -439,6 +442,7 @@ fn an_element_load_recorder_follows_the_pattern_factor_then_the_frozen_value() {
         iz: vec![iz],
         transform: vec![TransformSpec::Linear],
         density: vec![0.0],
+        ..Default::default()
     };
     input.load_patterns = LoadPatternTable {
         series: vec![
