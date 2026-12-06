@@ -64,6 +64,7 @@ fn tilted_patch(self_weight: bool) -> CarapaceInputV1 {
         h: 0.4,
         rho: 2e-3,
         modifiers: None,
+        mass_rho: None,
     }];
     input.shell4s = Shell4Table {
         node_ids: vec![0, 1, 2, 3, 1, 4, 5, 2],
@@ -199,6 +200,7 @@ fn shell_pressure_loads_through_the_wire() {
         h: 0.1,
         rho: 0.0,
         modifiers: None,
+        mass_rho: None,
     }];
     input.shell4s = Shell4Table {
         node_ids: vec![0, 1, 2, 3],
@@ -263,6 +265,7 @@ fn shell_misuse_is_a_decode_error() {
         h: 1.0,
         rho: 0.0,
         modifiers: None,
+        mass_rho: None,
     }];
     assert!(matches!(
         decode_error(input),
@@ -279,6 +282,7 @@ fn shell_misuse_is_a_decode_error() {
         h: 0.0,
         rho: 0.0,
         modifiers: None,
+        mass_rho: None,
     }];
     assert!(matches!(
         decode_error(input),
@@ -371,6 +375,7 @@ fn a_triangle_patch_runs_end_to_end_and_matches_opensees() {
         h: 0.4,
         rho: 2e-3,
         modifiers: None,
+        mass_rho: None,
     }];
     input.shell3s = Shell3Table {
         node_ids: vec![0, 1, 2, 0, 2, 3, 1, 4, 2],
@@ -481,6 +486,7 @@ fn section_with(modifiers: Option<ShellModifiersSpec>, e: f64) -> ShellSectionSp
         h: 0.4,
         rho: 2e-3,
         modifiers,
+        mass_rho: None,
     }
 }
 
@@ -573,4 +579,31 @@ fn shell_modifiers_round_trip_and_are_validated() {
             "factor {bad}"
         );
     }
+}
+
+/// `massRho` sets apart the density of the mass matrix: the self-weight load keeps `rho`, so the static response is unchanged,
+/// and a negative value is a decode error.
+#[test]
+fn shell_mass_density_leaves_the_self_weight_alone() {
+    let disp = |mass_rho: Option<f64>| {
+        let mut input = tilted_patch(true);
+        let ShellSectionSpec::ElasticMembranePlate { mass_rho: m, .. } =
+            &mut input.shell_sections[0];
+        *m = mass_rho;
+        input.sequence = one_step(node_disp_recorders(&[1, 2, 4, 5]));
+        let mut session = decode(input).unwrap();
+        let outcome = session.advance(10);
+        assert!(outcome.done && outcome.error.is_none(), "{outcome:?}");
+        (0..12).map(|k| sample(&outcome, k)).collect::<Vec<_>>()
+    };
+    let full = disp(None);
+    assert!(full.iter().any(|v| v.abs() > 1e-12));
+    assert_eq!(disp(Some(0.0)), full);
+    let mut input = tilted_patch(true);
+    let ShellSectionSpec::ElasticMembranePlate { mass_rho, .. } = &mut input.shell_sections[0];
+    *mass_rho = Some(-1.0);
+    assert!(matches!(
+        decode_error(input),
+        DecodeError::InvalidShellSection { .. }
+    ));
 }

@@ -343,7 +343,7 @@ impl Shell4 {
 
     pub(super) fn assemble_mass<S: VectorSink<Node3Id>>(&self, view: &View<'_>, sink: &mut S) {
         let w = self.nodal_weights(&self.cache_or_compute(view));
-        let rho_h = self.sections[0].rho_h();
+        let rho_h = self.sections[0].mass_per_area();
         let m = Vec24::from_fn(|a, _| if a % 6 < 3 { rho_h * w[a / 6] } else { 0.0 });
         sink.add(&dofs(&self.nodes), &m);
     }

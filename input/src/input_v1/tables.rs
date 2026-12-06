@@ -665,6 +665,11 @@ pub enum ShellSectionSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "tsify", tsify(optional))]
         modifiers: Option<ShellModifiersSpec>,
+        /// Mass density for the mass matrix when it differs from `rho`, which then sets only the self-weight
+        /// load (0 leaves the shell's mass out, e.g. when a mass source puts it on the nodes instead).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "tsify", tsify(optional))]
+        mass_rho: Option<f64>,
     },
 }
 

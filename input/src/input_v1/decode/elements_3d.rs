@@ -311,6 +311,7 @@ fn resolve_shell_sections(specs: &[ShellSectionSpec]) -> Result<Vec<ShellSection
                 h,
                 rho,
                 modifiers,
+                mass_rho,
             } = *spec;
             let spec = modifiers.unwrap_or_default();
             let modifiers = ShellModifiers {
@@ -323,12 +324,15 @@ fn resolve_shell_sections(specs: &[ShellSectionSpec]) -> Result<Vec<ShellSection
                 v13: spec.v13.unwrap_or(1.0),
                 v23: spec.v23.unwrap_or(1.0),
             };
-            ShellSection::elastic_membrane_plate_modified(e, nu, h, rho, modifiers).map_err(
-                |error| DecodeError::InvalidShellSection {
+            ShellSection::elastic_membrane_plate_modified(e, nu, h, rho, modifiers)
+                .and_then(|s| match mass_rho {
+                    Some(m) => s.with_mass_density(m),
+                    None => Ok(s),
+                })
+                .map_err(|error| DecodeError::InvalidShellSection {
                     index: index as u32,
                     reason: error.message(),
-                },
-            )
+                })
         })
         .collect()
 }

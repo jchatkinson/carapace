@@ -74,6 +74,9 @@ pub enum ShellSection {
         h: f64,
         rho: f64,
         modifiers: ShellModifiers,
+        /// Mass density for the mass matrix, when it differs from `rho` (which then sets only the self-weight
+        /// body load): a mass source that leaves shell mass out, or moves it onto the nodes, sets it to 0.
+        mass_rho: f64,
     },
 }
 
@@ -131,6 +134,7 @@ impl ShellSection {
             h,
             rho,
             modifiers,
+            mass_rho: rho,
         };
         section.validate()?;
         Ok(section)
@@ -145,6 +149,7 @@ impl ShellSection {
                 h,
                 rho,
                 modifiers,
+                mass_rho,
             } => {
                 if !(e.is_finite() && e > 0.0) {
                     return Err(ShellSectionError::InvalidModulus);
@@ -155,7 +160,7 @@ impl ShellSection {
                 if !(h.is_finite() && h > 0.0) {
                     return Err(ShellSectionError::InvalidThickness);
                 }
-                if !(rho.is_finite() && rho >= 0.0) {
+                if !(rho.is_finite() && rho >= 0.0 && mass_rho.is_finite() && mass_rho >= 0.0) {
                     return Err(ShellSectionError::InvalidDensity);
                 }
                 if !modifiers.all().iter().all(|f| f.is_finite() && *f > 0.0) {
@@ -171,11 +176,40 @@ impl ShellSection {
         true
     }
 
-    /// Mass per unit area, `rho * h`.
+    /// Weight density per unit area, `rho * h`: what a body acceleration (self-weight) acts on.
     pub fn rho_h(&self) -> f64 {
         match *self {
             ShellSection::ElasticMembranePlate { h, rho, .. } => rho * h,
         }
+    }
+
+    /// Mass per unit area for the mass matrix, `mass_rho * h` (`rho * h` unless set apart).
+    pub fn mass_per_area(&self) -> f64 {
+        match *self {
+            ShellSection::ElasticMembranePlate { h, mass_rho, .. } => mass_rho * h,
+        }
+    }
+
+    /// The same section with a mass density of its own for the mass matrix; the self-weight load keeps `rho`.
+    pub fn with_mass_density(self, mass: f64) -> Result<Self, ShellSectionError> {
+        let ShellSection::ElasticMembranePlate {
+            e,
+            nu,
+            h,
+            rho,
+            modifiers,
+            ..
+        } = self;
+        let section = ShellSection::ElasticMembranePlate {
+            e,
+            nu,
+            h,
+            rho,
+            modifiers,
+            mass_rho: mass,
+        };
+        section.validate()?;
+        Ok(section)
     }
 
     /// The section tangent (OpenSees sign convention, see the module doc comment).
