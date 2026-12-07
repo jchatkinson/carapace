@@ -118,6 +118,33 @@ fn put_block<const N: usize>(
     }
 }
 
+/// Turns one plane's Euler-Bernoulli equivalent nodal loads `[v_i, r_i, v_j, r_j]` (at `dofs`) into the
+/// shear-flexible member's, exactly, for any transverse load. Force method on the simply supported member: the
+/// load's end rotations there have no shear part (the shear's virtual work against the constant unit-moment shear
+/// is `∫V dx / (L G Av) = (M(L) - M(0)) / (L G Av) = 0`), and only the redundants' flexibility changes. Equal and
+/// opposite end moments (constant internal moment, no shear) keep their bending flexibility; equal end moments
+/// (linear internal moment, constant shear) gain shear flexibility, `L (1 + φ) / 6EI` against `L / 6EI`, so that
+/// part is divided by `1 + φ` and the end shears follow from moment equilibrium. A uniform load has no equal part
+/// and is unchanged; a triangle's end moments move toward each other. `flip` for the local-y plane (`ry = -dw/dx`).
+fn shear_flexible_load<const N: usize>(
+    f: &mut SVector<f64, N>,
+    [vi, ri, vj, rj]: [usize; 4],
+    l: f64,
+    phi: f64,
+    flip: bool,
+) {
+    if phi == 0.0 {
+        return;
+    }
+    let s = if flip { -1.0 } else { 1.0 };
+    let equal = s * (f[ri] + f[rj]) / 2.0;
+    let change = equal * (1.0 / (1.0 + phi) - 1.0);
+    f[ri] += s * change;
+    f[rj] += s * change;
+    f[vi] += 2.0 * change / l;
+    f[vj] -= 2.0 * change / l;
+}
+
 /// A 2-node, prismatic, linear-elastic 2D beam-column (Euler-Bernoulli, no
 /// shear deformation): closed-form stiffness, no iteration — unlike
 /// `Truss`/`ZeroLength`, there's no `Material` dispatch here, since the
@@ -431,11 +458,11 @@ impl ElasticBeamColumn {
             let transform = Corotational2d::new(node_i, node_j);
             let l = transform.initial_length();
             return transform.global_to_local().transpose()
-                * self.condensed_load(l, Self::beam_load_local(l, load));
+                * self.condensed_load(l, self.beam_load_local(l, load));
         }
         let (length, cx, cy) = self.geometry(node_i, node_j);
         let t = self.transformation(cx, cy);
-        t.transpose() * self.condensed_load(length, Self::beam_load_local(length, load))
+        t.transpose() * self.condensed_load(length, self.beam_load_local(length, load))
     }
 
     /// `form_load_vector`'s equivalent nodal load in the element-local frame
@@ -448,18 +475,21 @@ impl ElasticBeamColumn {
     ) -> SVector<f64, 6> {
         if self.corotational() {
             let length = Corotational2d::new(node_i, node_j).initial_length();
-            return self.condensed_load(length, Self::beam_load_local(length, load));
+            return self.condensed_load(length, self.beam_load_local(length, load));
         }
         let (length, _cx, _cy) = self.geometry(node_i, node_j);
-        self.condensed_load(length, Self::beam_load_local(length, load))
+        self.condensed_load(length, self.beam_load_local(length, load))
     }
 
     /// The uniform part plus the linear taper (zero at node i, `beam_taper` at node j).
-    fn beam_load_local(l: f64, load: &ElementLoad) -> SVector<f64, 6> {
+    /// With shear deformation, the fixed-end forces of the shear-flexible member (`shear_flexible_load`).
+    fn beam_load_local(&self, l: f64, load: &ElementLoad) -> SVector<f64, 6> {
         let [wx, wy] = load.beam_uniform;
         let [dwx, dwy] = load.beam_taper;
-        super::uniform_load::planar_local(l, wx, wy)
-            + super::uniform_load::planar_local_taper(l, dwx, dwy)
+        let mut f = super::uniform_load::planar_local(l, wx, wy)
+            + super::uniform_load::planar_local_taper(l, dwx, dwy);
+        shear_flexible_load(&mut f, [1, 2, 4, 5], l, self.phi(l), false);
+        f
     }
 
     /// Lumped mass: half the element's total mass (`density * a * length`)
@@ -856,7 +886,7 @@ impl ElasticBeamColumn3 {
         }
         let (length, r) = self.transform.local_axes(node_i, node_j);
         let t = GeomTransf3::rotation_matrix(&r);
-        t.transpose() * self.condensed_load(length, Self::uniform_load_local(length, wx, wy, wz))
+        t.transpose() * self.condensed_load(length, self.uniform_load_local(length, wx, wy, wz))
     }
 
     /// `form_load_vector`'s equivalent nodal load in the element-local
@@ -870,11 +900,17 @@ impl ElasticBeamColumn3 {
         wz: f64,
     ) -> SpatialElementVector {
         let (length, _r) = self.transform.local_axes(node_i, node_j);
-        self.condensed_load(length, Self::uniform_load_local(length, wx, wy, wz))
+        self.condensed_load(length, self.uniform_load_local(length, wx, wy, wz))
     }
 
-    fn uniform_load_local(l: f64, wx: f64, wy: f64, wz: f64) -> SpatialElementVector {
-        super::uniform_load::spatial_local(l, wx, wy, wz)
+    /// With shear deformation, the fixed-end forces of the shear-flexible member in each plane (`shear_flexible_load`;
+    /// a uniform load's are unchanged, kept for any load whose end moments differ).
+    fn uniform_load_local(&self, l: f64, wx: f64, wy: f64, wz: f64) -> SpatialElementVector {
+        let mut f = super::uniform_load::spatial_local(l, wx, wy, wz);
+        let (phi_y, phi_z) = self.phis(l);
+        shear_flexible_load(&mut f, [1, 5, 7, 11], l, phi_z, false);
+        shear_flexible_load(&mut f, [2, 4, 8, 10], l, phi_y, true);
+        f
     }
 
     /// Lumped mass: half the element's total mass at each node's three
@@ -1063,6 +1099,84 @@ mod timoshenko_tests {
 
     /// A cantilever's tip under end shear: `P L^3 / 3EI + P L / (G Av)`, the tip rotation `P L^2 / 2EI` unchanged
     /// (exact for a Timoshenko beam), in both planes of the 3D beam and in 2D.
+    /// A triangle load on a shear-flexible member (φ = 1.5): the end forces of a fixed-fixed member against a mesh
+    /// of 400 uniformly loaded pieces, whose fixed-end forces are exact (no correction for a uniform load); and the
+    /// closed form 3.2, 1.5333, 6.8, -1.8 for L = 2 and the load rising to 10.
+    #[test]
+    fn trapezoid_load_gets_shear_flexible_fixed_end_forces() {
+        let beam = |g: f64| {
+            ElasticBeamColumn::new(
+                NodeId::default(),
+                NodeId::default(),
+                1.0,
+                1.0,
+                1.0,
+                GeomTransf::Linear,
+            )
+            .with_shear(Some(ShearDeformation {
+                g,
+                avy: 2.0,
+                avz: 0.0,
+                geom_nonlinear: false,
+            }))
+        };
+        let (l, w) = (2.0, 10.0);
+        let member = beam(1.0); // φ = 12 / (4 · 1 · 2) = 1.5
+        let f = member.beam_load_local(l, &ElementLoad::trapezoid(0.0, 0.0, 0.0, w));
+        for (got, want) in [
+            (f[1], 3.2),
+            (f[2], 1.6 - 0.2 / 3.0),
+            (f[4], 6.8),
+            (f[5], -1.8),
+        ] {
+            assert!((got - want).abs() < 1e-12, "{got} vs {want}");
+        }
+        let uniform = member.beam_load_local(l, &ElementLoad::uniform(0.0, w));
+        assert!(
+            (uniform[2] - w * l * l / 12.0).abs() < 1e-12
+                && (uniform[1] - w * l / 2.0).abs() < 1e-12
+        );
+
+        let n = 400;
+        let h = l / n as f64;
+        let dofs = 2 * (n + 1);
+        let mut k = nalgebra::DMatrix::<f64>::zeros(dofs, dofs);
+        let mut p = nalgebra::DVector::<f64>::zeros(dofs);
+        let ke = member.local_elastic_stiffness(h);
+        for e in 0..n {
+            let q = w * (e as f64 + 0.5) * h / l;
+            let fe = member.beam_load_local(h, &ElementLoad::uniform(0.0, q));
+            let map = [(1, 2 * e), (2, 2 * e + 1), (4, 2 * e + 2), (5, 2 * e + 3)];
+            for &(a, ga) in &map {
+                p[ga] += fe[a];
+                for &(b, gb) in &map {
+                    k[(ga, gb)] += ke[(a, b)];
+                }
+            }
+        }
+        let free: Vec<usize> = (2..dofs - 2).collect();
+        let kff = nalgebra::DMatrix::from_fn(free.len(), free.len(), |a, b| k[(free[a], free[b])]);
+        let pf = nalgebra::DVector::from_fn(free.len(), |a, _| p[free[a]]);
+        let u = kff.lu().solve(&pf).unwrap();
+        // The member's equivalent nodal load at its ends: what the pieces' loads put there, less what the free
+        // nodes' displacements take back.
+        let end = |g: usize| {
+            p[g] - free
+                .iter()
+                .enumerate()
+                .map(|(a, &gf)| k[(g, gf)] * u[a])
+                .sum::<f64>()
+        };
+        for (got, want) in [
+            (end(0), f[1]),
+            (end(1), f[2]),
+            (end(dofs - 2), f[4]),
+            (end(dofs - 1), f[5]),
+        ] {
+            assert!((got - want).abs() < 1e-4, "mesh {got} vs {want}");
+        }
+    }
+
     #[test]
     fn cantilever_tip_adds_the_shear_deflection() {
         let (e, g, a, j, iy, iz, l) = (30_000.0, 12_000.0, 20.0, 5.0, 400.0, 800.0, 40.0);
