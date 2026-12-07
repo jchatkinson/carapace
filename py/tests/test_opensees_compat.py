@@ -73,7 +73,7 @@ def test_2d_frame_pdelta_is_close_to_opensees_but_not_identical():
 
 def test_truss_with_newton_and_one_big_analyze():
     def script(ops):
-        ops.model("basic", "-ndm", 2, "-ndf", 2) if hasattr(ops, "ping") else ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
         ops.node(1, 0.0, 0.0)
         ops.node(2, 4000.0, 0.0)
         ops.node(3, 2000.0, 1500.0)
@@ -86,7 +86,7 @@ def test_truss_with_newton_and_one_big_analyze():
         ops.timeSeries("Linear", 1)
         ops.pattern("Plain", 1, 1)
         ops.load(3, 1.0e4, -5.0e4, 0.0)
-        analysis_setup(ops, 0.25, "Linear")
+        analysis_setup(ops, 0.25, "Newton")
         assert ops.analyze(4) == 0
         ops.reactions()
         return [*ops.nodeDisp(3), *ops.nodeReaction(1), *ops.nodeReaction(2)]

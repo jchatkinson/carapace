@@ -11,8 +11,8 @@
 //! Factoring the bordered matrix directly lets partial pivoting pull the
 //! dense constraint row in early, and on a 40-story, 8-bay frame that fills
 //! `L+U` to ~10x what `K` alone needs and costs ~17x the factor time
-//! (measured by the ignored `bordered_fill_and_factor_time_on_a_frame`
-//! test), so the direct factorization is only the **fallback**: used when
+//! (measured once, with an ad-hoc benchmark since removed from the
+//! codebase), so the direct factorization is only the **fallback**: used when
 //! `K`'s factorization breaks down (an exactly singular `K` at a smooth
 //! load limit, where the border keeps the system nonsingular) or when the
 //! Schur complement suffers cancellation. Every solve is then checked
@@ -180,11 +180,6 @@ impl Lu {
             MemStack::new(&mut buffer),
         );
         DVector::from_fn(size, |i, _| x[(i, 0)])
-    }
-
-    #[cfg(test)]
-    fn fill(&self) -> usize {
-        self.lu.l_factor_unsorted().compute_nnz() + self.lu.u_factor_unsorted().compute_nnz()
     }
 }
 
@@ -526,108 +521,6 @@ mod tests {
             result.map(|f| f.solve(&ones(3))),
             Err(ArcFailure::SingularSystem) | Ok(Err(_))
         ));
-    }
-
-    /// `docs/arclength.md` §5/§10 step 2: bordered fill and factor time on
-    /// a representative frame, against the `n`-DOF supernodal LU the other
-    /// integrators use. Not a pass/fail test — run with
-    /// `cargo test --release -p carapace-core bordered_fill -- --ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn bordered_fill_and_factor_time_on_a_frame() {
-        use crate::analysis::SparseSolver;
-        use crate::model::{Domain, ElasticBeamColumn, Element, GeomTransf, Node};
-        use std::time::Instant;
-
-        for (stories, bays) in [(10, 3), (20, 5), (40, 8)] {
-            let mut domain = Domain::new();
-            let mut grid = vec![vec![]; stories + 1];
-            for (level, row) in grid.iter_mut().enumerate() {
-                for bay in 0..=bays {
-                    let node = Node::new([bay as f64 * 6.0, level as f64 * 3.5]);
-                    let node = if level == 0 {
-                        node.fix(0).fix(1).fix(2)
-                    } else {
-                        node
-                    };
-                    row.push(domain.add_node(node));
-                }
-            }
-            for level in 1..=stories {
-                for (&below, &above) in grid[level - 1].iter().zip(&grid[level]) {
-                    domain.add_element(Element::ElasticBeamColumn(ElasticBeamColumn::new(
-                        below,
-                        above,
-                        2e8,
-                        0.02,
-                        4e-4,
-                        GeomTransf::Corotational,
-                    )));
-                }
-                for bay in 0..bays {
-                    domain.add_element(Element::ElasticBeamColumn(ElasticBeamColumn::new(
-                        grid[level][bay],
-                        grid[level][bay + 1],
-                        2e8,
-                        0.015,
-                        3e-4,
-                        GeomTransf::Corotational,
-                    )));
-                }
-                domain.load_node(grid[level][0], 0, level as f64);
-            }
-            domain.number_dofs();
-            let (k, _) = domain.assemble_tangent_and_resistance(0.0);
-            let p = domain.assemble_reference_load_sensitivity(0.0);
-            let n = p.len();
-            let row = DVector::from_element(n, 1.0);
-            let minus_p = -&p;
-            let scale = DVector::from_element(n + 1, 1.0);
-            let repeats = 20;
-
-            let solver = SparseSolver::new();
-            solver.factor(&k).unwrap();
-            let start = Instant::now();
-            for _ in 0..repeats {
-                solver.factor(&k).unwrap();
-            }
-            let plain = start.elapsed().as_secs_f64() / repeats as f64;
-
-            let mut bordered = BorderedSolver::default();
-            let border = || Border {
-                column: &minus_p,
-                row: &row,
-                corner: 1.0,
-            };
-            let factor = bordered.factor(&k, border(), &scale).unwrap();
-            let start = Instant::now();
-            for _ in 0..repeats {
-                bordered.factor(&k, border(), &scale).unwrap();
-            }
-            let with_border = start.elapsed().as_secs_f64() / repeats as f64;
-            let block_fill = match &factor.method {
-                Method::Block { lu, .. } => lu.fill(),
-                Method::Full(lu) => lu.fill(),
-            };
-            let full = {
-                let ordering =
-                    Ordering::for_pattern(&mut bordered.full_ordering, &factor.matrix).unwrap();
-                let start = Instant::now();
-                let lu = Lu::factor(&factor.matrix, ordering).unwrap();
-                (lu.fill(), start.elapsed().as_secs_f64())
-            };
-            println!(
-                "{stories}x{bays}: n={n} nnz(K)={} | n-DOF LU {:.3} ms | block elimination \
-                 nnz(L+U)={block_fill} {:.3} ms ({:.2}x) | direct bordered nnz(L+U)={} {:.3} ms",
-                k.compute_nnz(),
-                plain * 1e3,
-                with_border * 1e3,
-                with_border / plain,
-                full.0,
-                full.1 * 1e3,
-            );
-            assert!(factor.uses_block_elimination());
-        }
     }
 
     #[test]

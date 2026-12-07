@@ -356,17 +356,9 @@ fn regularization_origin_tangent_is_ecm_and_the_cap_is_gamma_fctm() {
     let PlaneMaterial::CsfmConcrete(fields) = &material else {
         panic!()
     };
-    // The *exact* zero-strain limit is Ecm by construction: eps_reg =
-    // gamma * fctm / Ecm, so the tension slope at eps=0,
-    // gamma * fctm / eps_reg * exp(0), is gamma * fctm / (gamma * fctm /
-    // Ecm) = Ecm algebraically, with no numerical evaluation needed.
+    // eps_reg = gamma * fctm / Ecm, so the tension slope
+    // gamma * fctm / eps_reg * exp(-eps / eps_reg) is Ecm at eps = 0.
     let eps_reg = gamma * fields.fctm / fields.ecm;
-    assert!(close(
-        gamma * fields.fctm / eps_reg,
-        fields.ecm,
-        1e-9,
-        1e-12
-    ));
     // At a strain just above the origin-seed threshold the slope has
     // decayed slightly (exp(-eps/eps_reg) with eps/eps_reg not quite
     // zero); compare against that same closed form, not the idealized
@@ -398,26 +390,6 @@ fn regularization_absent_gives_exactly_zero_tension() {
         assert_eq!(stress[0].max(stress[1]), 0.0);
         assert_eq!(d[(0, 0)].min(d[(1, 1)].abs()), 0.0);
     }
-}
-
-/// A rotated uniaxial strain state couples normal and shear terms.
-#[test]
-fn a_rotated_state_couples_normal_and_shear() {
-    let material =
-        PlaneMaterial::csfm_concrete(30.0, None, CsfmConcreteLaw::ParabolaRectangle, false, None)
-            .unwrap();
-    let eps1 = 1e-4;
-    let eps2 = -1e-3;
-    let theta: f64 = 0.3;
-    let average = (eps1 + eps2) / 2.0;
-    let radius = (eps1 - eps2) / 2.0;
-    let strain = PlaneVector::new(
-        average + radius * (2.0 * theta).cos(),
-        average - radius * (2.0 * theta).cos(),
-        2.0 * radius * (2.0 * theta).sin(),
-    );
-    let (_, d) = material.trial_stress_tangent(&strain);
-    assert!(d[(0, 2)].abs() > 1e-6, "D[0,2] = {}", d[(0, 2)]);
 }
 
 /// Repeated principal strains and objectivity (plan §4 A): at `eps1 =

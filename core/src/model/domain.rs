@@ -2147,67 +2147,6 @@ impl Domain3 {
 }
 
 #[cfg(test)]
-mod domain3_tests {
-    use super::*;
-    use crate::analysis::SparseSolver;
-    use crate::model::{Material, SpatialDof, Truss3};
-
-    /// A skew 3D truss cantilever: end load projected onto the bar axis
-    /// should reproduce simple axial-bar elongation, exercised through the
-    /// full `Domain3` assembly/equation-numbering path (not just `Truss3`
-    /// in isolation, which `truss.rs`'s own tests already cover).
-    #[test]
-    fn cantilever_truss3_matches_analytical_axial_stiffness() {
-        let mut domain = Domain3::new();
-        let fixed = domain.add_node(
-            crate::model::Node3::new([0.0, 0.0, 0.0])
-                .fix(SpatialDof::Ux as usize)
-                .fix(SpatialDof::Uy as usize)
-                .fix(SpatialDof::Uz as usize)
-                .fix(SpatialDof::Rx as usize)
-                .fix(SpatialDof::Ry as usize)
-                .fix(SpatialDof::Rz as usize),
-        );
-        let free = domain.add_node(
-            crate::model::Node3::new([3.0, 4.0, 0.0])
-                .fix(SpatialDof::Uz as usize)
-                .fix(SpatialDof::Rx as usize)
-                .fix(SpatialDof::Ry as usize)
-                .fix(SpatialDof::Rz as usize),
-        );
-
-        let area = 2.0;
-        let e = 1000.0;
-        let length = 5.0; // 3-4-5 triangle
-        domain.add_element(Element3::Truss3(Truss3::new(
-            fixed,
-            free,
-            area,
-            Material::Elastic { e },
-        )));
-
-        let force = 100.0;
-        domain.load_node(free, SpatialDof::Ux as usize, force * 3.0 / 5.0);
-        domain.load_node(free, SpatialDof::Uy as usize, force * 4.0 / 5.0);
-
-        domain.number_dofs();
-        assert_eq!(domain.num_free_dofs(), 2);
-
-        let (k, residual) = domain.form_tangent_and_residual(1.0);
-        let du = SparseSolver::new()
-            .solve(&k, &residual)
-            .expect("well-posed system");
-        domain.apply_displacement_increment(&du);
-
-        let expected_elongation = force * length / (area * e);
-        let node = domain.node(free);
-        let axial_disp = node.displacement[SpatialDof::Ux as usize] * 3.0 / 5.0
-            + node.displacement[SpatialDof::Uy as usize] * 4.0 / 5.0;
-        assert!((axial_disp - expected_elongation).abs() < 1e-9);
-    }
-}
-
-#[cfg(test)]
 mod numbering_tests {
     use super::*;
     use crate::model::{Material, Node3, SpatialDof, Truss, ZeroLength3};

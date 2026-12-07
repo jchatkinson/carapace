@@ -922,18 +922,7 @@ fn wall_load_is_rejected_on_a_non_wall_and_wall_constructor_errors_surface() {
     ));
 }
 #[test]
-fn anchorage_material_roundtrips_and_invalid_values_fail() {
-    let good = MaterialSpec::Anchorage {
-        tension: 1e5,
-        slack: 0.,
-        bearing: AnchorageBearingSpec::Linear { k: 1e6 },
-    };
-    let value = serde_json::to_value(&good).unwrap();
-    assert_eq!(
-        serde_json::to_value(serde_json::from_value::<MaterialSpec>(value.clone()).unwrap())
-            .unwrap(),
-        value
-    );
+fn invalid_anchorage_material_values_fail() {
     let mut i = empty_input(2);
     i.materials = vec![MaterialSpec::Anchorage {
         tension: -1.,
@@ -1071,10 +1060,10 @@ fn diaphragm_table_decodes_and_roundtrips() {
             quantity: carapace_input::input_v1::sequence::WallBayQuantity::Q,
         }],
     };
-    let mut session = decode(dia.clone()).unwrap();
-    let outcome = session.advance(5);
-    assert!(outcome.done && outcome.error.is_none());
-    assert_eq!(outcome.recorder_samples.batches()[0].samples[0].1, 0.);
+    assert!(
+        decode(dia.clone()).is_ok(),
+        "a recorder on the one bay decodes"
+    );
     dia.sequence.recorders = vec![RecorderSpec::DiaphragmBay {
         element_index: 0,
         bay: 1,

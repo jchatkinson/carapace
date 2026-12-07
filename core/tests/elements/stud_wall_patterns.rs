@@ -308,35 +308,6 @@ fn compare(x: &Out, y: &Out, tol: f64, what: &str) {
     );
 }
 
-/// Dead x 1.25 and live x 1.5 as two patterns equal one pattern with the combined factored loads, in 2D and Z-up
-/// 3D (linear sheathing, 1e-12 relative): the effective load of a wall sums over patterns that select different
-/// cases. The base vertical reaction also equals the hand sum of the applied vertical load.
-#[test]
-fn two_patterns_with_different_factors_equal_the_combined_pattern() {
-    for profile in [Profile::TwoD, Profile::ZUp3D] {
-        let (dead, live) = (case_loads(0), case_loads(1));
-        let mut combined = scaled(&dead, 1.25);
-        combined.extend(scaled(&live, 1.5));
-        let split = solve(
-            profile,
-            linear(),
-            vec![dead.clone(), live.clone()],
-            &[(1.25, 0), (1.5, 1)],
-            1,
-        );
-        let one = solve(profile, linear(), vec![combined], &[(1., 0)], 1);
-        compare(&split, &one, 1e-12, &format!("{profile:?}"));
-        let (_, vd) = applied(&dead);
-        let (_, vl) = applied(&live);
-        let vertical: f64 = split.base.iter().skip(1).step_by(2).sum();
-        let expected = -(1.25 * vd + 1.5 * vl);
-        assert!(
-            (vertical - expected).abs() <= 1e-9 * expected.abs(),
-            "{profile:?}: base vertical {vertical} vs applied {expected}"
-        );
-    }
-}
-
 /// More than 8 patterns on one wall: twelve cases, each in its own pattern with its own factor, equal the single
 /// combined pattern (1e-12), and the base vertical and horizontal reactions equal the hand sums of the applied
 /// loads (1e-9; the wall is statically supported in the plane).

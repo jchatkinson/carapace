@@ -132,19 +132,6 @@ mod tests {
     }
 
     #[test]
-    fn normalize_merges_repeated_masters_and_drops_vanishing_terms() {
-        let (_, n) = nodes(2);
-        let terms = normalize(&[
-            (n[0], 0, 1.0),
-            (n[1], 2, 0.5),
-            (n[0], 0, 2.0),
-            (n[1], 2, -0.5),
-            (n[1], 1, 1e-20),
-        ]);
-        assert_eq!(terms, vec![(n[0], 0, 3.0)]);
-    }
-
-    #[test]
     fn chains_substitute_and_unit_single_terms_alias() {
         let (map, n) = nodes(4);
         let mut table = DofTable::<NodeId, 3>::for_nodes(map.keys());
@@ -185,71 +172,22 @@ mod tests {
         assert_eq!(table.entry(n[1], 0), DofEntry::Free(0));
     }
 
+    /// The rest of `normalize`/`resolve` is covered end to end in
+    /// `core/tests/constraints/linear.rs`; these two rules are not.
     #[test]
-    fn a_coefficient_other_than_one_is_not_an_alias_and_fixed_masters_vanish() {
+    fn relatively_negligible_terms_and_fixed_masters_vanish() {
         let (map, n) = nodes(3);
-        let mut table = DofTable::<NodeId, 3>::for_nodes(map.keys());
-        table.set(n[0], 0, DofEntry::Free(0));
-        let constraints = vec![
-            LinearConstraint {
-                slave: (n[1], 0),
-                terms: vec![(n[0], 0, 2.0)],
-            },
-            // n[2].uy is Fixed in the table, so this slave resolves to nothing.
-            LinearConstraint {
-                slave: (n[2], 0),
-                terms: vec![(n[2], 1, 5.0)],
-            },
-        ];
-        resolve(&constraints, &mut table).unwrap();
-        let DofEntry::Affine { start, len } = table.entry(n[1], 0) else {
-            panic!("a coefficient of 2 must stay affine");
-        };
-        assert_eq!(table.terms(start, len), &[(0, 2.0)]);
-        assert_eq!(table.entry(n[2], 0), DofEntry::Fixed);
-    }
+        // A term 1e-20 times the largest coefficient is dropped.
+        let terms = normalize(&[(n[0], 0, 1.0), (n[1], 1, 1e-20)]);
+        assert_eq!(terms, vec![(n[0], 0, 1.0)]);
 
-    #[test]
-    fn cycles_and_duplicate_slaves_are_reported() {
-        let (map, n) = nodes(2);
+        // n[2].uy is Fixed in the table, so this slave resolves to nothing.
         let mut table = DofTable::<NodeId, 3>::for_nodes(map.keys());
-        let cycle = vec![
-            LinearConstraint {
-                slave: (n[0], 0),
-                terms: vec![(n[1], 0, 1.0)],
-            },
-            LinearConstraint {
-                slave: (n[1], 0),
-                terms: vec![(n[0], 0, 1.0)],
-            },
-        ];
-        assert!(matches!(
-            resolve(&cycle, &mut table),
-            Err(ResolveError::Cycle(_))
-        ));
-
-        let selfref = vec![LinearConstraint {
-            slave: (n[0], 0),
-            terms: vec![(n[0], 0, 1.0)],
+        let to_fixed = vec![LinearConstraint {
+            slave: (n[2], 0),
+            terms: vec![(n[2], 1, 5.0)],
         }];
-        assert!(matches!(
-            resolve(&selfref, &mut table),
-            Err(ResolveError::Cycle(_))
-        ));
-
-        let twice = vec![
-            LinearConstraint {
-                slave: (n[0], 0),
-                terms: vec![(n[1], 0, 1.0)],
-            },
-            LinearConstraint {
-                slave: (n[0], 0),
-                terms: vec![(n[1], 1, 1.0)],
-            },
-        ];
-        assert_eq!(
-            resolve(&twice, &mut table),
-            Err(ResolveError::DuplicateSlave((n[0], 0)))
-        );
+        resolve(&to_fixed, &mut table).unwrap();
+        assert_eq!(table.entry(n[2], 0), DofEntry::Fixed);
     }
 }

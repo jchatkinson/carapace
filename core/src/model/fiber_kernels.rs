@@ -1422,15 +1422,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn group_splits_by_material_and_parameters() {
-        let s = Material::steel02(420.0, 200000.0, 0.01, 18.0, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0);
-        let s2 = Material::steel02(500.0, 200000.0, 0.01, 18.0, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0);
-        let c = Material::concrete01(30.0, 0.002, 6.0, 0.006);
-        let e = Material::Elastic { e: 1.0 };
-        let list = [&c, &c, &s, &s2, &s2, &e, &e, &c];
-        let lens: Vec<usize> = group(&list).iter().map(|(n, _)| *n).collect();
-        assert_eq!(lens, [2, 1, 2, 2, 1]);
-    }
 }

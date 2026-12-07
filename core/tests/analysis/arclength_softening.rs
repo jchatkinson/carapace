@@ -255,15 +255,6 @@ fn series_spring_snap_back_is_traced_with_decreasing_load_and_displacement() {
     assert!(saw_kink_step);
     assert!(post_peak_steps >= 10);
     assert!(x_prev >= 0.028);
-    // Landmarks from the exact series formula.
-    for (x_mark, y_mark, l_mark) in [
-        (0.01, 0.01 + 10.0 / K_S, 10.0),
-        (0.02, 0.02 + 6.0 / K_S, 6.0),
-        (0.028, 0.028 + 2.8 / K_S, 2.8),
-    ] {
-        assert!((y_mark - (x_mark + backbone(x_mark) / K_S)).abs() < 1e-15);
-        assert!((backbone(x_mark) - l_mark).abs() < 1e-12);
-    }
 }
 
 /// Starting arc-length in the decreasing direction follows the mirror-image negative backbone:

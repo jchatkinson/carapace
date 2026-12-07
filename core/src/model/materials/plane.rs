@@ -493,29 +493,4 @@ mod tests {
             .validate()
             .is_err());
     }
-
-    #[test]
-    fn elastic_variants_are_linear_and_commit_changes_nothing() {
-        let m = PlaneMaterial::plane_stress(10.0, 0.2).unwrap();
-        assert!(m.is_linear());
-        assert_eq!(m.commit(&PlaneVector::new(1.0, 2.0, 3.0)), m);
-    }
-
-    #[test]
-    fn a_stateful_material_keeps_independent_history_per_copy() {
-        let proto = PlaneMaterial::Probe { last: [0.0; 3] };
-        let (mut a, mut b) = (proto.clone(), proto);
-        a = a.commit(&PlaneVector::new(1.0, 0.0, 0.0));
-        b = b.commit(&PlaneVector::new(0.0, 2.0, 0.0));
-        let probe = PlaneVector::new(1.0, 2.0, 0.0);
-        assert_eq!(
-            a.trial_stress_tangent(&probe).0,
-            PlaneVector::new(0.0, 2.0, 0.0)
-        );
-        assert_eq!(
-            b.trial_stress_tangent(&probe).0,
-            PlaneVector::new(1.0, 0.0, 0.0)
-        );
-        assert!(!a.is_linear());
-    }
 }

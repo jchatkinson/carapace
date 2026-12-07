@@ -4,44 +4,14 @@
 use carapace_core::analysis::{modal_analysis, GroundMotion, RayleighDamping, TransientAnalysis};
 use carapace_core::model::{
     Domain, Domain3, Element, Element3, GeomTransf, LoadSeries, Material, Node, Node3, SpatialDof,
-    Truss, Truss3, ZeroLength, ZeroLength3,
+    Truss3, ZeroLength, ZeroLength3,
 };
 
-/// Element-consistent
-/// lumped mass. A single `Truss` with a nonzero `density`, fixed at one
-/// end, has its total mass (`density*area*length`) split half to each
-/// node's translational DOFs (`Element::form_mass`) — since the fixed
-/// node's half never enters the free-DOF mass diagonal, the free node
-/// carries exactly half the truss's total mass. This is a genuine SDOF
-/// (stiffness `k = E*A/L`, mass `m = density*A*L/2`), so its fundamental
-/// frequency has an exact closed form: `omega = sqrt(k/m)`.
-#[test]
-fn truss_element_mass_matches_sdof_closed_form_frequency() {
-    let (e, area, length, density) = (30000.0, 2.0, 100.0, 0.5);
-
-    let mut domain = Domain::new();
-    let node_i = domain.add_node(Node::new([0.0, 0.0]).fix(0).fix(1).fix(2));
-    let node_j = domain.add_node(Node::new([length, 0.0]).fix(1).fix(2));
-    domain.add_element(Element::Truss(
-        Truss::new(node_i, node_j, area, Material::Elastic { e }).with_density(density),
-    ));
-
-    let modes =
-        modal_analysis(&mut domain, 1).expect("SDOF truss should have a well-posed eigenproblem");
-
-    let k = e * area / length;
-    let m = density * area * length / 2.0;
-    let expected = (k / m).sqrt();
-    assert!(
-        (modes[0].frequency - expected).abs() < 1e-9,
-        "expected omega={expected}, got {}",
-        modes[0].frequency
-    );
-}
-
-/// Same check for `ElasticBeamColumn`'s axial mode (transverse bending DOFs
-/// are fixed here so this exercises the same `k = E*A/L` axial stiffness
-/// against the beam's `form_mass`, independent of the truss test above).
+/// `ElasticBeamColumn`'s axial mode against the SDOF closed form. The beam's
+/// lumped mass splits `density*A*L` half to each node, and the fixed node's
+/// half never enters the free-DOF mass, so the free node is an SDOF with
+/// `k = E*A/L`, `m = density*A*L/2` and `omega = sqrt(k/m)` (transverse
+/// bending DOFs are fixed so only the axial mode remains).
 #[test]
 fn beam_element_mass_matches_sdof_closed_form_frequency() {
     let (e, area, iz, length, density) = (30000.0, 2.0, 1000.0, 100.0, 0.5);

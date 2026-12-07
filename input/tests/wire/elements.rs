@@ -9,78 +9,6 @@ use carapace_input::input_v1::sequence::{
 use carapace_input::input_v1::tables::*;
 use carapace_input::input_v1::{decode, CarapaceInputV1};
 
-/// Smoke test for the whole node/material/element/pattern/sequence
-/// pipeline: the truss case (`core/tests/elements/truss.rs`'s closed form),
-/// built entirely from wire-format tables instead of direct `core` calls.
-#[test]
-fn decodes_a_single_truss_and_matches_the_closed_form_displacement() {
-    let (length, area, e, load) = (100.0, 2.0, 30000.0, 50.0);
-    let mut input = empty_input(2);
-    input.nodes = NodeTable {
-        coords: vec![0.0, 0.0, length, 0.0],
-        fixed: vec![0b111, 0b110], // node 0 fully fixed, node 1 fixed except ux
-        mass_node_index: vec![],
-        mass: vec![],
-    };
-    input.materials = vec![MaterialSpec::Elastic { e }];
-    input.trusses = TrussTable {
-        node_i: vec![0],
-        node_j: vec![1],
-        area: vec![area],
-        material: vec![0],
-        density: vec![0.0],
-    };
-    input.load_patterns = LoadPatternTable {
-        series: vec![TimeSeriesSpec::Linear { slope: 1.0 }],
-        scale_factor: vec![1.0],
-    };
-    input.nodal_loads = NodalLoadTable {
-        pattern: vec![0],
-        node: vec![1],
-        dof: vec![0],
-        value: vec![load],
-        stage: vec![0],
-    };
-    input.sequence = SequenceSpec {
-        stages: vec![StageSpec::Static {
-            id: "only".to_string(),
-            steps: 1,
-            integrator: IntegratorSpec::LoadControl { increment: 1.0 },
-            algorithm: AlgorithmSpec::Linear,
-            convergence: Some(ConvergenceSpec::NormUnbalance {
-                tol: 1e-9,
-                max_iter: 10,
-            }),
-            hold_patterns_after: vec![],
-        }],
-        recorders: vec![RecorderSpec::NodeDisp { node: 1, dof: 0 }],
-    };
-
-    let mut session = decode(input).expect("well-formed planar input should decode");
-    let outcome = session.advance(10);
-    assert!(
-        outcome.done && outcome.error.is_none(),
-        "unexpected outcome: {outcome:?}"
-    );
-
-    let expected = load * length / (area * e);
-    let (_, got) = last_sample(&outcome, 0).expect("one recorded sample");
-    assert!(
-        (got - expected).abs() < 1e-9,
-        "expected {expected}, got {got}"
-    );
-
-    let batch = outcome
-        .recorder_samples
-        .batches()
-        .into_iter()
-        .find(|batch| batch.recorder_index == 0)
-        .expect("recorder 0 batch");
-    assert_eq!(batch.first_sample, 0);
-    assert_eq!(batch.stage_index, 0);
-    assert_eq!(batch.samples.len(), 1);
-}
-
 /// A single truss, solved for the tip displacement, with node rotations left
 /// free (`rz` not fixed) and an optional extra nodal load.
 fn truss_with_unfixed_rotations(extra_load: Option<(u32, u8, f64)>) -> CarapaceInputV1 {
@@ -758,7 +686,8 @@ fn rejects_invalid_zero_length_orientations() {
 /// `Material::Hysteretic`/`Material::Pinching4` (`materials.rs`'s newly
 /// added arena entries): both decode without error and, for the
 /// symmetric-envelope well-within-elastic-range case checked here, behave
-/// like a plain elastic spring — a decode-plumbing smoke test, not a
+/// like a plain elastic spring of the first envelope point's stiffness: the
+/// unit-load displacement is `F / (stress1 / strain1)` to 1e-12, not a
 /// re-check of either material's own hysteresis logic (that lives in
 /// `core/src/model/materials/{hysteretic,pinching4}.rs`'s unit tests).
 #[test]
@@ -871,12 +800,16 @@ fn decodes_hysteretic_and_pinching4_materials_in_the_elastic_range() {
 
     let (_, hysteretic_disp) = last_sample(&outcome, 0).expect("hysteretic sample");
     let (_, pinching4_disp) = last_sample(&outcome, 1).expect("pinching4 sample");
-    assert!(
-        hysteretic_disp.is_finite() && hysteretic_disp > 0.0,
-        "got {hysteretic_disp}"
-    );
-    assert!(
-        pinching4_disp.is_finite() && pinching4_disp > 0.0,
-        "got {pinching4_disp}"
-    );
+    // Both envelopes start at (0.01, 10): initial stiffness k = 10 / 0.01 = 1000 per unit spring deformation.
+    // A unit load stays well inside the first branch (deformation 1e-3 < 0.01), so u = F / k = 1e-3.
+    let expected = 1.0 / (10.0 / 0.01);
+    for (label, got) in [
+        ("hysteretic", hysteretic_disp),
+        ("pinching4", pinching4_disp),
+    ] {
+        assert!(
+            (got - expected).abs() <= 1e-12 * expected,
+            "{label}: expected {expected}, got {got}"
+        );
+    }
 }

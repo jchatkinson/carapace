@@ -188,10 +188,11 @@ fn bar_coincident_with_a_mesh_line_matches_a_truss_on_shared_nodes() {
     let bar_stress = domain.element_gauss_responses(bar_id).unwrap()[0].stress[0];
     let bar_force = domain.element_local_force(bar_id);
 
-    let truss_id = domain.add_element(Element::Truss(Truss::new(ids[0], ids[1], area, material)));
     let truss_strain = (displacements[1][0] - displacements[0][0]) * direction[0]
         + (displacements[1][1] - displacements[0][1]) * direction[1];
     let truss_strain = truss_strain / length;
+    let (truss_stress, _) = material.trial_stress_tangent(truss_strain);
+    let truss_id = domain.add_element(Element::Truss(Truss::new(ids[0], ids[1], area, material)));
     let truss_force = domain.element_local_force(truss_id);
 
     assert!(
@@ -208,7 +209,11 @@ fn bar_coincident_with_a_mesh_line_matches_a_truss_on_shared_nodes() {
     assert!((bar_force.as_slice()[3] - truss_force.as_slice()[4]).abs() < 1e-10);
     assert!(bar_force.as_slice()[4].abs() < 1e-12);
     assert!(bar_force.as_slice()[5].abs() < 1e-12);
-    let _ = bar_stress;
+    // Same material at the same strain (past yield in compression here): same stress.
+    assert!(
+        (bar_stress - truss_stress).abs() < 1e-9,
+        "{bar_stress} vs {truss_stress}"
+    );
 }
 
 /// The generic tangent-vs-finite-difference checker (`docs/csfm-plan.md`

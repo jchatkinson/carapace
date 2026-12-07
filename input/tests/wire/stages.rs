@@ -17,7 +17,7 @@ fn algorithm_wire_format_uses_tagged_objects() {
     use serde_json::{from_value, json, to_value};
 
     assert_eq!(
-        to_value(AlgorithmSpec::default()).unwrap(),
+        to_value(AlgorithmSpec::Linear).unwrap(),
         json!({ "kind": "linear" })
     );
     assert_eq!(
@@ -200,11 +200,11 @@ fn configurable_algorithms_solve_static_and_transient_yielding() {
     }
 }
 
-/// Rayleigh-damped free vibration (core/tests/dynamics/free_vibration.rs's SDOF case),
-/// decoded from a `Transient` stage: matches the closed-form damped
-/// free-vibration displacement after a known number of Newmark steps.
+/// Rayleigh-damped step response of an SDOF spring-mass (a constant load suddenly applied from
+/// rest), decoded from a `Transient` stage: matches the closed-form damped step-response
+/// displacement after a known number of Newmark steps.
 #[test]
-fn decodes_a_transient_stage_and_matches_damped_free_vibration_closed_form() {
+fn decodes_a_transient_stage_and_matches_the_damped_step_response_closed_form() {
     let (mass, k, dt, steps) = (1.0_f64, 100.0, 0.001, 500);
     let alpha_m = 0.2; // Rayleigh mass-proportional damping coefficient
     let mut input = empty_input(2);
@@ -750,15 +750,13 @@ fn an_unheld_pattern_continues_its_load_factor_in_the_next_static_stage() {
     assert!((second[2].1 - 2.0).abs() < 1e-12 && (second[2].2 - 2.0 * end_of_first).abs() < 1e-12);
 }
 
-/// Malformed accelerograms are decode errors, never interpolation panics.
+/// Malformed accelerograms are decode errors, never interpolation panics: an empty path, repeated
+/// times, mismatched lengths and a non-finite factor are each `InvalidAnalysisOption` on the
+/// `timeSeries` path, while a well-formed bounded path on the same input decodes.
 #[test]
 fn rejects_invalid_bounded_paths_before_constructing_the_domain() {
-    for (times, factors) in [
-        (vec![], vec![]),
-        (vec![0.0, 0.0], vec![1.0, 2.0]),
-        (vec![0.0, 1.0], vec![1.0]),
-        (vec![0.0, 1.0], vec![1.0, f64::NAN]),
-    ] {
+    use carapace_input::input_v1::DecodeError;
+    let with_path = |times: Vec<f64>, factors: Vec<f64>| {
         let mut input = empty_input(2);
         input.load_patterns = LoadPatternTable {
             series: vec![TimeSeriesSpec::BoundedPath {
@@ -768,7 +766,27 @@ fn rejects_invalid_bounded_paths_before_constructing_the_domain() {
             }],
             scale_factor: vec![1.0],
         };
-        assert!(decode(input).is_err());
+        input
+    };
+    assert!(
+        decode(with_path(vec![0.0, 1.0], vec![1.0, 2.0])).is_ok(),
+        "a valid bounded path decodes"
+    );
+    for (times, factors) in [
+        (vec![], vec![]),
+        (vec![0.0, 0.0], vec![1.0, 2.0]),
+        (vec![0.0, 1.0], vec![1.0]),
+        (vec![0.0, 1.0], vec![1.0, f64::NAN]),
+    ] {
+        let label = format!("{times:?} / {factors:?}");
+        assert_eq!(
+            decode(with_path(times, factors)).err(),
+            Some(DecodeError::InvalidAnalysisOption {
+                stage: "timeSeries".into(),
+                field: "path",
+            }),
+            "{label}"
+        );
     }
 }
 

@@ -10,6 +10,9 @@ name = "carapace_core"
 # Native-only multithreading (rayon via faer). Never enable for wasm32: wasm threads need SharedArrayBuffer
 # and a different build, and `lib.rs` refuses the combination at compile time.
 parallel = ["faer/rayon", "dep:rayon"]
+# Finite-difference tangent checkers and ramp helpers for tests and examples. Off in the shipped (and
+# wasm) library; this crate's own tests and examples turn it on through the dev-dependency below.
+testkit = []
 
 [dependencies]
 slotmap = "1.1"
@@ -20,5 +23,6 @@ nalgebra = "0.35"
 faer = { version = "0.24", default-features = false, features = ["std", "sparse-linalg"] }
 
 [dev-dependencies]
+carapace-core = { path = ".", features = ["testkit"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

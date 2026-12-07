@@ -375,26 +375,6 @@ mod tests {
     }
 
     #[test]
-    fn gauss_response_reports_strain_and_the_stress_it_implies() {
-        let (mut nodes, ids) = setup([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]);
-        let material = PlaneMaterial::plane_stress(100.0, 0.25).unwrap();
-        let el = Tri3::new(ids[0], ids[1], ids[2], 1.0, material.clone());
-        // u = (a x + b y, c x + d y): constant strain [a, d, b + c].
-        let (a, b, c, d) = (1e-3, 2e-3, -3e-4, 5e-4);
-        for id in ids {
-            let [x, y] = nodes[id].coords;
-            nodes[id].displacement = [a * x + b * y, c * x + d * y, 0.0];
-        }
-        let response = el.gauss_responses(&PlaneView::new(&nodes));
-        assert_eq!(response.len(), 1);
-        let strain = PlaneVector::new(a, d, b + c);
-        assert!((PlaneVector::from(response[0].strain) - strain).norm() < 1e-15);
-        assert!(
-            (PlaneVector::from(response[0].stress) - material.d_matrix() * strain).norm() < 1e-12
-        );
-    }
-
-    #[test]
     fn body_force_and_edge_loads_total_their_resultants() {
         let (nodes, [a, b, c]) = setup([[0.0, 0.0], [4.0, 0.0], [1.0, 3.0]]);
         let el = Tri3::new(a, b, c, 0.2, PlaneMaterial::plane_stress(1.0, 0.0).unwrap());

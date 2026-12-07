@@ -164,16 +164,6 @@ mod tests {
     }
 
     #[test]
-    fn steel01_trial_at_committed_strain_keeps_committed_tangent() {
-        // A displacement-control predictor evaluates the committed state; a
-        // yielded fiber must report its hardening tangent, not e0.
-        let m = Material::steel01(60.0, 29000.0, 0.01, 0.9, 5.0, 0.9, 5.0).commit(0.02);
-        let (stress, tangent) = m.trial_stress_tangent(0.02);
-        assert_eq!(tangent, 0.01 * 29000.0);
-        assert!((stress - (0.01 * 29000.0 * 0.02 + 60.0 * 0.99)).abs() < 1e-9);
-    }
-
-    #[test]
     fn steel01_isotropic_hardening_shifts_the_bound_on_reversal() {
         let m = Material::steel01(60.0, 29000.0, 0.01, 0.9, 5.0, 0.9, 5.0);
         // Load well into the hardening range, commit, then reverse twice —

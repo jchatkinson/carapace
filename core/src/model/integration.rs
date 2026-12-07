@@ -166,6 +166,16 @@ mod tests {
                     (sum - 1.0).abs() < 1e-8,
                     "{integration:?} weights should sum to 1, got {sum}"
                 );
+                // Symmetric about the midpoint: xi_i = 1 - xi_{n-1-i} (the
+                // mapped form of xi_i = -xi_{n-1-i} on [-1, 1]) with equal
+                // weights.
+                for (&(xi, w), &(xi_mirror, w_mirror)) in pts.iter().zip(pts.iter().rev()) {
+                    assert!(
+                        (xi + xi_mirror - 1.0).abs() < 1e-15,
+                        "{integration:?} points are not symmetric: {pts:?}"
+                    );
+                    assert_eq!(w, w_mirror, "{integration:?} weights are not symmetric");
+                }
             }
         }
     }

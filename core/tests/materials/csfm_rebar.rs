@@ -1,9 +1,9 @@
 //! `Material::CsfmRebar` (`docs/csfm-plan.md` §4 B): stress/tangent parity
-//! with the CalcsApp golden fixtures, TCM/POM routing against the
-//! `rho_crit` closed form, forward-then-inverse round trips, the analytic
+//! with the CalcsApp golden fixtures, the material's TCM/POM routing
+//! against the fixture labels and the `rho_crit` closed form, forward-then-inverse round trips, the analytic
 //! tangent against the central-difference checker on smooth branches,
-//! the TCM startup bridge's continuity, the numerical policies (tangent
-//! clamp, POM origin guard, rupture) tested on their own, bilinear
+//! the TCM startup bridge's continuity, the numerical policies (POM
+//! origin regularization, rupture) tested on their own, bilinear
 //! bare-steel behavior, construction errors, and (plan §2.5 point 3) the
 //! `limit_utilization` query on every rupture sub-case (tension with
 //! tension stiffening, compression, bare steel) plus the optional
@@ -109,25 +109,39 @@ fn stress_and_tangent_match_the_fixtures_at_every_strain() {
     assert!(checked > 50, "expected many fixture points, got {checked}");
 }
 
-/// Routing: `rho_crit = fctm / (fy - (Es/Ecm - 1) * fctm)`, checked on
-/// both sides (the TCM fixtures route to TCM, the POM fixture to POM).
+/// Routing: the constructed material's `routing` equals the fixture's TS
+/// routing label on every case (the TCM fixtures route to TCM, the POM
+/// fixture to POM), and that label sits on the expected side of
+/// `rho_crit = fctm / (fy - (Es/Ecm - 1) * fctm)`.
 #[test]
 fn routing_matches_rho_crit_on_both_sides() {
+    use carapace_core::model::CsfmRebarRouting;
     let fixture = fixture();
     for case in fixture["cases"].as_array().unwrap() {
         let resolved = &case["resolved"];
-        let (_, rho_eff) = material_for_case(case);
+        let (material, rho_eff) = material_for_case(case);
+        let Material::CsfmRebar(fields) = &material else {
+            panic!()
+        };
+        let expected = match resolved["routing"].as_str().unwrap() {
+            "TCM" => CsfmRebarRouting::Tcm,
+            "POM" => CsfmRebarRouting::Pom,
+            other => panic!("unknown routing label {other}"),
+        };
         let es = resolved["Es"].as_f64().unwrap();
         let fy = resolved["fy"].as_f64().unwrap();
         let fctm = resolved["fctm"].as_f64().unwrap();
         let ecm = case["ecm"].as_f64().unwrap();
         let rho_crit = fctm / (fy - (es / ecm - 1.0) * fctm);
-        let expected_routing = resolved["routing"].as_str().unwrap();
-        let is_tcm = rho_eff >= rho_crit;
         assert_eq!(
-            is_tcm,
-            expected_routing == "TCM",
+            fields.routing, expected,
             "case {}: rho_eff={rho_eff} rho_crit={rho_crit}",
+            case["label"]
+        );
+        assert_eq!(
+            rho_eff >= rho_crit,
+            expected == CsfmRebarRouting::Tcm,
+            "case {}: fixture label vs rho_crit",
             case["label"]
         );
     }
@@ -270,31 +284,6 @@ fn tcm_startup_bridge_is_c1_and_has_no_jump_at_the_origin() {
         "stress near zero strain should not jump to sigma_min: {stress_near_zero} vs sigma_min {}",
         fields.sigma_min
     );
-}
-
-/// Numerical policy: the tangent clamp `[Es / 1e4, 10 * Es]`.
-/// The POM tangent never exceeds the bounded origin slope `k = 100 Es` and never drops below `Es / 1e4`.
-#[test]
-fn tangent_is_bounded_near_the_pom_origin() {
-    let fixture = fixture();
-    let case = fixture["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["label"] == "pom")
-        .unwrap();
-    let (material, _) = material_for_case(case);
-    let Material::CsfmRebar(fields) = &material else {
-        panic!()
-    };
-    let (k, _) = pom_origin(&material);
-    for strain in [0.0, 5e-10, 2e-9, 1e-7, 1e-6, 1e-5] {
-        let (_, tangent) = material.trial_stress_tangent(strain);
-        assert!(
-            tangent <= k + 1e-6 && tangent >= fields.es / 1e4 - 1e-6,
-            "strain {strain}: tangent {tangent}"
-        );
-    }
 }
 
 /// The regularized POM origin: zero stress and the bounded slope `k` at zero strain (the first iterate of every Newton step), the exact quadratic

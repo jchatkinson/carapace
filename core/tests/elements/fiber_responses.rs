@@ -73,10 +73,12 @@ fn disp_beam_column_fiber_responses_match_hand_computed_strain_and_stress() {
 /// summing `stress*area` back up across every fiber (the same definition
 /// `FiberSection::trial`'s `N` uses) at each integration point must
 /// reproduce that point's true axial force (~0 here — pure transverse tip
-/// load, no net axial anywhere along a straight cantilever) — a self-
-/// consistency check that `fiber_responses` reads the same `e_commit`
-/// state `local_force`/`commit` already rely on, not stale or mismatched
-/// data.
+/// load, no net axial anywhere along a straight cantilever), and
+/// `-sum(stress*area*y)` (`FiberSection`'s `M`) must equal the statically
+/// determinate section moment `M(x) = fy*(L - x)` (sign: `M = EI*kappa`, with
+/// `kappa = v''`). This checks that `fiber_responses` reads the same
+/// `e_commit` state `local_force`/`commit` already rely on, not stale,
+/// mismatched or zero data.
 #[test]
 fn force_beam_column_fiber_responses_are_internally_consistent_with_committed_section_state() {
     let (e, area, iz, length, fy): (f64, f64, f64, f64, f64) =
@@ -91,11 +93,13 @@ fn force_beam_column_fiber_responses_are_internally_consistent_with_committed_se
     let node_i = domain.add_node(Node::new([0.0, 0.0]).fix(0).fix(1).fix(2));
     let node_j = domain.add_node(Node::new([length, 0.0]));
     domain.load_node(node_j, 1, fy);
+    let integration = BeamIntegration::Lobatto { points: 3 };
+    let ys: Vec<f64> = fibers.iter().map(|f| f.y).collect();
     let element_id = domain.add_element(Element::ForceBeamColumn(ForceBeamColumn::new(
         node_i,
         node_j,
         fibers,
-        BeamIntegration::Lobatto { points: 3 },
+        integration,
     )));
 
     let mut analysis = AnalysisBuilder::new()
@@ -119,7 +123,11 @@ fn force_beam_column_fiber_responses_are_internally_consistent_with_committed_se
         .element_fiber_responses(element_id)
         .expect("ForceBeamColumn should have fiber responses");
 
-    for point in &responses {
+    let stations = integration.points();
+    assert_eq!(responses.len(), stations.len());
+    let mut max_moment: f64 = 0.0;
+    for (point, &(xi, _w)) in responses.iter().zip(&stations) {
+        assert_eq!(point.len(), ys.len(), "one response per fiber");
         let axial: f64 = point
             .iter()
             .map(|&(_strain, stress)| stress * (area / 2.0))
@@ -128,5 +136,18 @@ fn force_beam_column_fiber_responses_are_internally_consistent_with_committed_se
             axial.abs() < 1e-6,
             "expected ~0 net axial force, got {axial}"
         );
+        let moment: f64 = -point
+            .iter()
+            .zip(&ys)
+            .map(|(&(_strain, stress), &y)| stress * (area / 2.0) * y)
+            .sum::<f64>();
+        let expected = fy * length * (1.0 - xi);
+        assert!(
+            (moment - expected).abs() < 1e-8 * (fy * length).abs(),
+            "xi = {xi}: fiber moment {moment}, statics {expected}"
+        );
+        max_moment = max_moment.max(moment.abs());
     }
+    // The fixed-end section carries the full `|fy| * L`, so all-zero stresses cannot pass.
+    assert!(max_moment > 0.5 * (fy * length).abs());
 }

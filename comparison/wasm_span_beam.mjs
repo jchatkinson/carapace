@@ -1,15 +1,15 @@
 // Replays the CSFM span-beam golden model through the built wasm (pkg/) and compares every increment with the native run.
 // Usage: node comparison/wasm_span_beam.mjs [budget]   (advance budget per call, default 1000; exits 1 on a mismatch)
 // Run after: scripts/build-wasm.sh, then
-//   cargo test -p carapace-input --test wire export_span_beam -- --ignored
-// which writes comparison/out/span_beam_{wire,native}.json from the same conversion as wasm-bridge/tests/wire/span_beam.rs.
+//   cargo run -p carapace-input --example export_span_beam
+// which writes comparison/out/span_beam_{wire,native}.json from the same conversion as input/tests/wire/span_beam.rs.
 import { readFileSync } from "node:fs";
 import { loadCarapace, recorderBatches } from "./load_wasm.mjs";
 
 const { decodeInput } = await loadCarapace();
 const read = (name) => {
   try { return JSON.parse(readFileSync(new URL(`./out/${name}`, import.meta.url), "utf8")); }
-  catch { throw new Error(`comparison/out/${name} is missing: run the export test named in this file's header`); }
+  catch { throw new Error(`comparison/out/${name} is missing: run "cargo run -p carapace-input --example export_span_beam" (see this file's header)`); }
 };
 const input = read("span_beam_wire.json"), native = read("span_beam_native.json");
 const budget = Number(process.argv[2] ?? 1000);

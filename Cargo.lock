@@ -148,6 +148,7 @@ name = "carapace-core"
 version = "0.1.0"
 dependencies = [
  "arrayvec",
+ "carapace-core",
  "faer",
  "nalgebra",
  "rayon",

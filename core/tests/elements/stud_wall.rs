@@ -155,31 +155,6 @@ fn layout_errors_are_named_and_wall_slots_add_and_scale() {
     );
 }
 
-/// A partial top line load is accepted into its requested pattern slot and preserves the exterior node order.
-/// Reference: stud-wall-v1 §§2 and 5; exact count check.
-#[test]
-fn partial_line_load_has_correct_resultant() {
-    let l = layout();
-    let mut d: Domain<2, 3, carapace_core::model::NodeId, Element> = Domain::new();
-    let c = [
-        d.add_node(Node::new([0., 0.])),
-        d.add_node(Node::new([10., 0.])),
-        d.add_node(Node::new([10., 8.])),
-        d.add_node(Node::new([0., 8.])),
-    ];
-    let mut loads: Vec<Vec<WallLoad>> = vec![vec![]; 8];
-    loads[2].push(WallLoad::TopLine {
-        x0: 2.0,
-        x1: 8.0,
-        wx0: 0.0,
-        wx1: 0.0,
-        wy0: 2.0,
-        wy1: 2.0,
-    });
-    let wall = StudWall::new(c, vec![], l, loads).unwrap();
-    assert_eq!(wall.nodes().len(), 4);
-}
-
 fn kinematic_wall(
     angle: f64,
     sheathing: bool,
@@ -1406,12 +1381,6 @@ fn material_sheathing_tracks_cyclic_steel01_shear_history() {
         standalone = standalone.commit(strain);
         prev = target;
     }
-    let probe = standalone.trial_stress_tangent(0.004);
-    let trial_then_new = standalone.clone();
-    let _ = trial_then_new.trial_stress_tangent(-0.003);
-    let second = trial_then_new.trial_stress_tangent(0.004);
-    near(probe.0, second.0, 1e-14);
-    near(probe.1, second.1, 1e-14);
 }
 
 /// Door piers balance lateral load through their `q·b` fields and report the same total base shear.

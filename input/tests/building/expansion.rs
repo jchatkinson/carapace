@@ -13,7 +13,7 @@ use carapace_input::input_v1::sequence::{
     StudWallBaseComponent, StudWallQuantity,
 };
 use carapace_input::input_v1::tables::ElementKind;
-use carapace_input::input_v1::{decode, CarapaceInputV1, DecodeError};
+use carapace_input::input_v1::{decode, DecodeError};
 
 /// Serializes `expansion.input` to JSON and back (the wire a client sees), appends one linear static stage with
 /// `recorders`, decodes, runs, and returns each recorder's one sample.
@@ -450,43 +450,6 @@ fn map_rows_equal_native_handles() {
     assert!(ex.map.slot_patterns[2..].iter().all(Option::is_none));
 }
 
-/// A Z-span floor (2 kPa) on a 4 m x 4 m box, expanded to a `floorLoads` row on the front and back walls: through
-/// the wire decoder the base axial of those walls is the takedown `w Lx Lz / 2 = 16 kN` and the side walls carry
-/// none (statics, 1e-9).
-#[test]
-fn floor_load_rows_give_the_takedown() {
-    let mut s = storey(box_walls(false), 0.);
-    s.floors.push(FloorSpec {
-        bounds: [0., 4000., 0., 4000.],
-        supports: vec!["front".into(), "back".into()],
-        span_axis: SpanAxis::Z,
-        loads: vec![FloorLoadSpec::Area {
-            slot: 0,
-            w: 0.002,
-            region: None,
-        }],
-        continuity: FloorContinuitySpec::Simple,
-    });
-    let ex = expand(
-        &spec(vec![s], DiaphragmKind::Rigid),
-        &ExpandOptions::default(),
-    )
-    .unwrap();
-    assert_eq!(ex.input.floor_loads.len(), 1);
-    assert_eq!(ex.input.floor_loads[0].pattern, 0);
-    let recorders = (0..4)
-        .map(|w| base(w, StudWallBaseComponent::Axial))
-        .collect();
-    let got = run_wire(&ex, recorders);
-    // Rows: front, back, left, right.
-    near(got[0], 16_000., 16_000., 1e-9, "front takedown");
-    near(got[1], 16_000., 16_000., 1e-9, "back takedown");
-    assert!(
-        got[2].abs() < 1e-6 && got[3].abs() < 1e-6,
-        "side walls {got:?}"
-    );
-}
-
 /// The expansion is plain tables: combination factors become the pattern scale factors of the used slots only, every
 /// load row is at stage 0 of an empty sequence (which the decoder refuses until a stage exists), diaphragm normals
 /// follow the up axis, ground nodes are fixed, and bad slots or factors are `BuildError`s.
@@ -559,15 +522,4 @@ fn wall_loads_become_pattern_rows() {
     assert_eq!(ex.input.load_patterns.scale_factor, vec![2.5]);
     let got = run_wire(&ex, vec![base(0, StudWallBaseComponent::Axial)]);
     near(got[0], 10_000., 10_000., 1e-9, "base axial");
-}
-
-/// The unused-field guard from the other side: a spec with the legacy `building` input in a model JSON is an
-/// unknown field, and `CarapaceInputV1` still parses what `expand` printed.
-#[test]
-fn expanded_input_parses_and_legacy_field_does_not() {
-    let ex = expand(&eccentric_box(), &ExpandOptions::default()).unwrap();
-    let mut value = serde_json::to_value(&ex.input).unwrap();
-    assert!(serde_json::from_value::<CarapaceInputV1>(value.clone()).is_ok());
-    value["building"] = serde_json::json!({});
-    assert!(serde_json::from_value::<CarapaceInputV1>(value).is_err());
 }

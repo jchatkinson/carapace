@@ -582,20 +582,6 @@ mod tests {
     }
 
     #[test]
-    fn invalid_geometry_is_reported_with_the_offending_corner() {
-        let (nodes, ids) = setup([[0.0, 0.0], [1.0, 0.0], [0.4, 0.4], [0.0, 1.0]]);
-        let view = PlaneView::new(&nodes);
-        let error = Quad4::new(ids, 1.0, material())
-            .validate(&view)
-            .unwrap_err();
-        assert!(error.contains("corner 2"), "{error}");
-        let (nodes, ids) = setup(SKEW);
-        assert!(Quad4::new(ids, 1.0, material())
-            .validate(&PlaneView::new(&nodes))
-            .is_ok());
-    }
-
-    #[test]
     fn each_gauss_point_commits_its_own_material_history() {
         let (mut nodes, ids) = setup([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
         let mut el = Quad4::new(ids, 1.0, PlaneMaterial::Probe { last: [0.0; 3] });

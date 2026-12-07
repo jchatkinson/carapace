@@ -268,9 +268,10 @@ it and treat it as a failed attempt.
 The constraint row `2 Delta q^T W` is dense over every DOF, and `p` may be
 dense too. The implementation-step-2 measurement settled how to solve it.
 Factoring the bordered matrix directly lets partial pivoting pull the dense
-row in early, and fill grows far faster than `K`'s own. Measured with the
-ignored `bordered_fill_and_factor_time_on_a_frame` test (release build,
-corotational elastic frames, `n`-DOF LU = `SparseSolver`'s supernodal LU):
+row in early, and fill grows far faster than `K`'s own. Measured once with
+an ad-hoc benchmark that has since been removed from the codebase (release
+build, corotational elastic frames, `n`-DOF LU = `SparseSolver`'s
+supernodal LU):
 
 | Frame | `n` | `nnz(K)` | `n`-DOF LU | Block elimination: `nnz(L+U)`, time | Direct bordered LU: `nnz(L+U)`, time |
 | --- | --- | --- | --- | --- | --- |

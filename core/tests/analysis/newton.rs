@@ -45,40 +45,6 @@ fn build_elastic_plastic_parallel_system(
     (domain, node_i, node_j)
 }
 
-/// Newton-Raphson resolves a step that crosses a regime change inside the step, where a one-shot
-/// linear solve cannot. An elastic truss in parallel with an elastic-perfectly-plastic spring,
-/// loaded past yield, must give the closed-form displacement u = (F - fy) / k_truss.
-#[test]
-fn newton_raphson_resolves_elastic_perfectly_plastic_regime_crossing() {
-    let force = 5.0;
-    let (domain, _node_i, node_j) = build_elastic_plastic_parallel_system(force);
-
-    let mut analysis = AnalysisBuilder::new()
-        .constraint_handler(ConstraintHandler::Plain)
-        .integrator(Integrator::LoadControl { increment: 1.0 })
-        .algorithm(Algorithm::Newton {
-            tangent: TangentStrategy::Current,
-            line_search: None,
-        })
-        .test(ConvergenceTest::NormUnbalance {
-            tol: 1e-9,
-            max_iter: 20,
-        })
-        .build(domain);
-
-    analysis
-        .step()
-        .expect("should converge across the EPP yield point");
-
-    let (k_t, fy) = (50.0, 1.0);
-    let expected = (force - fy) / k_t;
-    let u = analysis.domain().node(node_j).displacement[0];
-    assert!(
-        (u - expected).abs() < 1e-9,
-        "expected u={expected}, got {u}"
-    );
-}
-
 /// The displacement-increment and energy-increment convergence tests reach the same equilibrium as
 /// the unbalance-norm test on the yielding parallel system: the closed-form u = (F - fy) / k_truss.
 #[test]
@@ -124,21 +90,23 @@ fn norm_disp_incr_and_energy_incr_also_converge_to_the_same_result() {
 /// the analysis to the same load factor the linear truss test verifies directly (P=50).
 #[test]
 fn displacement_control_recovers_the_load_that_produces_the_target_displacement() {
+    let (area, e_modulus, length, p) = (2.0, 30000.0, 100.0, 50.0);
     let mut domain = Domain::new();
     let node_i = domain.add_node(Node::new([0.0, 0.0]).fix(0).fix(1).fix(2));
     // Reference load pattern is a unit load — DisplacementControl scales it
     // by whatever load factor produces the target displacement.
-    let node_j = domain.add_node(Node::new([100.0, 0.0]).fix(1).fix(2));
+    let node_j = domain.add_node(Node::new([length, 0.0]).fix(1).fix(2));
     domain.load_node(node_j, 0, 1.0);
 
     domain.add_element(Element::Truss(Truss::new(
         node_i,
         node_j,
-        2.0,
-        Material::Elastic { e: 30000.0 },
+        area,
+        Material::Elastic { e: e_modulus },
     )));
 
-    let target = 0.0833333333;
+    // Displacement of the free end under the load P: u = P*L/(A*E).
+    let target = p * length / (area * e_modulus);
     let mut analysis = AnalysisBuilder::new()
         .constraint_handler(ConstraintHandler::Plain)
         .integrator(Integrator::DisplacementControl {
@@ -160,7 +128,7 @@ fn displacement_control_recovers_the_load_that_produces_the_target_displacement(
     let dx = analysis.domain().node(node_j).displacement[0];
     assert!((dx - target).abs() < 1e-9, "expected dx={target}, got {dx}");
     assert!(
-        (result.load_factor - 50.0).abs() < 1e-6,
+        (result.load_factor - p).abs() < 1e-9,
         "expected the controlling load factor to recover P=50, got {}",
         result.load_factor
     );

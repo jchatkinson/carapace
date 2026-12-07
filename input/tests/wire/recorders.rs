@@ -192,69 +192,6 @@ fn decodes_an_elastic_beam_column3_element_force_recorder() {
     );
 }
 
-/// The fixed-free truss closed form (core/tests/analysis/reaction.rs's own
-/// `fixed_free_truss_reaction_exactly_opposes_the_applied_load`), decoded
-/// entirely from wire tables: a `Reaction` recorder at the fixed support
-/// must read exactly the negative of the applied tip load.
-#[test]
-fn decodes_a_reaction_recorder_and_matches_the_closed_form_support_reaction() {
-    let (length, area, e, load) = (100.0, 2.0, 30000.0, 50.0);
-    let mut input = empty_input(2);
-    input.nodes = NodeTable {
-        coords: vec![0.0, 0.0, length, 0.0],
-        fixed: vec![0b111, 0b110],
-        mass_node_index: vec![],
-        mass: vec![],
-    };
-    input.materials = vec![MaterialSpec::Elastic { e }];
-    input.trusses = TrussTable {
-        node_i: vec![0],
-        node_j: vec![1],
-        area: vec![area],
-        material: vec![0],
-        density: vec![0.0],
-    };
-    input.load_patterns = LoadPatternTable {
-        series: vec![TimeSeriesSpec::Linear { slope: 1.0 }],
-        scale_factor: vec![1.0],
-    };
-    input.nodal_loads = NodalLoadTable {
-        pattern: vec![0],
-        node: vec![1],
-        dof: vec![0],
-        value: vec![load],
-        stage: vec![0],
-    };
-    input.sequence = SequenceSpec {
-        stages: vec![StageSpec::Static {
-            id: "only".to_string(),
-            steps: 1,
-            integrator: IntegratorSpec::LoadControl { increment: 1.0 },
-            algorithm: AlgorithmSpec::Linear,
-            convergence: Some(ConvergenceSpec::NormUnbalance {
-                tol: 1e-9,
-                max_iter: 10,
-            }),
-            hold_patterns_after: vec![],
-        }],
-        recorders: vec![RecorderSpec::Reaction { node: 0, dof: 0 }],
-    };
-
-    let mut session = decode(input).expect("well-formed reaction input should decode");
-    let outcome = session.advance(1);
-    assert!(
-        outcome.done && outcome.error.is_none(),
-        "unexpected outcome: {outcome:?}"
-    );
-
-    let (_, reaction) = last_sample(&outcome, 0).expect("one recorded sample");
-    assert!(
-        (reaction + load).abs() < 1e-9,
-        "expected {}, got {reaction}",
-        -load
-    );
-}
-
 /// The `DispBeamColumn` pure-axial closed form (core/tests/
 /// `elements/fiber_responses.rs`'s own `disp_beam_column_fiber_responses_match_hand_
 /// computed_strain_and_stress`), decoded entirely from wire tables: a

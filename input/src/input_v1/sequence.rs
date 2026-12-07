@@ -274,9 +274,7 @@ pub enum LineSearchSpec {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
-#[derive(Default)]
 pub enum AlgorithmSpec {
-    #[default]
     Linear,
     Newton {
         #[serde(default)]

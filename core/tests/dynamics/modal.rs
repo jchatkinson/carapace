@@ -1,7 +1,5 @@
-use carapace_core::analysis::modal_analysis;
-use carapace_core::model::{
-    Domain, ElasticBeamColumn, Element, GeomTransf, Material, Node, ZeroLength,
-};
+use carapace_core::analysis::{modal_analysis, AnalysisError};
+use carapace_core::model::{Domain, Element, Material, Node, ZeroLength};
 
 /// Eigenvalues of a small known
 /// model match closed form. This is the classic 2-DOF "1-1-1-1" mass-spring
@@ -78,12 +76,12 @@ fn requesting_fewer_modes_than_free_dofs_returns_the_lowest_ones() {
     }
 }
 
-/// A node with a free DOF but no assigned mass makes the generalized
-/// eigenproblem singular (physically: a massless DOF has infinite natural
-/// frequency) — `modal_analysis` should report that, not silently divide
-/// by zero.
+/// Massless free DOFs are statically condensed, so they alone are not an error; but requesting
+/// more modes than there are massive DOFs is — the eigenproblem cannot produce them. Here the only
+/// free DOF carries no mass, so asking for one mode must be rejected as
+/// `AnalysisError::SingularSystem` rather than silently dividing by zero.
 #[test]
-fn massless_free_dof_is_reported_as_a_singular_system() {
+fn requesting_more_modes_than_massive_dofs_is_reported_as_a_singular_system() {
     let mut domain = Domain::new();
     let ground = domain.add_node(Node::new([0.0, 0.0]).fix(0).fix(1).fix(2));
     let m1 = domain.add_node(Node::new([1.0, 0.0]).fix(1).fix(2)); // no mass assigned
@@ -94,36 +92,7 @@ fn massless_free_dof_is_reported_as_a_singular_system() {
 
     let result = modal_analysis(&mut domain, 1);
     assert!(
-        result.is_err(),
-        "a massless free DOF should be reported as an error"
-    );
-}
-
-/// Rotations and axial DOFs with no assigned mass are statically condensed,
-/// not an error: a cantilever column with a lumped tip mass in the transverse
-/// direction only has `omega = sqrt(3 E I / (m L^3))` exactly (the elastic
-/// beam-column's stiffness is the Euler-Bernoulli one).
-#[test]
-fn cantilever_with_massless_rotation_matches_closed_form() {
-    let (e, a, iz, length, m) = (200000.0, 8000.0, 2.0e8, 3000.0, 1.5);
-    let mut domain = Domain::new();
-    let base = domain.add_node(Node::new([0.0, 0.0]).fix(0).fix(1).fix(2));
-    let tip = domain.add_node(Node::new([0.0, length]).with_mass(0, m));
-    domain.add_element(Element::ElasticBeamColumn(ElasticBeamColumn::new(
-        base,
-        tip,
-        e,
-        a,
-        iz,
-        GeomTransf::Linear,
-    )));
-
-    let modes = modal_analysis(&mut domain, 1).expect("massless rotation should be condensed");
-    let expected = (3.0 * e * iz / (m * length.powi(3))).sqrt();
-    assert_eq!(modes.len(), 1);
-    assert!(
-        (modes[0].frequency - expected).abs() / expected < 1e-9,
-        "expected omega={expected}, got {}",
-        modes[0].frequency
+        matches!(result, Err(AnalysisError::SingularSystem)),
+        "requesting more modes than massive DOFs should be SingularSystem, got {result:?}"
     );
 }

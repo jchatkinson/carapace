@@ -164,19 +164,6 @@ fn single_bay_shear_is_invariant_in_z_normal_plane() {
     }
 }
 
-/// Rigid in-plane translations and rotation have zero engineering shear in the bilinear field.
-#[test]
-fn rigid_body_kinematics_have_zero_shear() {
-    let (dx, dz) = (2.4, 1.7);
-    for [tx, tz, theta] in [[1.0_f64, 0., 0.], [0., 1., 0.], [0., 0., 1.]] {
-        let ux = [tx, tx, tx + theta * dz, tx + theta * dz];
-        let uz = [tz, tz - theta * dx, tz, tz - theta * dx];
-        let gamma = (ux[2] + ux[3] - ux[0] - ux[1]) / (2. * dz)
-            + (uz[1] + uz[3] - uz[0] - uz[2]) / (2. * dx);
-        assert!(gamma.abs() < 1e-15);
-    }
-}
-
 /// Uniform flexible diaphragm loading over three equal spans gives hand-calculated simple-span reactions.
 #[test]
 fn flexible_three_line_tributary_reactions_and_lumping() {
@@ -410,30 +397,6 @@ fn simply_supported_diaphragm_converges_to_o86_11_7_2() {
         assert!((order - 2.).abs() < 0.05, "order {order}");
     }
     assert!(errs[3] < 1e-3, "{errs:?}");
-}
-
-/// The same diaphragm with the O86 nail-slip law: prints the nail-slip part of the mid-span deflection (O86 law
-/// minus the linear `ga = Bv` run) next to the code's `0.00061 L e_n`. Characterization only: the integrated law
-/// gives the slip of the actual shear distribution, the code term is a fixed approximation of it.
-#[test]
-fn o86_law_diaphragm_nail_slip_vs_code_term() {
-    let (span, depth, w, bv, s, df): (f64, f64, f64, f64, f64, f64) =
-        (12_000., 6_000., 5., 11_000., 150., 2.84);
-    let v = w * span / (2. * depth);
-    let en = (0.013 * v * s / (df * df)).powi(2);
-    let law = WallShearLaw::O86 {
-        bv,
-        nail_spacing: s,
-        nail_diameter: df,
-    };
-    let slip = simple_diaphragm(64, law.clone(), false)
-        - simple_diaphragm(64, WallShearLaw::Linear { ga: bv }, false);
-    eprintln!(
-        "O86 law nail slip {slip:.4} mm vs 0.00061 L e_n = {:.4} mm (ratio {:.3})",
-        0.00061 * span * en,
-        slip / (0.00061 * span * en)
-    );
-    assert!(slip > 0.);
 }
 
 /// Rotating the same simply supported diaphragm from a Y-normal plane to a Z-normal plane preserves the O86 response.

@@ -947,23 +947,30 @@ fn rigid_stack_3d(z_up: bool) -> (Vec<f64>, Vec<f64>) {
 }
 
 /// The rigid-zone 2-storey stack has the same level drifts and wall chords in Y-up and Z-up 3D models as in 2D.
-/// Reference: the 2-storey rigid-zone model and hand-walk case in `floor_zone.rs`; displacements and chords, 1e-10.
+/// Reference: the 2-storey rigid-zone model and hand-walk case in `floor_zone.rs`; displacements and chords, 1e-10
+/// for Z-up (whose equation order reproduces the 2D arithmetic bit for bit) and 1e-7 for Y-up. The Y-up model
+/// differs from 2D by about 2e-8 relative: roundoff from a different equation order on a stiff network (rigid
+/// links `R = 1e8` against 2e4 springs, plates of `EA ~ 5e13`); the gap shrinks with `R` (1.3e-9 at `R = 1e6`)
+/// and grows with it (2.3e-8 at `R = 1e10`), where an axis-mapping error would be of order one.
 #[test]
 fn rigid_floor_zone_stack_matches_2d_in_z() {
     let a = rigid_stack_2d();
-    for b in [rigid_stack_3d(true)] {
+    for (name, b, tol) in [
+        ("Z-up", rigid_stack_3d(true), 1e-10),
+        ("Y-up", rigid_stack_3d(false), 1e-7),
+    ] {
         assert_eq!(a.0.len(), b.0.len());
         assert_eq!(a.1.len(), b.1.len());
         for (i, (x, y)) in a.0.iter().zip(&b.0).enumerate() {
             assert!(
-                (x - y).abs() <= 1e-10 * x.abs().max(y.abs()).max(1.),
-                "level {i} displacement: {x} != {y}"
+                (x - y).abs() <= tol * x.abs().max(y.abs()).max(1.),
+                "{name} level {i} displacement: {x} != {y}"
             );
         }
         for (i, (x, y)) in a.1.iter().zip(&b.1).enumerate() {
             assert!(
-                (x - y).abs() <= 1e-10 * x.abs().max(y.abs()).max(1.),
-                "wall {i} chord: {x} != {y}"
+                (x - y).abs() <= tol * x.abs().max(y.abs()).max(1.),
+                "{name} wall {i} chord: {x} != {y}"
             );
         }
     }

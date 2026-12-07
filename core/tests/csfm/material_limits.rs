@@ -14,7 +14,7 @@
 //! but node 1's `ux` fixed. This reduces every model to one free DOF, so
 //! each one's own closed form (worked out in each test's doc comment) is
 //! exact, not approximate — the same reduction `limit_state.rs`'s
-//! mechanism tests use.
+//! load-control test uses.
 
 use carapace_core::analysis::{
     Algorithm, AnalysisBuilder, ArcDirection, ArcLength, ArcScales, ArcStopCriteria,
@@ -136,6 +136,14 @@ fn land_on_material_limit(
             assert!(
                 (utilization - 1.0).abs() < 1e-6,
                 "landed utilization should be 1: {utilization}"
+            );
+            let (step_utilization, step_kind) = result
+                .material_limit
+                .expect("ArcLength reports the per-step material-limit diagnostic");
+            assert_eq!(step_kind, kind, "per-step diagnostic kind");
+            assert!(
+                (step_utilization - utilization).abs() < 1e-9,
+                "per-step diagnostic {step_utilization} vs domain {utilization}"
             );
             return (analysis, result.load_factor, element, kind);
         }

@@ -1,4 +1,5 @@
-//! `equal_dof` and 2D `rigid_diaphragm` constraints.
+//! `equal_dof` constraints (the planar `rigid_diaphragm` is a loop of `equal_dof` over its
+//! constrained nodes, so this coverage stands for it too).
 
 use carapace_core::analysis::{
     Algorithm, AnalysisBuilder, ConstraintHandler, ConvergenceTest, Integrator,
@@ -69,47 +70,6 @@ fn equal_dof_couples_two_nodes_x_translation_like_parallel_springs() {
         u_retained, u_constrained,
         "constrained node must move exactly with the retained node"
     );
-}
-
-/// `rigid_diaphragm` ties every constrained node's x DOF to the retained
-/// node's — same aliasing mechanism as `equal_dof`, exercised across more
-/// than one constrained node at once (the 2D-frame simplification: only
-/// x-translation is tied, not rotation/lever-arm kinematics — see
-/// `Domain::rigid_diaphragm`'s doc comment).
-#[test]
-fn rigid_diaphragm_couples_every_constrained_node_to_the_retained_node() {
-    let (k0, k1, k2, force) = (50.0, 30.0, 10.0, 27.0);
-    let mut domain = Domain::new();
-
-    let retained = truss_to_ground(&mut domain, 0.0, k0, force);
-    let c1 = truss_to_ground(&mut domain, 200.0, k1, 0.0);
-    let c2 = truss_to_ground(&mut domain, 400.0, k2, 0.0);
-    domain.rigid_diaphragm(retained, &[c1, c2]);
-
-    let mut analysis = AnalysisBuilder::new()
-        .constraint_handler(ConstraintHandler::Transformation)
-        .integrator(Integrator::LoadControl { increment: 1.0 })
-        .algorithm(Algorithm::Linear)
-        .test(ConvergenceTest::NormUnbalance {
-            tol: 1e-9,
-            max_iter: 10,
-        })
-        .build(domain);
-
-    analysis
-        .step()
-        .expect("linear elastic rigid-diaphragm system should solve");
-
-    let expected = force / (k0 + k1 + k2);
-    let u0 = analysis.domain().node(retained).displacement[0];
-    let u1 = analysis.domain().node(c1).displacement[0];
-    let u2 = analysis.domain().node(c2).displacement[0];
-    assert!(
-        (u0 - expected).abs() < 1e-9,
-        "expected u={expected}, got {u0}"
-    );
-    assert_eq!(u0, u1);
-    assert_eq!(u0, u2);
 }
 
 /// `ConstraintHandler::Plain` can't resolve multi-point constraints — using

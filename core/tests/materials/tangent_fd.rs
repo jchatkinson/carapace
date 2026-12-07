@@ -57,11 +57,10 @@ fn concrete01_smooth_branches_match_central_difference() {
 
 /// Every elastic `PlaneMaterial` variant (`PlaneStress`, `PlaneStrain`,
 /// `Orthotropic`, `ElasticMatrix`) is linear, so its tangent is a constant
-/// `D` with no kink anywhere; the `kink` predicate is `|_| false`. This is
-/// the only `PlaneMaterial` coverage possible today — `CsfmConcrete`
-/// (phase 1) is the first nonlinear variant and will reuse this same
-/// checker on its smooth branches, with a real `kink` predicate in
-/// principal-strain space.
+/// `D` with no kink anywhere; the `kink` predicate is `|_| false`. The
+/// nonlinear `CsfmConcrete` runs the same checker on its smooth branches in
+/// `csfm_concrete.rs`; this test is the elastic variants' coverage
+/// (`ElasticMatrix` is checked nowhere else).
 #[test]
 fn elastic_plane_materials_match_central_difference() {
     let config = FdConfig::default();
