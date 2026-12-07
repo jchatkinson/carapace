@@ -191,6 +191,71 @@ Still open:
 - **`RecorderBatch` samples are cloned** out of the per-call buffers (`advance`); swapping buffers would avoid
   one copy per call (small next to the above).
 
+## Strut comparison: fiber wall transient (measured 2026-12)
+
+Model: `comparison/wall60.py`, the wall of Strut issue #53 ported to `CarapaceInputV1`. 60-storey RC cantilever
+wall, 121 nodes, 120 `dispBeamColumn2d` with 2 Legendre points, one 116-fiber section (Concrete02 confined
+ends and unconfined web, Steel02 bars in six layers of 8 plus 20 web bars), gravity then 300 Newmark steps,
+KrylovNewton, NormDispIncr 1e-6, 3% Rayleigh damping on the committed stiffness. Run with
+`benchmark_recorders --input` (native, one thread) and `comparison/wasm_recorders.mjs` (Node). Strut 0.1.0
+runs the same model through `wall60_recorders.py`; `STRUT_THREADS=1` makes it single-threaded.
+
+Transient wall time, 300 steps, no recorders (± about 10% run to run):
+
+| Engine | Time |
+| --- | ---: |
+| Carapace native, `main` (c23cb36) | 1.70 s |
+| Carapace native, this change | 0.70 s |
+| Carapace wasm (Node), `main` | 2.96 s |
+| Carapace wasm (Node), this change | 1.15 s |
+| Strut, 1 thread | 0.50 s |
+| Strut, 4 threads (default) | 0.33 s |
+
+Final roof displacement: OpenSees -0.146641684954, Strut -0.146641684957, Carapace -0.146641684957 (native and
+wasm bit-identical).
+
+What changed, in the order found:
+- **KrylovNewton now follows OpenSees** (`core/src/analysis/krylov.rs`). The old accelerator fitted force
+  residuals, stored the raw rather than the applied corrections and dropped the `-Av` term, refactored after
+  `maxDimension` iterations instead of `maxDimension + 1`, and tested the accelerated increment. With
+  `tangent: "reuseAtStepStart"` (OpenSees' default `KrylovNewton`) it ended 6e-4 away from OpenSees on this
+  model; it now agrees to 11 digits, at about 2 iterations and 1 factorization per step. No faster by itself:
+  the element sweeps dominate. (`"current"` refactors every iteration, which is plain Newton.)
+- **Committed stiffness reused** (`TransientAnalysis::next_committed_k`): with `betaKComm`, `Kc` of a step is the
+  stiffness the previous step converged with, so the extra assembly at step start is gone. Bit-identical. ~7%.
+- **2D fibers at the same `y` merged** (`FiberSection::new`): the 8-bar layers collapse, 116 fibers become 74
+  (Steel02 68 -> 26). Exact up to the order of the section sums; `fiber` recorders keep their indices. ~30%.
+  Strut does the same (`_condense_fiber_cells_by_y`, with a tolerance; this one needs bit-equal `y`).
+- **Sparsity pattern cached** (`TripletPattern`): the effective operator was rebuilt from triplets with a sort
+  every iteration; now the sorted pattern is kept and only values are gathered. Bit-identical. ~15%.
+- **Transient `stepDiagnostics`**: iterations and factorizations are now reported for transient steps too.
+
+Tried and dropped: a branch-free `exp(y ln x)` `pow` so the `Steel02` curve vectorizes (what Strut does). It cut
+instructions by 30% but not time: an A/B on the final code measured glibc's `pow` as fast natively and
+compiler-builtins' `pow` as fast on wasm, so it was not worth leaving `powf`'s results (same as the note in
+`docs/fiber-kernels.md`).
+
+Recorders (same 300 steps, native ms; `step` = `advance(1)` per step, Strut `analyze(1)`):
+
+| Recorders | Carapace `advance(300)` | Carapace `advance(1)` | Strut 1 thread `analyze(300)` | Strut 1 thread 300 x `analyze(1)` |
+| --- | ---: | ---: | ---: | ---: |
+| none | 650 | 750 | 500 | 505 |
+| every node displacement (363 scalar) | 730 | 670 | 526 | 16,184 |
+| every element force (720 scalar) | 840 | 910 | 624 | 19,342 |
+| fiber strains / section deformation (240) | 910 | 900 | 545 | 12,994 |
+
+Carapace pays nothing per call, so `advance(1)` costs what `advance(N)` does. Its `section` case records two
+fiber strains per element (there is no section-deformation recorder), which evaluates the section at point 0
+once more per step.
+
+Where the remaining single-thread gap to Strut is (callgrind, 40 steps): `Steel02` evaluation is still the
+largest item, and **commit re-evaluates every fiber** (about 17% of instructions, 7% of it Concrete02). Strut,
+like OpenSees, keeps the trial state from the last evaluation and commits by copying it; Carapace's trial
+evaluation is read-only (`&self`, so assembly can run elements in parallel), so its commit has to evaluate
+again. Caching the converged trial stress would recover part of that, at the price of interior mutability in
+the fiber runs. Strut also assembles `K_eff` only when it refactors; Carapace still forms it every iteration
+(now cheap: a gather into the cached pattern, about 2%).
+
 ## Results reader findings (estimated from code)
 
 *Items 11-14 done (2026-12), except incremental max |disp|; see "Packed scalar samples" above.*

@@ -1711,6 +1711,12 @@ where
             } => {
                 let result = analysis.step()?;
                 self.load_factor = result.time;
+                self.current_steps.push(StepDiagnostic {
+                    progress: result.time,
+                    iterations: result.iterations as u32,
+                    factorizations: result.factorizations as u32,
+                    cutback: None,
+                });
                 *steps_remaining -= 1;
             }
             StageRunner::Modal {

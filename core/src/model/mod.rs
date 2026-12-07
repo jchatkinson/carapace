@@ -13,7 +13,7 @@ mod materials;
 mod node;
 mod transform;
 
-pub(crate) use domain::multiply_triplets;
+pub(crate) use domain::{multiply_triplets, TripletPattern};
 pub use domain::{Domain, Domain3};
 pub use elements::{
     two_node_dofs, ChordDistribution, Diaphragm, DiaphragmBayResponse, DiaphragmLayout,

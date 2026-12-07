@@ -19,6 +19,9 @@
 //!   --static                 A static pushover (lateral nodal loads plus uniform beam loads, Newton) instead
 //!   --budget <u32>           Steps per `advance` call (default 1)
 //!   --dump-input <path>      Write the decoded input as JSON (for the wasm harness) and exit
+//!   --input <path>           Run this `CarapaceInputV1` JSON instead of the generated frame (e.g. from
+//!                            comparison/wall60.py). Steps of a stage with id `gravity` are taken one per call
+//!                            and timed apart; `run_ms` is the rest
 //!   --json                   Machine-readable output
 
 use std::env;
@@ -37,6 +40,7 @@ struct Config {
     budget: u32,
     static_stage: bool,
     dump: Option<String>,
+    input: Option<String>,
     json: bool,
 }
 
@@ -51,6 +55,7 @@ fn parse_args() -> Config {
         budget: 1,
         static_stage: false,
         dump: None,
+        input: None,
         json: false,
     };
     let args: Vec<String> = env::args().skip(1).collect();
@@ -72,6 +77,7 @@ fn parse_args() -> Config {
             "--reactions" => c.all_reactions = value() == "all",
             "--budget" => c.budget = value().parse().expect("budget"),
             "--dump-input" => c.dump = Some(value()),
+            "--input" => c.input = Some(value()),
             other => panic!("unknown option {other}"),
         }
         i += 2;
@@ -268,7 +274,16 @@ fn build(c: &Config) -> (Value, usize, usize) {
 
 fn main() {
     let c = parse_args();
-    let (value, nodes, elements) = build(&c);
+    let (value, nodes, elements) = match &c.input {
+        Some(path) => {
+            let v: Value =
+                serde_json::from_str(&std::fs::read_to_string(path).expect("read input"))
+                    .expect("input JSON");
+            let nodes = v["nodes"]["fixed"].as_array().map_or(0, |a| a.len());
+            (v, nodes, 0)
+        }
+        None => build(&c),
+    };
     if let Some(path) = &c.dump {
         std::fs::write(path, serde_json::to_string(&value).unwrap()).expect("write input");
         return;
@@ -282,16 +297,32 @@ fn main() {
     // Order-sensitive FNV-1a over every recorded value's bits, to check that two builds record the same results.
     let mut fingerprint = 0xcbf29ce484222325_u64;
     let mut hash = |v: f64| fingerprint = (fingerprint ^ v.to_bits()).wrapping_mul(0x100000001b3);
-    let solve = Instant::now();
+    let mut gravity_ms = 0.0;
+    // The last sample of the last scalar recorder, to compare final states across engines.
+    let mut last: Option<f64> = None;
+    let (mut iters, mut facts) = (0u64, 0u64);
+    let mut solve = Instant::now();
     loop {
-        let outcome = session.advance(c.budget);
+        let gravity = session.current_stage_id() == Some("gravity");
+        let outcome = session.advance(if gravity { 1 } else { c.budget });
+        if gravity && session.current_stage_id() != Some("gravity") {
+            gravity_ms = solve.elapsed().as_secs_f64() * 1e3;
+            solve = Instant::now();
+        }
         calls += 1;
         steps += outcome.steps_taken;
+        for st in &outcome.step_diagnostics {
+            iters += st.iterations as u64;
+            facts += st.factorizations as u64;
+        }
         if let Some(error) = outcome.error {
             panic!("analysis failed: {error:?}");
         }
         for batch in &outcome.recorder_samples.batches() {
             values += batch.samples.len() as u64;
+            if let Some(&(_, v)) = batch.samples.last() {
+                last = last.or(Some(v)).map(|_| v);
+            }
             for &(t, v) in &batch.samples {
                 hash(t);
                 hash(v);
@@ -314,8 +345,8 @@ fn main() {
         println!(
             "{{\"ndm\": {}, \"nodes\": {nodes}, \"elements\": {elements}, \"recorders\": \"{}\", \
              \"recorder_count\": {recorder_count}, \"budget\": {}, \"steps\": {steps}, \"calls\": {calls}, \
-             \"values\": {values}, \"setup_ms\": {setup_ms:.3}, \"run_ms\": {run_ms:.3}, \"fingerprint\": \"{fingerprint:016x}\"}}",
-            c.ndm, c.recorders, c.budget
+             \"values\": {values}, \"setup_ms\": {setup_ms:.3}, \"gravity_ms\": {gravity_ms:.3}, \"run_ms\": {run_ms:.3}, \"fingerprint\": \"{fingerprint:016x}\", \"last\": {}, \"iterations\": {iters}, \"factorizations\": {facts}}}",
+            c.ndm, c.recorders, c.budget, last.map_or("null".into(), |v| format!("{v:e}"))
         );
     } else {
         println!(

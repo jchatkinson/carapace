@@ -377,6 +377,12 @@ for a 2D model and parallel to `y` in a 3D model (biaxial bending); a mismatch
 is `invalidRow`. Fiber sections carry no torsion; 3D elements supply it through
 their own `g`/`j`.
 
+In a 2D section, fibers with the same `y` (bit for bit) and the same material entry and state are merged
+into one fiber with their summed area: they always see the same strain, so only the order of the section's
+sums changes. A section written for 3D (a patch with several fibers through the thickness, a layer of bars
+across it) then costs only one fiber per `y`. `fiber` recorders still address fibers by their index in the
+table.
+
 `y` (and `z`) are measured from the element axis, which Carapace takes as given.
 OpenSees instead measures a fiber section's coordinates from the area-weighted
 centroid of all its fibers (steel and concrete alike), so a section that is not
@@ -612,7 +618,7 @@ Returned by `advance`:
 | `continuation` | Arc-length diagnostics for the last accepted step, or `undefined`. |
 | `recorderSamples` | `RecorderSamples`: the scalar recorders' samples produced by this call, packed. |
 | `bulkBatches` | `BulkBatch[]`: this call's `bulk` recorder output. |
-| `stepDiagnostics` | `StepDiagnostic[]`: the solver work of each `static` step this call took (see below). |
+| `stepDiagnostics` | `StepDiagnostic[]`: the solver work of each `static` or `transient` step this call took (see below). |
 | `limitHistory` | `LimitSample[]`: the controlling CSFM material-limit utilization at each sample (see below). |
 
 `RecorderSamples`: `{ stageIndex, recorderIndex: Uint32Array, firstSample: Uint32Array, offsets: Uint32Array,
@@ -649,14 +655,14 @@ report checks crushing at `|eps_cu2| = 0.0035` and rupture only; the other two a
 `modelOutput()`). The list is empty for a model with no `csfmConcrete` or `csfmRebar`, and for
 `transient` and `modal` stages.
 
-`StepDiagnostic`: `{ progress, iterations, factorizations, cutback? }` for each step a `static` stage took in
+`StepDiagnostic`: `{ progress, iterations, factorizations, cutback? }` for each step a `static` or `transient` stage took in
 the call, in order, so entry `k` belongs with frame `k` of every `bulkBatches` entry and with `limitHistory[k]`
 (`header.recordInitial`'s initial sample has a frame and a limit entry but no step, so it shifts them by one).
-`progress` is the load factor the step ended at; `iterations` the Newton iterations (corrector solves under arc
+`progress` is the load factor (`transient`: the time) the step ended at; `iterations` the Newton iterations (corrector solves under arc
 length) of the accepted attempt; `factorizations` the tangent factorizations over the step, failed attempts
 included. Under `loadControlCutbacks`, `cutback` is `{ nominalIncrement, acceptedIncrement, retries }`: the step
 asked for `nominalIncrement`, halved `retries` times, and landed `acceptedIncrement`, the rest being asked again
-by the next step. `cutback` is absent for any other integrator. The list is empty for `transient` and `modal`
+by the next step. `cutback` is absent for any other integrator and for `transient` steps. The list is empty for `modal`
 stages.
 
 `ContinuationDetail`: `radius, `nextRadius`, `retries`, `correctorSolves`,

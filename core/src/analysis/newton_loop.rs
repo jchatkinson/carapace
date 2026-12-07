@@ -153,9 +153,10 @@ where
             .expect("just factored or already cached above");
         let du_raw = factorization.solve(&residual);
 
-        let du_pre_correct = match &mut krylov {
-            Some(accelerator) => accelerator.accelerate(du_raw, &residual),
-            None => du_raw,
+        // KrylovNewton applies the accelerated update but, as OpenSees, tests the raw correction.
+        let (du_pre_correct, raw_for_test) = match &mut krylov {
+            Some(accelerator) => (accelerator.accelerate(&du_raw), Some(du_raw)),
+            None => (du_raw, None),
         };
         let (du, delta_scalar) = correct_du(
             domain,
@@ -182,7 +183,7 @@ where
 
         if test.check(&IterationContext {
             residual: &residual,
-            du: &du,
+            du: raw_for_test.as_ref().unwrap_or(&du),
             force_tolerance,
         }) {
             converged = true;

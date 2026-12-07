@@ -44,6 +44,16 @@ requires an explicit tangent and a positive integer `maxDimension`; using
 `"reuseAtStepStart"` or `"initial"` trades factorization work for iteration.
 Stage transitions construct a new analysis, so tangent caches reset there.
 
+Krylov Newton follows OpenSees' `KrylovNewton` (`solveCurrentStep`/`leastSquares` in
+`KrylovNewton.cpp`): the subspace is built from the raw corrections `J^-1 R` solved against the stale
+tangent and the updates actually applied, each new update is `r_k + sum c_j (v_j - Av_j)` with `c` from
+the least-squares fit, the tangent is re-formed once more than `maxDimension` updates are stored (so
+`maxDimension + 1` iterations per factorization, with `maxDimension` capped at the number of equations),
+and the convergence test sees the raw correction. OpenSees' `algorithm KrylovNewton` (which forms the
+tangent at the start of each step and at each subspace restart) is therefore
+`{ kind: "krylovNewton", tangent: "reuseAtStepStart", maxDimension: 3 }`; with `"current"` the tangent is
+re-factored every iteration, which leaves nothing to accelerate (plain Newton).
+
 Newton's optional `lineSearch` is either
 `{ kind: "bisection", tol, maxIter, maxEta }` or
 `{ kind: "regulaFalsi", tol, maxIter, maxEta }`.

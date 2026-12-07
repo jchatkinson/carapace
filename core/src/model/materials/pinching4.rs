@@ -77,7 +77,7 @@ pub enum Pinching4DmgCyc {
 /// the three damage factors `gamma_k`/`gamma_d`/`gamma_f`, the two
 /// *last-transition* damage factors `gamma_k_used`/`gamma_f_used`, and the
 /// accumulated half-cycle count `n_cycle`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pinching4Fields {
     // --- envelope (fixed at construction) ---
     pub envlp_pos_strain: [f64; 6],

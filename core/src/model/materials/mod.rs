@@ -189,7 +189,7 @@ pub enum AnchorageBearing {
     O86Crush { qr: f64 },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Material {
     Elastic {
         e: f64,

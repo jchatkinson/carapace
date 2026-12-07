@@ -1,9 +1,10 @@
 use crate::model::NodeKey;
+use faer::sparse::Triplet;
 use nalgebra::DVector;
 
 use crate::model::{
-    multiply_triplets, Domain, Element, Element3, ElementOps, Node3Id, NodeId, NDF, PLANAR_NDIM,
-    SPATIAL_NDF, SPATIAL_NDIM,
+    multiply_triplets, Domain, Element, Element3, ElementOps, Node3Id, NodeId, TripletPattern, NDF,
+    PLANAR_NDIM, SPATIAL_NDF, SPATIAL_NDIM,
 };
 
 use super::{
@@ -89,6 +90,12 @@ pub struct TransientAnalysis<
     /// masses never change during the analysis, so one pass at construction replaces a sweep over
     /// every element per recorded reaction.
     lumped_mass: slotmap::SecondaryMap<NId, [f64; NDOF]>,
+    /// With `beta_k_comm` and a Newton-family algorithm: the stiffness triplets of the last system the
+    /// previous step formed, which is the converged (and then committed) state, so they are the next
+    /// step's `Kc` without another assembly. `None` before the first step and after a failed one.
+    next_committed_k: Option<Vec<Triplet<usize, usize, f64>>>,
+    /// The effective operator's sorted sparsity pattern, reused across iterations and steps.
+    pattern: TripletPattern,
 }
 
 /// `TransientAnalysis`'s spatial instantiation — see `Domain3`'s doc
@@ -147,6 +154,8 @@ where
                 max_iter: 0,
             },
             cached_factorization: None,
+            next_committed_k: None,
+            pattern: TripletPattern::default(),
         };
         analysis.recompute_initial_acceleration();
         Ok(analysis)
@@ -294,6 +303,7 @@ where
         let result = self.try_step();
 
         if result.is_err() {
+            self.next_committed_k = None;
             self.domain.restore_kinematics(&snapshot);
             self.time = snapshot_time;
             self.step_count = snapshot_step_count;
@@ -326,10 +336,10 @@ where
         // OpenSees' `Kc`: the tangent at the last committed state (`u_n`, at `time_n`), assembled once and
         // fixed for the whole step. Empty when `beta_k_comm` is zero.
         let beta_k_comm = self.damping.beta_k_comm;
-        let committed_k = if beta_k_comm != 0.0 {
-            self.domain.assemble_stiffness_triplets(time_n).0
-        } else {
-            Vec::new()
+        let committed_k = match self.next_committed_k.take() {
+            Some(k) if beta_k_comm != 0.0 => k,
+            _ if beta_k_comm != 0.0 => self.domain.assemble_stiffness_triplets(time_n).0,
+            _ => Vec::new(),
         };
         let committed = (committed_k.as_slice(), a4 * beta_k_comm);
         let time = self.time;
@@ -351,12 +361,13 @@ where
                 let mass_vec = &u_n * a1 + &v_n * a2 + &a_n * a3;
                 let damp_vec = &u_n * a4 + &v_n * a5 + &a_n * a6;
 
-                let (k_eff, _resistance) = self.domain.assemble_newmark_system(
+                let (k_eff, _resistance, _) = self.domain.assemble_newmark_system(
                     &self.mass,
                     mass_coeff,
                     stiffness_coeff,
                     committed,
                     self.time,
+                    &mut self.pattern,
                 );
                 // Each stiffness-damping product only when its coefficient is nonzero (the current-
                 // tangent one costs a whole assembly).
@@ -397,6 +408,7 @@ where
                 let algorithm = self.algorithm;
                 let solver = &self.solver;
                 let mass = &self.mass;
+                let pattern = &mut self.pattern;
                 let (alpha_m, beta_k) = (self.damping.alpha_m, self.damping.beta_k);
 
                 // `v_trial`/`a_trial` at the domain's current cumulative
@@ -426,6 +438,8 @@ where
                     })
                     .flatten();
 
+                // The stiffness of the latest system formed; after convergence, that of the accepted state.
+                let mut last_k = None;
                 let (outcome, _) = iterate_to_equilibrium(
                     self.step_count,
                     &algorithm,
@@ -437,13 +451,17 @@ where
                     |domain, _scalar| {
                         let u_trial = domain.gather_displacement();
                         let (v_trial, a_trial) = newmark_state(&u_trial);
-                        let (k_eff, resistance) = domain.assemble_newmark_system(
+                        let (k_eff, resistance, k) = domain.assemble_newmark_system(
                             mass,
                             mass_coeff,
                             stiffness_coeff,
                             committed,
                             time,
+                            pattern,
                         );
+                        if beta_k_comm != 0.0 {
+                            last_k = Some(k);
+                        }
                         // Each stiffness-damping force only when its coefficient is nonzero (the
                         // current-tangent one costs a whole extra assembly).
                         let k_v =
@@ -477,6 +495,7 @@ where
                     },
                     force_tolerance.as_ref(),
                 )?;
+                self.next_committed_k = last_k;
                 (outcome.iterations, outcome.factorizations)
             }
         };

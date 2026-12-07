@@ -37,6 +37,10 @@ pub struct FiberSection {
     /// with identical parameters (`fiber_kernels::group`). `Steel01`, `Concrete01`, `Steel02` and
     /// `Concrete02` runs are evaluated by the batch kernels in `fiber_kernels.rs`.
     runs: Vec<Run>,
+    /// When `new` merged fibers: for each fiber as passed to `new`, the index of the merged fiber that
+    /// carries it (in run order), so per-fiber results keep the caller's fiber numbering. `None` when no two
+    /// fibers merged.
+    merged_from: Option<Vec<u32>>,
 }
 
 #[derive(Debug, Clone)]
@@ -50,7 +54,13 @@ struct Run {
 pub type SectionResponse = (f64, f64, [[f64; 2]; 2]);
 
 impl FiberSection {
+    /// Fibers at the same `y` with equal materials (parameters and state) are merged into one fiber with
+    /// their summed area, at the position of the first: in a plane section they always see the same strain,
+    /// so this changes nothing but the order of the sums. It is what keeps a 2D section written as a 3D one
+    /// (a patch with several fibers through the thickness, a layer of bars across it) from paying for every
+    /// fiber; OpenSees evaluates them all. `fiber_responses` still reports one entry per fiber as given.
     pub fn new(fibers: Vec<Fiber>) -> Self {
+        let (fibers, merged_from) = merge_same_y(fibers);
         let materials: Vec<&Material> = fibers.iter().map(|f| &f.material).collect();
         let mut start = 0;
         let runs = group(&materials)
@@ -65,7 +75,7 @@ impl FiberSection {
                 }
             })
             .collect();
-        FiberSection { runs }
+        FiberSection { runs, merged_from }
     }
 
     /// Calls `f(y, area, strain, stress, tangent)` for every fiber at `(eps0, kappa)`, in the original
@@ -123,8 +133,40 @@ impl FiberSection {
         self.for_each_response(eps0, kappa, |_y, _area, strain, stress, _tangent| {
             responses.push((strain, stress))
         });
-        responses
+        match &self.merged_from {
+            Some(map) => map.iter().map(|&k| responses[k as usize]).collect(),
+            None => responses,
+        }
     }
+}
+
+/// `FiberSection::new`'s merge: fibers with bit-equal `y` and equal materials become one, in first-occurrence
+/// order, with the areas summed in input order. Returns the merged list and, if anything merged, the map from
+/// input fiber to merged fiber.
+fn merge_same_y(fibers: Vec<Fiber>) -> (Vec<Fiber>, Option<Vec<u32>>) {
+    let mut by_y: std::collections::HashMap<u64, Vec<u32>> = std::collections::HashMap::new();
+    let mut merged: Vec<Fiber> = Vec::with_capacity(fibers.len());
+    let mut map = Vec::with_capacity(fibers.len());
+    for fiber in fibers {
+        let candidates = by_y.entry(fiber.y.to_bits()).or_default();
+        match candidates
+            .iter()
+            .find(|&&k| merged[k as usize].material == fiber.material)
+        {
+            Some(&k) => {
+                merged[k as usize].area += fiber.area;
+                map.push(k);
+            }
+            None => {
+                let k = merged.len() as u32;
+                candidates.push(k);
+                map.push(k);
+                merged.push(fiber);
+            }
+        }
+    }
+    let any = merged.len() < map.len();
+    (merged, any.then_some(map))
 }
 
 /// `FiberSection`'s spatial (biaxial) counterpart: each fiber carries both
@@ -294,6 +336,38 @@ impl FiberSection3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fibers_at_the_same_y_merge_and_keep_their_numbering() {
+        let steel =
+            || Material::steel02(60.0, 29000.0, 0.01, 18.5, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0);
+        let other = Material::steel02(50.0, 29000.0, 0.01, 18.5, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0);
+        // Two bars at y = 3 (merged), one at y = 3 with another material and one at y = -3 (kept).
+        let split = FiberSection::new(vec![
+            Fiber::new(3.0, 1.0, steel()),
+            Fiber::new(-3.0, 2.0, steel()),
+            Fiber::new(3.0, 1.0, steel()),
+            Fiber::new(3.0, 0.5, other.clone()),
+        ]);
+        let whole = FiberSection::new(vec![
+            Fiber::new(3.0, 2.0, steel()),
+            Fiber::new(-3.0, 2.0, steel()),
+            Fiber::new(3.0, 0.5, other),
+        ]);
+        assert_eq!(split.merged_from, Some(vec![0, 1, 0, 2]));
+        assert!(whole.merged_from.is_none());
+        let mut a = split;
+        let mut b = whole;
+        for (eps0, kappa) in [(0.002, 0.0004), (-0.001, 0.0009), (0.0005, -0.0012)] {
+            assert_eq!(a.trial(eps0, kappa), b.trial(eps0, kappa));
+            let fibers = a.fiber_responses(eps0, kappa);
+            assert_eq!(fibers.len(), 4);
+            assert_eq!(fibers[0], fibers[2]);
+            assert_eq!(fibers[3], b.fiber_responses(eps0, kappa)[2]);
+            a.commit(eps0, kappa);
+            b.commit(eps0, kappa);
+        }
+    }
 
     #[test]
     fn two_symmetric_elastic_fibers_reproduce_ea_ei_exactly() {
