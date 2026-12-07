@@ -21,7 +21,7 @@ pub use elements::{
     ElasticBeamColumn3, Element, Element3, Element3Id, ElementForce, ElementId, ElementOps,
     EmbeddedBar, EmbeddedBarHost, FloorZone, ForceBeamColumn, ForceBeamColumn3, Friction,
     Friction3, GaussResponse, JointOffsets, NodeList, NodeView, Orientation, OrientationError,
-    Quad4, Quad4Formulation, Shell3, Shell4, ShellResponse, SpatialElementMatrix,
+    Quad4, Quad4Formulation, ShearDeformation, Shell3, Shell4, ShellResponse, SpatialElementMatrix,
     SpatialElementVector, StudWall, StudWallError, StudWallLayout, StudWallResponse, TangentSink,
     Tri3, Truss, Truss3, VectorSink, WallAxialResponse, WallBaseResponse, WallBearing, WallChord,
     WallChordResponse, WallFloorBay, WallHeaderResponse, WallHoldDownResponse, WallLoad,

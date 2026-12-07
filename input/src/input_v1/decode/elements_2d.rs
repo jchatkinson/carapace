@@ -16,8 +16,8 @@ use super::shared::{
     add_equal_dofs, add_linear_constraints, add_nodes, add_rigid_diaphragms, add_rigid_links,
     build_fiber_section, check_fibers, decode_stud_wall_row, finish, friction_by_row,
     integration_of, invalid_row, joint_offsets_by_row, material_lookup, materials_by_row,
-    node_lookup, orientations_by_row, reject_tables, releases_by_row, stud_wall_error,
-    wall_load_plan, ElementIds,
+    node_lookup, orientations_by_row, reject_tables, releases_by_row, shear_by_row,
+    stud_wall_error, wall_load_plan, ElementIds,
 };
 use crate::input_v1::error::DecodeError;
 use crate::input_v1::materials::resolve_materials;
@@ -112,6 +112,12 @@ pub(super) fn decode(input: CarapaceInputV1) -> Result<Session2, DecodeError> {
         NDM,
         "elastic_beam_columns_2d",
     )?;
+    let shear = shear_by_row(
+        &table.shear,
+        table.node_i.len(),
+        None,
+        "elastic_beam_columns_2d",
+    )?;
     for i in 0..table.node_i.len() {
         if offsets[i].is_some() && table.transform[i] == TransformSpec::Corotational {
             return Err(invalid_row(
@@ -130,7 +136,8 @@ pub(super) fn decode(input: CarapaceInputV1) -> Result<Session2, DecodeError> {
         )
         .with_density(table.density[i])
         .with_release(releases[i].0)
-        .with_joint_offsets(offsets[i]);
+        .with_joint_offsets(offsets[i])
+        .with_shear(shear[i]);
         ids.push(domain.add_element(Element::ElasticBeamColumn(element)));
     }
     elements.set(ElementKind::ElasticBeamColumn2d, ids);

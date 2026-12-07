@@ -33,7 +33,7 @@ mod zero_length;
 
 pub use diaphragm::{Diaphragm, DiaphragmBayResponse, DiaphragmLayout, DiaphragmResponse};
 pub use disp_beam_column::{DispBeamColumn, DispBeamColumn3};
-pub use elastic_beam_column::{ElasticBeamColumn, ElasticBeamColumn3};
+pub use elastic_beam_column::{ElasticBeamColumn, ElasticBeamColumn3, ShearDeformation};
 pub use embedded_bar::{EmbeddedBar, EmbeddedBarHost};
 pub use force_beam_column::{ForceBeamColumn, ForceBeamColumn3};
 pub use joint_offset::JointOffsets;

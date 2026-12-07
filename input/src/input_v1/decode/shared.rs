@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use carapace_core::model::{
     transfer_floor, BeamIntegration, Domain, ElementLoadComponents, ElementOps, FloorBounds,
     FloorLoad, FloorSupport, JointOffsets, LoadPatternId, Material, Node, Orientation,
-    StudWallLayout, WallCaseLoad, WallLoad, WallStation,
+    ShearDeformation, StudWallLayout, WallCaseLoad, WallLoad, WallStation,
 };
 
 use super::stages::{compile_stages, load_series_of};
@@ -21,7 +21,7 @@ use crate::input_v1::session::{BulkSource, ModelSession, ResolvedBulk, ResolvedR
 use crate::input_v1::tables::{
     Axis3Spec, ElementKind, ElementLoadSpec, EqualDofTable, FiberTable, FrictionRow,
     IntegrationSpec, JointOffsetRow, LinearConstraintTable, LoadPatternTable, NodeTable, OrientRow,
-    ReleaseRow, RigidDiaphragmTable, RigidLinkTable, StudWallSpec,
+    ReleaseRow, RigidDiaphragmTable, RigidLinkTable, ShearRow, StudWallSpec,
 };
 use crate::input_v1::walls::WallChordSpec;
 use crate::input_v1::CarapaceInputV1;
@@ -648,6 +648,69 @@ pub(super) fn releases_by_row(
             ));
         }
         *slot = (entry.z, entry.y);
+    }
+    Ok(by_row)
+}
+
+/// Each row's Timoshenko shear deformation (`None` for rows without a `shear` entry). In 2D `g` is required and `avz`
+/// refused; in 3D `avz` is required and `g` comes from the table's own column (`g_3d`).
+pub(super) fn shear_by_row(
+    rows_in: &[ShearRow],
+    rows: usize,
+    g_3d: Option<&[f64]>,
+    table: &'static str,
+) -> Result<Vec<Option<ShearDeformation>>, DecodeError> {
+    let mut by_row = vec![None; rows];
+    for entry in rows_in {
+        let row = entry.row as usize;
+        let slot = by_row
+            .get_mut(row)
+            .ok_or(DecodeError::UnknownElementIndex {
+                table,
+                row: entry.row,
+            })?;
+        let positive = |v: f64| v.is_finite() && v > 0.0;
+        let (g, avz) = match g_3d {
+            Some(g) => {
+                if entry.g.is_some() {
+                    return Err(invalid_row(
+                        table,
+                        row,
+                        "a 3D shear row takes G from the table's g column",
+                    ));
+                }
+                (
+                    g[row],
+                    entry
+                        .avz
+                        .ok_or_else(|| invalid_row(table, row, "a 3D shear row needs avz"))?,
+                )
+            }
+            None => {
+                if entry.avz.is_some() {
+                    return Err(invalid_row(table, row, "avz is only valid in a 3D model"));
+                }
+                (
+                    entry
+                        .g
+                        .ok_or_else(|| invalid_row(table, row, "a 2D shear row needs g"))?,
+                    0.0,
+                )
+            }
+        };
+        if !positive(entry.avy) || !positive(g) || (g_3d.is_some() && !positive(avz)) {
+            return Err(invalid_row(
+                table,
+                row,
+                "shear areas and the shear modulus must be finite and positive",
+            ));
+        }
+        *slot = Some(ShearDeformation {
+            g,
+            avy: entry.avy,
+            avz,
+            geom_nonlinear: entry.geom_nonlinear,
+        });
     }
     Ok(by_row)
 }

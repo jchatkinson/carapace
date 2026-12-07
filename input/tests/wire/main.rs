@@ -21,4 +21,5 @@ mod section_probe_parity;
 mod shells;
 mod span_beam;
 mod stages;
+mod timoshenko;
 mod trapezoid_loads;

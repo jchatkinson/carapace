@@ -45,6 +45,79 @@ fn released(code: u8, at_i: usize, per_node: usize, out: &mut Vec<usize>) {
     }
 }
 
+/// Timoshenko shear deformation on an elastic beam-column, as OpenSees' `ElasticTimoshenkoBeam2d` / `3d`: shear modulus
+/// `g` (the 2D beam has none of its own; the 3D one uses its `g`), shear areas `avy` (shear along local y, bending about
+/// z) and `avz` (along local z, 3D only), and `geom_nonlinear` (OpenSees `-geomNonlinear`). With it the element follows
+/// OpenSees' formulation: `phi = 12 E I / (L^2 G Av)` softens each bending block, the geometric stiffness is the
+/// shear-flexible consistent one, applied only with `geom_nonlinear` (OpenSees' element ignores whether its
+/// transformation is `PDelta` or `Corotational` and always uses linear geometry).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShearDeformation {
+    pub g: f64,
+    pub avy: f64,
+    pub avz: f64,
+    pub geom_nonlinear: bool,
+}
+
+/// The Timoshenko bending block for one plane, in `[v1, r1, v2, r2]` order with `r = +dv/dx` (local z bending;
+/// the local-y block flips the off-diagonal signs). `phi = 0` is the Euler-Bernoulli block.
+fn timoshenko_block(ei: f64, l: f64, phi: f64) -> [[f64; 4]; 4] {
+    let a = ei / (l * l * l * (1.0 + phi));
+    let (k11, k12, k22, k24) = (
+        12.0 * a,
+        6.0 * a * l,
+        a * l * l * (4.0 + phi),
+        a * l * l * (2.0 - phi),
+    );
+    #[rustfmt::skip]
+    let b = [
+        [ k11,  k12, -k11,  k12],
+        [ k12,  k22, -k12,  k24],
+        [-k11, -k12,  k11, -k12],
+        [ k12,  k24, -k12,  k22],
+    ];
+    b
+}
+
+/// OpenSees' shear-flexible geometric stiffness block per unit axial force (same order and sign rule as
+/// `timoshenko_block`); `phi = 0` gives the standard consistent block.
+fn timoshenko_geometric_block(l: f64, phi: f64) -> [[f64; 4]; 4] {
+    let b = 1.0 / (30.0 * l * (1.0 + phi).powi(2));
+    let k11 = b * (30.0 * phi * phi + 60.0 * phi + 36.0);
+    let k22 = b * l * l * (2.5 * phi * phi + 5.0 * phi + 4.0);
+    let k24 = -b * l * l * (2.5 * phi * phi + 5.0 * phi + 1.0);
+    let k12 = b * l * 3.0;
+    #[rustfmt::skip]
+    let m = [
+        [ k11,  k12, -k11,  k12],
+        [ k12,  k22, -k12,  k24],
+        [-k11, -k12,  k11, -k12],
+        [ k12,  k24, -k12,  k22],
+    ];
+    m
+}
+
+/// Writes a plane's 4×4 block into `k` at `dofs`, flipping the off-diagonal (translation-rotation) terms for the
+/// local-y plane, where `ry = -dw/dx`.
+fn put_block<const N: usize>(
+    k: &mut SMatrix<f64, N, N>,
+    dofs: [usize; 4],
+    block: [[f64; 4]; 4],
+    scale: f64,
+    flip: bool,
+) {
+    for (bi, &gi) in dofs.iter().enumerate() {
+        for (bj, &gj) in dofs.iter().enumerate() {
+            let sign = if flip && (bi % 2 != bj % 2) {
+                -1.0
+            } else {
+                1.0
+            };
+            k[(gi, gj)] = scale * sign * block[bi][bj];
+        }
+    }
+}
+
 /// A 2-node, prismatic, linear-elastic 2D beam-column (Euler-Bernoulli, no
 /// shear deformation): closed-form stiffness, no iteration — unlike
 /// `Truss`/`ZeroLength`, there's no `Material` dispatch here, since the
@@ -65,6 +138,8 @@ pub struct ElasticBeamColumn {
     pub release: u8,
     /// Rigid end offsets (`-jntOffset`), applied by the element dispatch.
     pub joint_offsets: Option<JointOffsets<2>>,
+    /// Timoshenko shear deformation (OpenSees `ElasticTimoshenkoBeam2d`); `None` is Euler-Bernoulli.
+    pub shear: Option<ShearDeformation>,
 }
 
 impl ElasticBeamColumn {
@@ -86,7 +161,32 @@ impl ElasticBeamColumn {
             density: 0.0,
             release: 0,
             joint_offsets: None,
+            shear: None,
         }
+    }
+
+    pub fn with_shear(mut self, shear: Option<ShearDeformation>) -> Self {
+        self.shear = shear;
+        self
+    }
+
+    /// Whether the element uses the Corotational path: never with shear deformation (OpenSees' Timoshenko beam has none).
+    fn corotational(&self) -> bool {
+        self.shear.is_none() && self.transform == GeomTransf::Corotational
+    }
+
+    /// Whether the geometric stiffness applies: `PDelta`, or `geom_nonlinear` for a Timoshenko beam.
+    fn p_delta(&self) -> bool {
+        match self.shear {
+            Some(s) => s.geom_nonlinear,
+            None => self.transform == GeomTransf::PDelta,
+        }
+    }
+
+    /// `12 E Iz / (L^2 G Avy)`, zero without shear deformation.
+    fn phi(&self, l: f64) -> f64 {
+        self.shear
+            .map_or(0.0, |s| 12.0 * self.e * self.iz / (l * l * s.g * s.avy))
     }
 
     pub fn with_density(mut self, density: f64) -> Self {
@@ -158,6 +258,16 @@ impl ElasticBeamColumn {
               0.0, -12.0*ei/l.powi(3), -6.0*ei/l.powi(2),   0.0,  12.0*ei/l.powi(3), -6.0*ei/l.powi(2),
               0.0,   6.0*ei/l.powi(2),      2.0*ei/l,       0.0,  -6.0*ei/l.powi(2),      4.0*ei/l,
         ]);
+        let mut k = k;
+        if self.shear.is_some() {
+            put_block(
+                &mut k,
+                [1, 2, 4, 5],
+                timoshenko_block(ei, l, self.phi(l)),
+                1.0,
+                false,
+            );
+        }
         k
     }
 
@@ -168,6 +278,16 @@ impl ElasticBeamColumn {
     fn geometric_stiffness(&self, p: f64, length: f64) -> SMatrix<f64, 6, 6> {
         let l = length;
         let mut kg = SMatrix::<f64, 6, 6>::zeros();
+        if self.shear.is_some() {
+            put_block(
+                &mut kg,
+                [1, 2, 4, 5],
+                timoshenko_geometric_block(l, self.phi(l)),
+                p,
+                false,
+            );
+            return kg;
+        }
         #[rustfmt::skip]
         let block = [
             [ 6.0/5.0,       l/10.0,      -6.0/5.0,       l/10.0],
@@ -198,14 +318,14 @@ impl ElasticBeamColumn {
         if self.release != 0 {
             // Axial force is independent of the end rotations, so `N` is the same before condensing.
             let mut k = *k_local;
-            if self.transform == GeomTransf::PDelta {
+            if self.p_delta() {
                 k += self.geometric_stiffness((k_local * d_local)[3], length);
             }
             let k = condense(&k, None, &self.released());
             return (k * d_local, k);
         }
         let mut resistance = k_local * d_local;
-        if self.transform != GeomTransf::PDelta {
+        if !self.p_delta() {
             return (resistance, *k_local);
         }
         let kg = self.geometric_stiffness(resistance[3], length); // tension-positive axial force at node j
@@ -232,7 +352,7 @@ impl ElasticBeamColumn {
         node_i: &Node,
         node_j: &Node,
     ) -> (SMatrix<f64, 6, 6>, SVector<f64, 6>) {
-        if self.transform == GeomTransf::Corotational {
+        if self.corotational() {
             let transform = Corotational2d::new(node_i, node_j);
             let k_basic = self.basic_stiffness(transform.initial_length());
             let q = k_basic * transform.basic_deformation();
@@ -270,7 +390,7 @@ impl ElasticBeamColumn {
     /// with the current committed displacement — no cache to keep in
     /// sync).
     pub(super) fn local_force(&self, node_i: &Node, node_j: &Node) -> SVector<f64, 6> {
-        if self.transform == GeomTransf::Corotational {
+        if self.corotational() {
             let transform = Corotational2d::new(node_i, node_j);
             let k_basic = self.basic_stiffness(transform.initial_length());
             let q = k_basic * transform.basic_deformation();
@@ -307,7 +427,7 @@ impl ElasticBeamColumn {
         if !load.has_beam() {
             return SVector::<f64, 6>::zeros();
         }
-        if self.transform == GeomTransf::Corotational {
+        if self.corotational() {
             let transform = Corotational2d::new(node_i, node_j);
             let l = transform.initial_length();
             return transform.global_to_local().transpose()
@@ -326,7 +446,7 @@ impl ElasticBeamColumn {
         node_j: &Node,
         load: &ElementLoad,
     ) -> SVector<f64, 6> {
-        if self.transform == GeomTransf::Corotational {
+        if self.corotational() {
             let length = Corotational2d::new(node_i, node_j).initial_length();
             return self.condensed_load(length, Self::beam_load_local(length, load));
         }
@@ -393,6 +513,9 @@ pub struct ElasticBeamColumn3 {
     pub release_y: u8,
     /// Rigid end offsets (`-jntOffset`), applied by the element dispatch.
     pub joint_offsets: Option<JointOffsets<3>>,
+    /// Timoshenko shear deformation (OpenSees `ElasticTimoshenkoBeam3d`; its `g` is unused, the element's own is);
+    /// `None` is Euler-Bernoulli.
+    pub shear: Option<ShearDeformation>,
 }
 
 impl ElasticBeamColumn3 {
@@ -422,7 +545,31 @@ impl ElasticBeamColumn3 {
             release_z: 0,
             release_y: 0,
             joint_offsets: None,
+            shear: None,
         }
+    }
+
+    pub fn with_shear(mut self, shear: Option<ShearDeformation>) -> Self {
+        self.shear = shear;
+        self
+    }
+
+    /// Whether the geometric stiffness applies: `PDelta3`, or `geom_nonlinear` for a Timoshenko beam.
+    fn p_delta(&self) -> bool {
+        match self.shear {
+            Some(s) => s.geom_nonlinear,
+            None => matches!(self.transform, GeomTransf3::PDelta3 { .. }),
+        }
+    }
+
+    /// `(phi_y, phi_z)`: `12 E Iy / (L^2 G Avz)` and `12 E Iz / (L^2 G Avy)`, zero without shear deformation.
+    fn phis(&self, l: f64) -> (f64, f64) {
+        self.shear.map_or((0.0, 0.0), |s| {
+            (
+                12.0 * self.e * self.iy / (l * l * self.g * s.avz),
+                12.0 * self.e * self.iz / (l * l * self.g * s.avy),
+            )
+        })
     }
 
     pub fn with_density(mut self, density: f64) -> Self {
@@ -519,6 +666,23 @@ impl ElasticBeamColumn3 {
             }
         }
 
+        if self.shear.is_some() {
+            let (phi_y, phi_z) = self.phis(l);
+            put_block(
+                &mut k,
+                [1, 5, 7, 11],
+                timoshenko_block(eiz, l, phi_z),
+                1.0,
+                false,
+            );
+            put_block(
+                &mut k,
+                [2, 4, 8, 10],
+                timoshenko_block(eiy, l, phi_y),
+                1.0,
+                true,
+            );
+        }
         k
     }
 
@@ -532,14 +696,14 @@ impl ElasticBeamColumn3 {
     ) -> (SpatialElementVector, SpatialElementMatrix) {
         if self.release_z != 0 || self.release_y != 0 {
             let mut k = *k_local;
-            if matches!(self.transform, GeomTransf3::PDelta3 { .. }) {
+            if self.p_delta() {
                 k += self.geometric_stiffness((k_local * d_local)[6], length);
             }
             let k = condense(&k, None, &self.released());
             return (k * d_local, k);
         }
         let mut resistance = k_local * d_local;
-        if !matches!(self.transform, GeomTransf3::PDelta3 { .. }) {
+        if !self.p_delta() {
             return (resistance, *k_local);
         }
         let kg = self.geometric_stiffness(resistance[6], length); // tension-positive axial force at node j
@@ -566,6 +730,24 @@ impl ElasticBeamColumn3 {
     fn geometric_stiffness(&self, p: f64, length: f64) -> SpatialElementMatrix {
         let l = length;
         let mut kg = SpatialElementMatrix::zeros();
+        if self.shear.is_some() {
+            let (phi_y, phi_z) = self.phis(l);
+            put_block(
+                &mut kg,
+                [1, 5, 7, 11],
+                timoshenko_geometric_block(l, phi_z),
+                p,
+                false,
+            );
+            put_block(
+                &mut kg,
+                [2, 4, 8, 10],
+                timoshenko_geometric_block(l, phi_y),
+                p,
+                true,
+            );
+            return kg;
+        }
 
         // Bending about local z: [v1, rz1, v2, rz2] = indices [1, 5, 7, 11].
         let z_dof = [1, 5, 7, 11];
@@ -863,5 +1045,148 @@ mod spatial_tests {
             .into_owned()
             .dot(&r.row(0).transpose());
         assert!((axial_disp_of_force - expected_axial_force).abs() < 1e-9);
+    }
+}
+
+#[cfg(test)]
+mod timoshenko_tests {
+    use super::*;
+
+    fn shear(avy: f64, avz: f64, geom_nonlinear: bool) -> Option<ShearDeformation> {
+        Some(ShearDeformation {
+            g: 12_000.0,
+            avy,
+            avz,
+            geom_nonlinear,
+        })
+    }
+
+    /// A cantilever's tip under end shear: `P L^3 / 3EI + P L / (G Av)`, the tip rotation `P L^2 / 2EI` unchanged
+    /// (exact for a Timoshenko beam), in both planes of the 3D beam and in 2D.
+    #[test]
+    fn cantilever_tip_adds_the_shear_deflection() {
+        let (e, g, a, j, iy, iz, l) = (30_000.0, 12_000.0, 20.0, 5.0, 400.0, 800.0, 40.0);
+        let (avy, avz) = (15.0, 10.0);
+        let beam = ElasticBeamColumn3::new(
+            Node3Id::default(),
+            Node3Id::default(),
+            e,
+            g,
+            a,
+            j,
+            iy,
+            iz,
+            GeomTransf3::linear([0.0, 0.0, 1.0]),
+        )
+        .with_shear(shear(avy, avz, false));
+        let k = beam
+            .local_elastic_stiffness(l)
+            .fixed_view::<6, 6>(6, 6)
+            .into_owned();
+        let (fy, fz) = (50.0, 30.0);
+        let d = k
+            .lu()
+            .solve(&SVector::<f64, 6>::from_row_slice(&[
+                0.0, fy, fz, 0.0, 0.0, 0.0,
+            ]))
+            .unwrap();
+        let close = |x: f64, y: f64| (x - y).abs() < 1e-9 * y.abs().max(1.0);
+        assert!(
+            close(d[1], fy * l.powi(3) / (3.0 * e * iz) + fy * l / (g * avy)),
+            "uy {}",
+            d[1]
+        );
+        assert!(close(d[5], fy * l * l / (2.0 * e * iz)), "rz {}", d[5]);
+        assert!(
+            close(d[2], fz * l.powi(3) / (3.0 * e * iy) + fz * l / (g * avz)),
+            "uz {}",
+            d[2]
+        );
+        assert!(close(d[4], -fz * l * l / (2.0 * e * iy)), "ry {}", d[4]);
+
+        let planar = ElasticBeamColumn::new(
+            NodeId::default(),
+            NodeId::default(),
+            e,
+            a,
+            iz,
+            GeomTransf::Linear,
+        )
+        .with_shear(Some(ShearDeformation {
+            g,
+            avy,
+            avz: 0.0,
+            geom_nonlinear: false,
+        }));
+        let k = planar
+            .local_elastic_stiffness(l)
+            .fixed_view::<3, 3>(3, 3)
+            .into_owned();
+        let d = k.lu().solve(&SVector::<f64, 3>::new(0.0, fy, 0.0)).unwrap();
+        assert!(close(
+            d[1],
+            fy * l.powi(3) / (3.0 * e * iz) + fy * l / (g * avy)
+        ));
+        assert!(close(d[2], fy * l * l / (2.0 * e * iz)));
+    }
+
+    /// A very large shear area recovers the Euler-Bernoulli stiffness and geometric stiffness, and the geometric
+    /// stiffness applies only with `geom_nonlinear`, whatever the transformation.
+    #[test]
+    fn stiff_shear_recovers_euler_bernoulli_and_p_delta_follows_the_flag() {
+        let (e, a, iz, l) = (30_000.0, 20.0, 800.0, 40.0);
+        let eb = ElasticBeamColumn::new(
+            NodeId::default(),
+            NodeId::default(),
+            e,
+            a,
+            iz,
+            GeomTransf::PDelta,
+        );
+        let tim = eb.clone().with_shear(Some(ShearDeformation {
+            g: 1e30,
+            avy: 1.0,
+            avz: 0.0,
+            geom_nonlinear: true,
+        }));
+        let rel = |x: SMatrix<f64, 6, 6>, y: SMatrix<f64, 6, 6>| (x - y).norm() / y.norm();
+        assert!(
+            rel(
+                tim.local_elastic_stiffness(l),
+                eb.local_elastic_stiffness(l)
+            ) < 1e-12
+        );
+        assert!(
+            rel(
+                tim.geometric_stiffness(-3.0, l),
+                eb.geometric_stiffness(-3.0, l)
+            ) < 1e-12
+        );
+        assert!(tim.p_delta() && eb.p_delta());
+        let linear = eb.clone().with_shear(Some(ShearDeformation {
+            g: 1e30,
+            avy: 1.0,
+            avz: 0.0,
+            geom_nonlinear: false,
+        }));
+        assert!(
+            !linear.p_delta(),
+            "OpenSees' Timoshenko beam ignores the PDelta transformation"
+        );
+        let corot = ElasticBeamColumn::new(
+            NodeId::default(),
+            NodeId::default(),
+            e,
+            a,
+            iz,
+            GeomTransf::Corotational,
+        )
+        .with_shear(Some(ShearDeformation {
+            g: 1.0,
+            avy: 1.0,
+            avz: 0.0,
+            geom_nonlinear: false,
+        }));
+        assert!(!corot.corotational());
     }
 }

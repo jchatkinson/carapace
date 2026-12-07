@@ -33,6 +33,7 @@ fn propped(
         density: vec![0.0],
         releases,
         joint_offsets,
+        shear: vec![],
     };
     input.load_patterns = LoadPatternTable {
         series: vec![TimeSeriesSpec::Linear { slope: 1.0 }],

@@ -121,6 +121,10 @@ pub struct ElasticBeamColumn2dTable {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "tsify", tsify(optional))]
     pub joint_offsets: Vec<JointOffsetRow>,
+    /// Timoshenko shear deformation per row (OpenSees `ElasticTimoshenkoBeam`). Sparse: rows without one are Euler-Bernoulli.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub shear: Vec<ShearRow>,
 }
 
 /// A beam-column's rigid end offsets (OpenSees `geomTransf ... -jntOffset dI dJ`): global vectors from node i and node
@@ -133,6 +137,28 @@ pub struct JointOffsetRow {
     pub row: u32,
     pub i: Vec<f64>,
     pub j: Vec<f64>,
+}
+
+/// Timoshenko shear deformation on an elastic beam-column row, as OpenSees' `ElasticTimoshenkoBeam2d` / `3d`: the
+/// shear areas `avy` (along local y) and, in 3D, `avz` (along local z); the shear modulus `g` in 2D (the 3D table has
+/// its own `g` column); `geomNonlinear` adds OpenSees' shear-flexible geometric stiffness (its `-geomNonlinear`). The
+/// element then ignores whether its transformation is `PDelta` or `Corotational`, as OpenSees' does.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ShearRow {
+    pub row: u32,
+    pub avy: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub avz: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub g: Option<f64>,
+    #[serde(default)]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub geom_nonlinear: bool,
 }
 
 /// An elastic beam-column's end moment releases, as OpenSees release codes (`0` none, `1` end i, `2` end j, `3` both):
@@ -173,6 +199,10 @@ pub struct ElasticBeamColumn3dTable {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "tsify", tsify(optional))]
     pub joint_offsets: Vec<JointOffsetRow>,
+    /// Timoshenko shear deformation per row (OpenSees `ElasticTimoshenkoBeam`). Sparse: rows without one are Euler-Bernoulli.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub shear: Vec<ShearRow>,
 }
 
 /// Shared shape for 2D `DispBeamColumn` and `ForceBeamColumn` — both are one

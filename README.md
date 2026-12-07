@@ -28,6 +28,8 @@ how to extend it are described in [`docs/architecture.md`](docs/architecture.md)
   transforms (2D + 3D); `PDelta` uses the consistent geometric stiffness (exact beam-column result,
   about 1% from OpenSees' simplified `PDelta` per element)
 - [x] End moment releases on ElasticBeamColumn (OpenSees `-release`, `-releasez`, `-releasey`), by static condensation
+- [x] Shear deformation on ElasticBeamColumn (OpenSees `ElasticTimoshenkoBeam2d/3d`): input `shear` rows (`avy`, `avz` in 3D, `g` in 2D, `geomNonlinear`); the transformation geometry is ignored when present, as in OpenSees
+- [x] Shear deformation on ElasticBeamColumn (OpenSees `ElasticTimoshenkoBeam2d/3d`): input `shear` rows (`avy`, `avz` in 3D, `g` in 2D, `geomNonlinear`); the transformation geometry is ignored when present, as in OpenSees
 - [x] Rigid joint offsets (`-jntOffset`) on elastic and displacement-based fiber beam-columns, `Linear`/`PDelta` (2D + 3D)
 - [x] DispBeamColumn — fiber-discretized, displacement-based (2D uniaxial,
   3D biaxial)
