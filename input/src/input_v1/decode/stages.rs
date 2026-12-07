@@ -6,8 +6,9 @@
 
 use carapace_core::analysis::{
     Algorithm, AnalysisError, ArcDirection, ArcLength, ArcPredictor, ArcScales, ArcSeed,
-    Backtracking, ConvergenceTest, DisplacementTarget, GroundMotion, Integrator, LineSearch,
-    LoadFactorTarget, MaterialLimitTarget, RayleighDamping, TangentStrategy,
+    Backtracking, ConvergenceTest, DisplacementTarget, GroundMotion, InitialAcceleration,
+    Integrator, LineSearch, LoadFactorTarget, MaterialLimitTarget, RayleighDamping,
+    TangentStrategy,
 };
 use carapace_core::model::{LimitStateConfig, LoadPatternId, LoadSeries};
 
@@ -15,7 +16,8 @@ use super::shared::check_dof_within;
 use crate::input_v1::error::DecodeError;
 use crate::input_v1::sequence::{
     AlgorithmSpec, ArcDirectionSpec, ArcLengthSpec, ArcPredictorSpec, ArcScalesSpec,
-    ConvergenceSpec, IntegratorSpec, LineSearchSpec, StageSpec, TangentStrategySpec,
+    ConvergenceSpec, InitialAccelerationSpec, IntegratorSpec, LineSearchSpec, StageSpec,
+    TangentStrategySpec,
 };
 use crate::input_v1::session::{CompiledStage, CompiledStageKind};
 use crate::input_v1::tables::TimeSeriesSpec;
@@ -150,6 +152,7 @@ pub(super) fn compile_stages<NId: Copy, EId: Copy, Load: Clone>(
                     ground_motions,
                     algorithm,
                     convergence,
+                    initial_acceleration,
                     ..
                 } => {
                     if !dt.is_finite() || *dt <= 0.0 {
@@ -185,6 +188,14 @@ pub(super) fn compile_stages<NId: Copy, EId: Copy, Load: Clone>(
                             convergence: convergence_of(*convergence, stage.id(), false)?,
                             dt: *dt,
                             ground_motions,
+                            initial_acceleration: match initial_acceleration {
+                                InitialAccelerationSpec::Committed => {
+                                    InitialAcceleration::Committed
+                                }
+                                InitialAccelerationSpec::Equilibrium => {
+                                    InitialAcceleration::Equilibrium
+                                }
+                            },
                         },
                     )
                 }

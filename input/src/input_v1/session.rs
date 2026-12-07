@@ -15,8 +15,8 @@
 
 use carapace_core::analysis::{
     modal_analysis, Algorithm, Analysis, AnalysisBuilder, AnalysisError, ArcFailure, ArcStepInfo,
-    ConstraintHandler, ConvergenceTest, GroundMotion, Integrator, Mode, RayleighDamping,
-    StopReason, TransientAnalysis,
+    ConstraintHandler, ConvergenceTest, GroundMotion, InitialAcceleration, Integrator, Mode,
+    RayleighDamping, StopReason, TransientAnalysis,
 };
 use carapace_core::model::NodeKey;
 use carapace_core::model::{
@@ -851,6 +851,7 @@ pub(super) enum CompiledStageKind<NId> {
         modal_anchors: Option<ModalDampingAnchors>,
         dt: f64,
         ground_motions: Vec<GroundMotion>,
+        initial_acceleration: InitialAcceleration,
     },
 }
 
@@ -1590,6 +1591,7 @@ where
                 modal_anchors,
                 dt,
                 ground_motions,
+                initial_acceleration,
             } => {
                 let resolved = (|| -> Result<RayleighDamping, AnalysisError> {
                     let Some(anchors) = modal_anchors else {
@@ -1625,6 +1627,7 @@ where
                         for motion in ground_motions.iter().cloned() {
                             analysis = analysis.with_ground_motion(motion);
                         }
+                        analysis = analysis.with_initial_acceleration(*initial_acceleration);
                         self.runner = Some(StageRunner::Transient {
                             analysis,
                             steps_remaining: stage.steps,

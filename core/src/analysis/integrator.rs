@@ -128,7 +128,7 @@ impl<NId: Copy> Integrator<NId> {
                 let (k, _resistance) = domain.assemble_tangent_and_resistance(current_pseudo_time);
                 let sensitivity = domain.assemble_reference_load_sensitivity(current_pseudo_time);
                 let unit_response = solver.solve(&k, &sensitivity)?;
-                let delta_lambda = increment / unit_response[eq];
+                let delta_lambda = increment / control_response(unit_response[eq])?;
                 Ok((
                     current_pseudo_time + delta_lambda,
                     Some(unit_response * delta_lambda),
@@ -194,7 +194,7 @@ impl<NId: Copy> Integrator<NId> {
                     Some(factorization) => factorization.solve(&sensitivity),
                     None => solver.solve(k, &sensitivity)?,
                 };
-                let delta_lambda = -du_bar[eq] / unit_response[eq];
+                let delta_lambda = -du_bar[eq] / control_response(unit_response[eq])?;
                 let du = du_bar + unit_response * delta_lambda;
                 Ok((delta_lambda, du))
             }
@@ -202,5 +202,16 @@ impl<NId: Copy> Integrator<NId> {
                 unreachable!("Analysis::step routes ArcLength to its continuation driver")
             }
         }
+    }
+}
+
+/// The controlled DOF's response to the reference load, which `DisplacementControl` divides by: an error when
+/// it is zero (the load does not move that DOF, e.g. a flat stretch of a `path` series) or not finite, as
+/// OpenSees' `DisplacementControl::newStep`/`update` fail instead of dividing.
+fn control_response(value: f64) -> Result<f64, AnalysisError> {
+    if value == 0.0 || !value.is_finite() {
+        Err(AnalysisError::ZeroLoadSensitivity)
+    } else {
+        Ok(value)
     }
 }

@@ -65,6 +65,9 @@ pub(crate) struct IterationOutcome {
 /// `correct_du` receives a factorization only when it was formed from
 /// this iteration's operator, allowing additional right-hand sides to
 /// reuse it without accidentally using an older tangent.
+/// `krylov_tests_raw`: under `KrylovNewton`, test the raw correction `J^-1 R` (`TransientAnalysis`, as
+/// OpenSees' `Newmark`) instead of the applied increment (`Analysis`, as OpenSees' `LoadControl` and
+/// `DisplacementControl`, whose `update` stores the increment it applied for the test).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn iterate_to_equilibrium<const NDIM: usize, const NDOF: usize, NId, E>(
     step: usize,
@@ -85,6 +88,7 @@ pub(crate) fn iterate_to_equilibrium<const NDIM: usize, const NDOF: usize, NId, 
     ) -> Result<(DVector<f64>, f64), AnalysisError>,
     mut after_increment: impl FnMut(&mut Domain<NDIM, NDOF, NId, E>),
     force_tolerance: Option<&ForceTolerance>,
+    krylov_tests_raw: bool,
 ) -> Result<(IterationOutcome, f64), AnalysisError>
 where
     NId: NodeKey,
@@ -153,9 +157,14 @@ where
             .expect("just factored or already cached above");
         let du_raw = factorization.solve(&residual);
 
-        // KrylovNewton applies the accelerated update but, as OpenSees, tests the raw correction.
+        // KrylovNewton applies the accelerated update. Which increment the test sees follows OpenSees: its
+        // static integrators write the applied (accelerated, corrected) increment back as the system's
+        // solution before the test, Newmark does not, so a transient step tests the raw correction.
         let (du_pre_correct, raw_for_test) = match &mut krylov {
-            Some(accelerator) => (accelerator.accelerate(&du_raw), Some(du_raw)),
+            Some(accelerator) => {
+                let accelerated = accelerator.accelerate(&du_raw);
+                (accelerated, krylov_tests_raw.then_some(du_raw))
+            }
             None => (du_raw, None),
         };
         let (du, delta_scalar) = correct_du(

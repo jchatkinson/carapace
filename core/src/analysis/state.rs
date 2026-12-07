@@ -341,6 +341,7 @@ where
                     },
                     |_domain| {},
                     force_tolerance.as_ref(),
+                    false,
                 )?;
                 self.load_factor = load_factor;
                 (outcome.iterations, outcome.factorizations)

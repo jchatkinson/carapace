@@ -474,7 +474,7 @@ Stages run in order.
 | `modal` | `id`, `modes` |
 | `reset` | `id` |
 | `installSheathing` | `id` |
-| `transient` | `id`, `steps`, `dt`, `damping: { alphaM, betaK, betaKComm?, betaKInit?, modalAnchors? }`, `groundMotions: GroundMotionSpec[]`, `algorithm?`, `convergence?` |
+| `transient` | `id`, `steps`, `dt`, `damping: { alphaM, betaK, betaKComm?, betaKInit?, modalAnchors? }`, `groundMotions: GroundMotionSpec[]`, `algorithm?` (default `{ kind: "newton", tangent: "current" }`), `initialAcceleration?: "committed" \| "equilibrium"`, `convergence?` |
 
 `damping` is OpenSees' `rayleigh alphaM betaK betaKinit betaKcomm`:
 `C = alphaM*M + betaK*K_t + betaKComm*K_c`. `K_t` is the current (trial) tangent and `K_c` the tangent
@@ -484,6 +484,12 @@ fiber cracks, yields or unloads, which makes the `betaK` damping force discontin
 Newton. `betaKInit` (initial-stiffness damping) is not supported yet; it may be omitted or `0`, and any
 other value fails decoding (`InvalidAnalysisOption`, field `damping.betaKInit`). Unknown keys in
 `damping` or `modalAnchors` fail parsing (OpenSees spells it `betaKcomm`; the wire key is `betaKComm`).
+
+`initialAcceleration` sets the accelerations the first Newmark step starts from. `"committed"`
+(default) continues from the accelerations the domain arrived with, as OpenSees' Newmark does: zero after a
+static stage or at the start, the last committed values after a preceding `transient` stage. `"equilibrium"`
+solves `M a0 = F(0) - R(u0) - C v0` instead, for a load that is suddenly applied at the stage's start
+(a step response from rest); a model without mass at every free DOF it touches then fails to solve.
 
 Optional `damping.modalAnchors: { mode1, mode2, ratio, stiffness? }` uses positive, 1-based
 mode numbers and a damping ratio in `[0, 1]`. At transient-stage entry, the engine
@@ -571,7 +577,10 @@ load factor/time it starts from (`0`, or the carried load factor above): the sta
 
 `convergence`:
 
-- `{ kind: "normUnbalance" | "normDispIncr" | "energyIncr", tol, maxIter }`
+- `{ kind: "normUnbalance" | "normDispIncr" | "energyIncr", tol, maxIter }`, as OpenSees' tests: converged when
+  `||r|| <= tol`, `||du|| <= tol` or `0.5 |du . r| <= tol` (2-norms; `r` is the residual after the update).
+  Under `krylovNewton`, `du` is the applied (accelerated) increment in a `static` stage and the raw correction
+  in a `transient` stage, as in OpenSees.
 - `{ kind: "combined", forceTol, momentTol?, relativeTol?, displacementTol?, maxIter }`
 
 ### Recorders
@@ -697,7 +706,7 @@ condensed; at least `modes` DOFs must carry mass.
 
 `failedToConverge {step}`, `singularSystem`, `invalidConstraint`,
 `invalidModeCount {requested, freeDofs}`, `invalidOption {field}`,
-`unsupportedLoadSeries`, `zeroLoadSensitivity`,
+`unsupportedLoadSeries`, `zeroLoadSensitivity` (arc length: no reference load; `displacementControl`: the reference load does not move the controlled DOF),
 `initialStateNotInEquilibrium {measure}`, `missingSeedDirection`,
 `cutbacksExhausted {step, attempts, radius, lastFailure}`, `continuationComplete`,
 `loadControlExhausted {step, acceptedLoadFactor}` (a `loadControlCutbacks` stage halved down to

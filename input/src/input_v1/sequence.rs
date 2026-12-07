@@ -471,12 +471,40 @@ pub enum StageSpec {
         dt: f64,
         damping: DampingSpec,
         ground_motions: Vec<GroundMotionSpec>,
-        /// Omitted algorithms preserve the original linear Newmark solve.
-        #[serde(default)]
+        /// Omitted means Newton on the current tangent, OpenSees' default algorithm.
+        #[serde(default = "AlgorithmSpec::transient_default")]
+        #[cfg_attr(feature = "tsify", tsify(optional))]
         algorithm: AlgorithmSpec,
         #[cfg_attr(feature = "tsify", tsify(optional))]
         convergence: Option<ConvergenceSpec>,
+        /// Where the stage's initial acceleration comes from; omitted means `committed` (OpenSees).
+        #[serde(default)]
+        #[cfg_attr(feature = "tsify", tsify(optional))]
+        initial_acceleration: InitialAccelerationSpec,
     },
+}
+
+/// `committed`: the node accelerations the stage starts from (zero after a static stage, the last step's after
+/// a transient one), as OpenSees' `Newmark`. `equilibrium`: solved from equilibrium at `t = 0`,
+/// `M a0 = F0 - R(u0) - C v0 - M ι ag(0)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum InitialAccelerationSpec {
+    #[default]
+    Committed,
+    Equilibrium,
+}
+
+impl AlgorithmSpec {
+    /// A transient stage's algorithm when the input omits it: Newton on the current tangent, no line search.
+    pub fn transient_default() -> Self {
+        AlgorithmSpec::Newton {
+            tangent: TangentStrategySpec::Current,
+            line_search: None,
+        }
+    }
 }
 
 impl StageSpec {

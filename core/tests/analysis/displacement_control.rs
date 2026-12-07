@@ -73,3 +73,47 @@ fn displacement_control_converges_across_yield_with_each_tangent_strategy() {
         );
     }
 }
+
+// A load that does not move the controlled DOF (two uncoupled springs, the
+// load on one, the control on the other) has zero load sensitivity there:
+// the step fails with `ZeroLoadSensitivity`, as OpenSees' DisplacementControl
+// fails, instead of dividing by zero into an infinite load factor.
+#[test]
+fn displacement_control_on_a_dof_the_load_does_not_move_fails_cleanly() {
+    let mut domain = Domain::new();
+    let ground = domain.add_node(Node::new([0.0, 0.0]).fix(0).fix(1).fix(2));
+    let loaded = domain.add_node(Node::new([1.0, 0.0]).fix(1).fix(2));
+    let controlled = domain.add_node(Node::new([2.0, 0.0]).fix(1).fix(2));
+    for node in [loaded, controlled] {
+        domain.add_element(Element::ZeroLength(
+            ZeroLength::new(ground, node).with_material(0, Material::Elastic { e: 100.0 }),
+        ));
+    }
+    domain.load_node(loaded, 0, 1.0);
+    let mut analysis = AnalysisBuilder::new()
+        .constraint_handler(ConstraintHandler::Plain)
+        .integrator(Integrator::DisplacementControl {
+            node: controlled,
+            dof: 0,
+            increment: 0.01,
+        })
+        .algorithm(Algorithm::Newton {
+            tangent: TangentStrategy::Current,
+            line_search: None,
+        })
+        .test(ConvergenceTest::NormUnbalance {
+            tol: 1e-10,
+            max_iter: 10,
+        })
+        .build(domain);
+    let error = analysis
+        .step()
+        .expect_err("zero load sensitivity must fail");
+    assert!(
+        matches!(
+            error,
+            carapace_core::analysis::AnalysisError::ZeroLoadSensitivity
+        ),
+        "unexpected error: {error:?}"
+    );
+}

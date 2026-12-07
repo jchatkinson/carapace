@@ -26,7 +26,10 @@ pub enum AnalysisError {
     /// (its slope isn't valid across a load reversal or breakpoint).
     UnsupportedLoadSeries,
     /// Arc-length continuation's combined reference-load sensitivity is
-    /// zero on every free equation: there is no load to continue.
+    /// zero on every free equation: there is no load to continue. Also
+    /// `DisplacementControl` when the reference load gives its controlled
+    /// DOF zero (or non-finite) response, so no load factor reaches the
+    /// target.
     ZeroLoadSensitivity,
     /// Arc-length continuation must start from equilibrium. `measure` is the
     /// force-test measure at entry (`||r||` for `NormUnbalance`, the largest

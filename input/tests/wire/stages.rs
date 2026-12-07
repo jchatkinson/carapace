@@ -5,7 +5,8 @@ use crate::common::{empty_input, last_sample};
 use carapace_input::input_v1::decode;
 use carapace_input::input_v1::materials::MaterialSpec;
 use carapace_input::input_v1::sequence::{
-    AlgorithmSpec, ConvergenceSpec, IntegratorSpec, RecorderSpec, SequenceSpec, StageSpec,
+    AlgorithmSpec, ConvergenceSpec, InitialAccelerationSpec, IntegratorSpec, RecorderSpec,
+    SequenceSpec, StageSpec,
 };
 use carapace_input::input_v1::tables::*;
 
@@ -33,6 +34,46 @@ fn algorithm_wire_format_uses_tagged_objects() {
     ] {
         assert!(from_value::<AlgorithmSpec>(value).is_err());
     }
+}
+
+/// A transient stage that omits `algorithm` gets Newton (OpenSees' default) and, without
+/// `initialAcceleration`, continues from the committed accelerations; both keys round-trip.
+#[test]
+fn transient_stage_defaults_to_newton_and_committed_initial_acceleration() {
+    use carapace_input::input_v1::sequence::TangentStrategySpec;
+    use serde_json::{from_value, json, to_value};
+
+    let stage = json!({
+        "kind": "transient", "id": "eq", "steps": 1, "dt": 0.01,
+        "damping": { "alphaM": 0.0, "betaK": 0.0 }, "groundMotions": []
+    });
+    let StageSpec::Transient {
+        algorithm,
+        initial_acceleration,
+        ..
+    } = from_value::<StageSpec>(stage.clone()).unwrap()
+    else {
+        panic!("not a transient stage");
+    };
+    assert_eq!(
+        algorithm,
+        AlgorithmSpec::Newton {
+            tangent: TangentStrategySpec::Current,
+            line_search: None
+        }
+    );
+    assert_eq!(initial_acceleration, InitialAccelerationSpec::Committed);
+
+    let mut explicit = stage;
+    explicit["initialAcceleration"] = json!("equilibrium");
+    let parsed = from_value::<StageSpec>(explicit).unwrap();
+    assert_eq!(
+        to_value(&parsed).unwrap()["initialAcceleration"],
+        json!("equilibrium")
+    );
+    let mut bad = to_value(&parsed).unwrap();
+    bad["initialAcceleration"] = json!("zero");
+    assert!(from_value::<StageSpec>(bad).is_err());
 }
 
 /// Nonlinear equilibrium must be the same across each configurable solver.
@@ -113,6 +154,7 @@ fn configurable_algorithms_solve_static_and_transient_yielding() {
             input.sequence = SequenceSpec {
                 stages: vec![if transient {
                     StageSpec::Transient {
+                        initial_acceleration: InitialAccelerationSpec::default(),
                         id: "yield".into(),
                         steps: 1,
                         dt: 0.1,
@@ -201,6 +243,10 @@ fn decodes_a_transient_stage_and_matches_damped_free_vibration_closed_form() {
     };
     input.sequence = SequenceSpec {
         stages: vec![StageSpec::Transient {
+            // The load is suddenly applied at t = 0 from rest, so the
+            // closed form needs a0 = F/m (equilibrium), not the committed
+            // a = 0 that an OpenSees-style continuation would carry over.
+            initial_acceleration: InitialAccelerationSpec::Equilibrium,
             id: "dynamic".to_string(),
             steps,
             dt,
@@ -279,6 +325,7 @@ fn modal_damping_anchors_resolve_at_transient_entry() {
     };
     input.sequence = SequenceSpec {
         stages: vec![StageSpec::Transient {
+            initial_acceleration: InitialAccelerationSpec::default(),
             id: "dynamic".into(),
             steps: 100,
             dt: 0.01,

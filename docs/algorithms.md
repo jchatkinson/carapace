@@ -24,8 +24,12 @@ The `algorithm` field accepts configurable objects:
 | `{ kind: "newton", ... }` | Newton with configurable tangent and optional line search |
 | `{ kind: "krylovNewton", tangent, maxDimension }` | Newton with Krylov acceleration |
 
-Static stages continue to require `algorithm`. Transient stages may omit it,
-preserving the original linear Newmark solve. Both stage kinds accept an
+Static stages require `algorithm`. Transient stages may omit it; the default
+is `{ kind: "newton", tangent: "current" }`, as OpenSees' default algorithm.
+`linear` is one Newton iteration per step against the true residual, starting
+from the Newmark predictor (OpenSees' `Linear`): exact for a linear model, and
+for a nonlinear one the unbalance it leaves is not carried to the next step.
+Both stage kinds accept an
 optional `convergence` setting; the default is
 `{ kind: "normUnbalance", tol: 1e-6, maxIter: 20 }`.
 Linear solves ignore convergence settings. For nonlinear dynamic response,

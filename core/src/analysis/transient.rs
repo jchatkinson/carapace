@@ -96,6 +96,22 @@ pub struct TransientAnalysis<
     next_committed_k: Option<Vec<Triplet<usize, usize, f64>>>,
     /// The effective operator's sorted sparsity pattern, reused across iterations and steps.
     pattern: TripletPattern,
+    initial_acceleration: InitialAcceleration,
+    /// The node accelerations the domain arrived with, for `InitialAcceleration::Committed`.
+    committed_acceleration: DVector<f64>,
+}
+
+/// Where a transient analysis's initial acceleration comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InitialAcceleration {
+    /// From equilibrium at `t = 0`: `M a0 = F0 - R(u0) - C v0 - M ι ag(0)`. Consistent initial conditions
+    /// for a run that starts from rest or from given displacements and velocities.
+    #[default]
+    Equilibrium,
+    /// The domain's committed node accelerations, as OpenSees' `Newmark::domainChanged` does: zero after a
+    /// static stage, the last step's after a transient one. A load applied as a step at `t = 0` or a record
+    /// with `ag(0) != 0` then enters through the first step instead of through `a0`.
+    Committed,
 }
 
 /// `TransientAnalysis`'s spatial instantiation — see `Domain3`'s doc
@@ -156,9 +172,20 @@ where
             cached_factorization: None,
             next_committed_k: None,
             pattern: TripletPattern::default(),
+            initial_acceleration: InitialAcceleration::Equilibrium,
+            committed_acceleration: DVector::zeros(0),
         };
+        analysis.committed_acceleration = analysis.domain.gather_acceleration();
         analysis.recompute_initial_acceleration();
         Ok(analysis)
+    }
+
+    /// Chooses where the initial acceleration comes from (`Equilibrium` unless this is called). Must be
+    /// called before any `step()`.
+    pub fn with_initial_acceleration(mut self, initial: InitialAcceleration) -> Self {
+        self.initial_acceleration = initial;
+        self.recompute_initial_acceleration();
+        self
     }
 
     /// Opts into a real Newton corrector (`docs/algorithms.md` §6.1)
@@ -191,6 +218,12 @@ where
         let n = self.domain.num_free_dofs();
         let u0 = self.domain.gather_displacement();
         let v0 = self.domain.gather_velocity();
+        if self.initial_acceleration == InitialAcceleration::Committed {
+            self.domain
+                .scatter_state(&u0, &v0, &self.committed_acceleration);
+            self.domain.commit(self.time);
+            return;
+        }
         let (_k, resistance0) = self.domain.assemble_tangent_and_resistance(self.time);
         let load0 = self.domain.assemble_reference_load(self.time);
         // At the initial (committed) state `K_c = K_t`, so both stiffness terms share one product,
@@ -346,22 +379,16 @@ where
         let external = self.domain.assemble_reference_load(time) + self.ground_force(time);
 
         let (iterations, factorizations) = match self.algorithm {
-            // One effective-system solve at `u_n`, unconditionally
-            // accepted — today's original behavior, kept byte-for-byte
-            // (see `docs/algorithms.md` §6.1's load-bearing correctness
-            // check: the `Newton`/`KrylovNewton` arm below reduces to
-            // exactly this for a linear-material model converged in one
-            // iteration — verified in `m21_transient_corrector.rs` — so
-            // this arm isn't strictly *necessary*, but keeping it removes
-            // any risk of this well-tested closed-form path regressing).
+            // OpenSees' `Linear`: one Newton iteration from the Newmark predictor (displacement held,
+            // velocity and acceleration predicted) against the true residual, accepted without a test.
+            // For a linear model this is the classic total-displacement solve `K_eff u = f_eff`; unlike that
+            // form it does not assume `F_int = K u`, so it stays right once an element is nonlinear or
+            // carries state (it is then a one-iteration Newton step, as in OpenSees).
             Algorithm::Linear => {
-                // Newmark predictor terms — see the module doc comment's
-                // citation of the standard (e.g. Chopra, "Dynamics of
-                // Structures") formula this whole arm derives from.
-                let mass_vec = &u_n * a1 + &v_n * a2 + &a_n * a3;
-                let damp_vec = &u_n * a4 + &v_n * a5 + &a_n * a6;
-
-                let (k_eff, _resistance, _) = self.domain.assemble_newmark_system(
+                let v_p = &v_n * (-a5) - &a_n * a6;
+                let a_p = &v_n * (-a2) - &a_n * a3;
+                self.domain.scatter_state(&u_n, &v_p, &a_p);
+                let (k_eff, resistance, _) = self.domain.assemble_newmark_system(
                     &self.mass,
                     mass_coeff,
                     stiffness_coeff,
@@ -369,31 +396,27 @@ where
                     self.time,
                     &mut self.pattern,
                 );
-                // Each stiffness-damping product only when its coefficient is nonzero (the current-
-                // tangent one costs a whole assembly).
-                let k_damp_vec = (self.damping.beta_k != 0.0)
-                    .then(|| self.domain.multiply_stiffness(&damp_vec, self.time));
-                let kc_damp_vec =
-                    (beta_k_comm != 0.0).then(|| multiply_triplets(&committed_k, &damp_vec));
-
+                // Each stiffness-damping force only when its coefficient is nonzero (the current-tangent
+                // one costs a whole assembly).
+                let k_v = (self.damping.beta_k != 0.0)
+                    .then(|| self.domain.multiply_stiffness(&v_p, self.time));
+                let kc_v = (beta_k_comm != 0.0).then(|| multiply_triplets(&committed_k, &v_p));
                 let n = self.domain.num_free_dofs();
-                let mut f_eff = external;
+                let mut residual = external;
                 for i in 0..n {
-                    let mut f = self.mass[i] * (mass_vec[i] + self.damping.alpha_m * damp_vec[i]);
-                    if let Some(k_damp_vec) = &k_damp_vec {
-                        f += self.damping.beta_k * k_damp_vec[i];
+                    let mut f = resistance[i] + self.damping.alpha_m * self.mass[i] * v_p[i];
+                    if let Some(k_v) = &k_v {
+                        f += self.damping.beta_k * k_v[i];
                     }
-                    if let Some(kc_damp_vec) = &kc_damp_vec {
-                        f += beta_k_comm * kc_damp_vec[i];
+                    if let Some(kc_v) = &kc_v {
+                        f += beta_k_comm * kc_v[i];
                     }
-                    f_eff[i] += f;
+                    residual[i] -= f + self.mass[i] * a_p[i];
                 }
-
-                let u_new = self.solver.solve(&k_eff, &f_eff)?;
-
-                let delta_u = &u_new - &u_n;
-                let a_new = &delta_u * a1 - &v_n * a2 - &a_n * a3;
-                let v_new = &delta_u * a4 - &v_n * a5 - &a_n * a6;
+                let du = self.solver.solve(&k_eff, &residual)?;
+                let u_new = &u_n + &du;
+                let a_new = &du * a1 - &v_n * a2 - &a_n * a3;
+                let v_new = &du * a4 - &v_n * a5 - &a_n * a6;
                 self.domain.scatter_state(&u_new, &v_new, &a_new);
                 (1, 1)
             }
@@ -494,6 +517,7 @@ where
                         domain.scatter_state(&u_trial, &v_trial, &a_trial);
                     },
                     force_tolerance.as_ref(),
+                    true,
                 )?;
                 self.next_committed_k = last_k;
                 (outcome.iterations, outcome.factorizations)
