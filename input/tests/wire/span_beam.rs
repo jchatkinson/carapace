@@ -92,6 +92,7 @@ fn assert_identical(native: &[Frame], wire: &[Frame]) {
 }
 
 #[test]
+#[ignore = "slow CSFM span beam (~9 s debug): skipped by plain `cargo test`; CI runs it via --include-ignored"]
 fn span_beam_through_the_wire_equals_the_native_run_including_recorders() {
     let fx = fixture();
     let native = run_native(&fx);

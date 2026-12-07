@@ -167,6 +167,7 @@ fn refine_peak(points: &[(f64, f64)]) -> f64 {
 /// recorded here, not asserted as a parity figure, since there is no
 /// independent reference for it.
 #[test]
+#[ignore = "slow CSFM run (~35 s debug): skipped by plain `cargo test`; CI runs it via --include-ignored"]
 fn arc_length_passes_the_flexural_limit_point() {
     let coarse = run_arc_length(1.0);
     let fine = run_arc_length(0.5);
@@ -225,6 +226,7 @@ fn arc_length_passes_the_flexural_limit_point() {
 /// coincidence worth recording, not a parity claim (nothing here ties the
 /// two algorithms' numbers together).
 #[test]
+#[ignore = "slow CSFM run (~35 s debug): skipped by plain `cargo test`; CI runs it via --include-ignored"]
 fn load_control_stops_at_or_below_the_peak() {
     let refined_peak = refine_peak(&run_arc_length(1.0));
     assert!(

@@ -61,6 +61,7 @@ uses `comparison/.venv`), `pkg/` and `pkg-web/` (generated wasm-bindgen output, 
 
 ```
 cargo test                                   # all native tests (core + input)
+cargo test -- --include-ignored             # plus the slow CSFM runs (as CI does)
 cargo test -p carapace-core --test elements   # one integration test binary (elements, analysis, dynamics, constraints, continuum, materials; input: wire)
 cargo build -p carapace-wasm --target wasm32-unknown-unknown --release
 ```
@@ -69,6 +70,10 @@ Integration tests are one binary per area (`tests/<area>/main.rs` plus a module 
 `core/tests/{elements,analysis,dynamics,constraints,continuum,materials}` and `input/tests/wire`
 (shared builders in `wire/common.rs`). Add a test to the module for its feature and give 2D and 3D cases
 to the same module. Each file's `//!` header says what it verifies and against which reference.
+A test that takes more than a few seconds in a debug build is `#[ignore = "slow …"]` so plain `cargo test` stays
+fast; CI runs everything with `--include-ignored`. Today that is the two CSFM deep-beam arc-length runs
+(`core/tests/csfm/arclength.rs`) and the CSFM span beam (`input/tests/wire/span_beam.rs`); run them after
+touching CSFM, the arc-length integrator or the solver.
 The docs site publishes a test report (`docs-site/gen_tests.py`) built from `cargo test` output plus each test's `///` doc comment
 and its file's `//!` header, so describe what a test checks, its reference and its tolerance there.
 The benchmark page (`docs-site/gen_benchmarks.py`) renders `docs-site/benchmarks/*.json`, which are committed. They depend on

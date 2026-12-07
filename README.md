@@ -201,6 +201,7 @@ carapace/
 ```bash
 # native (fast iteration, real debuggers, no browser/Node round-trip)
 cargo test --workspace
+cargo test --workspace -- --include-ignored   # plus the slow CSFM runs, as CI does
 
 # one-time tool setup (wasm-bindgen must match Cargo.lock)
 cargo install wasm-bindgen-cli --version 0.2.128 --locked
