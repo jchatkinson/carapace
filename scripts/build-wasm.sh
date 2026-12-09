@@ -23,7 +23,11 @@ version="$([ "$opt_level" = none ] && echo 999 || "$wasm_opt" --version | grep -
 
 cd "$root"
 features=""; [ "$simd" = 0 ] || features="-C target-feature=+simd128"
-RUSTFLAGS="${RUSTFLAGS:-} $features" \
+# Panic messages carry source paths; map this machine's checkout and cargo home to fixed names so every machine
+# (CI included) builds the same bytes.
+cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+remap="--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$root=/carapace"
+RUSTFLAGS="${RUSTFLAGS:-} $features $remap" \
   cargo build -p carapace-wasm --target wasm32-unknown-unknown --release
 wasm-bindgen target/wasm32-unknown-unknown/release/carapace_wasm.wasm --out-dir "$out" --target web
 [ "$opt_level" = none ] || "$wasm_opt" "$opt_level" --enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int \
