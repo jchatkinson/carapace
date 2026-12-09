@@ -256,7 +256,9 @@ existing session interface does not require one.
 PySees ships a released wasm, not a local build. The compiler is pinned in `rust-toolchain.toml` (and
 wasm-bindgen by `Cargo.lock`), so a tag always builds the same binary.
 
-1. Set `version` under `[workspace.package]` in `Cargo.toml` and commit it on `main`.
+1. Set `version` under `[workspace.package]` in `Cargo.toml`, update the `engineVersion` it stamps into
+   `examples/models/two_storey_box_building.json` (the CLI test compares that file with a fresh expansion),
+   and commit both on `main`.
 2. Tag that commit and push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
 3. `.github/workflows/release.yml` checks the tag matches the version, runs `scripts/build-wasm.sh` and the
    smoke tests, and publishes `carapace-wasm-v0.2.0.tar.gz` (glue, typings, wasm and a `build-info.json` with

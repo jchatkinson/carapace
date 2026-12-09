@@ -7,7 +7,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       # The toolchain and wasm target pinned in rust-toolchain.toml.
       - run: rustup install
       - uses: Swatinem/rust-cache@v2
@@ -18,7 +18,7 @@ jobs:
         with: { tool: "wasm-bindgen@0.2.128" }
       - run: scripts/build-wasm.sh pkg
       # Smoke tests of the shipped build through its JS glue (TypeScript run directly: Node 22.18+).
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - run: node wasm-bridge/tests/boundary-smoke.ts
       - run: node wasm-bridge/tests/section-probe-smoke.ts
@@ -37,11 +37,11 @@ jobs:
   python:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: rustup install
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: "py" }
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with: { python-version: "3.12" }
       - run: |
           cd py
