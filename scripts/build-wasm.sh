@@ -29,7 +29,8 @@ cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 remap="--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$root=/carapace"
 RUSTFLAGS="${RUSTFLAGS:-} $features $remap" \
   cargo build -p carapace-wasm --target wasm32-unknown-unknown --release
-wasm-bindgen target/wasm32-unknown-unknown/release/carapace_wasm.wasm --out-dir "$out" --target web
+# The producers section names the wasm-bindgen build (a release binary adds its git hash), so it differs by install.
+wasm-bindgen target/wasm32-unknown-unknown/release/carapace_wasm.wasm --out-dir "$out" --target web --remove-producers-section
 [ "$opt_level" = none ] || "$wasm_opt" "$opt_level" --enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int \
   --enable-reference-types --enable-multivalue --enable-sign-ext --enable-mutable-globals \
   "$out/carapace_wasm_bg.wasm" -o "$out/carapace_wasm_bg.wasm"
