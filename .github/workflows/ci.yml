@@ -8,8 +8,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: wasm32-unknown-unknown }
+      # The toolchain and wasm target pinned in rust-toolchain.toml.
+      - run: rustup install
       - uses: Swatinem/rust-cache@v2
       - run: mkdir -p target && cargo test --workspace --no-fail-fast 2>&1 | tee target/test.log
       - run: cargo test -p carapace-core -p carapace-input -p carapace-cli --features carapace-core/parallel,carapace-input/parallel
@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup install
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: "py" }
       - uses: actions/setup-python@v5

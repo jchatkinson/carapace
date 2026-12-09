@@ -1,0 +1,5 @@
+# One compiler for every build, so a tagged release's wasm can be rebuilt bit for bit (scripts/build-wasm.sh, .github/workflows/release.yml).
+# Bump deliberately, in its own commit.
+[toolchain]
+channel = "1.98.1"
+targets = ["wasm32-unknown-unknown"]

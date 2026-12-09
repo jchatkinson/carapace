@@ -1,0 +1,32 @@
+name: Release
+# Pushing a tag vX.Y.Z (matching the workspace version in Cargo.toml) builds the wasm with the pinned toolchain
+# (rust-toolchain.toml), smoke-tests it and publishes it as a GitHub release asset that PySees fetches
+# (its scripts/fetch-carapace.sh).
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  wasm:
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the workspace version
+        run: |
+          version="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version = "\(.*\)"/\1/p}' Cargo.toml)"
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"; exit 1; }
+      - run: rustup install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with: { tool: "wasm-bindgen@0.2.128" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: scripts/build-wasm.sh pkg
+      - run: node wasm-bridge/tests/boundary-smoke.ts
+      - run: node wasm-bridge/tests/section-probe-smoke.ts
+      - run: scripts/package-wasm.sh pkg "$GITHUB_REF_NAME" dist
+      - name: Publish
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/carapace-wasm-"$GITHUB_REF_NAME".tar.gz dist/carapace-wasm-"$GITHUB_REF_NAME".tar.gz.sha256 \
+            --title "$GITHUB_REF_NAME" --generate-notes

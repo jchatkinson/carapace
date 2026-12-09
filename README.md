@@ -251,6 +251,20 @@ then rebuild to regenerate the JS types. A new binding is only needed for a
 new operation exposed to JavaScript; adding a material or solver behind the
 existing session interface does not require one.
 
+## Releasing the wasm
+
+PySees ships a released wasm, not a local build. The compiler is pinned in `rust-toolchain.toml` (and
+wasm-bindgen by `Cargo.lock`), so a tag always builds the same binary.
+
+1. Set `version` under `[workspace.package]` in `Cargo.toml` and commit it on `main`.
+2. Tag that commit and push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
+3. `.github/workflows/release.yml` checks the tag matches the version, runs `scripts/build-wasm.sh` and the
+   smoke tests, and publishes `carapace-wasm-v0.2.0.tar.gz` (glue, typings, wasm and a `build-info.json` with
+   the tag, commit, checksum and tool versions) and its `.sha256` as a GitHub release.
+4. In PySees: `scripts/fetch-carapace.sh v0.2.0`.
+
+`scripts/package-wasm.sh pkg <tag> dist` makes the same archive locally.
+
 ## Read next
 
 Start with the **Features** checklist above for what's implemented today.
