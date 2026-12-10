@@ -21,13 +21,13 @@ pub use elements::{
     ElasticBeamColumn3, Element, Element3, Element3Id, ElementForce, ElementId, ElementOps,
     EmbeddedBar, EmbeddedBarHost, FloorZone, ForceBeamColumn, ForceBeamColumn3, Friction,
     Friction3, GaussResponse, JointOffsets, NodeList, NodeView, Orientation, OrientationError,
-    Quad4, Quad4Formulation, ShearDeformation, Shell3, Shell4, ShellResponse, SpatialElementMatrix,
-    SpatialElementVector, StudWall, StudWallError, StudWallLayout, StudWallResponse, TangentSink,
-    Tri3, Truss, Truss3, VectorSink, WallAxialResponse, WallBaseResponse, WallBearing, WallChord,
-    WallChordResponse, WallFloorBay, WallHeaderResponse, WallHoldDownResponse, WallLoad,
-    WallMemberResponse, WallOpening, WallPierResponse, WallShearLaw, WallSheathing, WallStation,
-    WallStud, ZeroLength, ZeroLength3, ZeroLengthSection, ZeroLengthSection3, MAX_ELEMENT_NODES,
-    STAGED_SCALE,
+    Quad4, Quad4Formulation, ShearDeformation, Shell3, Shell4, ShellResponse, ShellT3,
+    SpatialElementMatrix, SpatialElementVector, StudWall, StudWallError, StudWallLayout,
+    StudWallResponse, TangentSink, Tri3, Truss, Truss3, VectorSink, WallAxialResponse,
+    WallBaseResponse, WallBearing, WallChord, WallChordResponse, WallFloorBay, WallHeaderResponse,
+    WallHoldDownResponse, WallLoad, WallMemberResponse, WallOpening, WallPierResponse,
+    WallShearLaw, WallSheathing, WallStation, WallStud, ZeroLength, ZeroLength3, ZeroLengthSection,
+    ZeroLengthSection3, MAX_ELEMENT_NODES, STAGED_SCALE,
 };
 pub use error::ModelError;
 pub use fiber_section::{Fiber, Fiber3, FiberSection, FiberSection3};

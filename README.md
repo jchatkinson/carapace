@@ -35,8 +35,9 @@ how to extend it are described in [`docs/architecture.md`](docs/architecture.md)
 - [x] Tri3 (constant strain) and Quad4 (full 2x2 or enhanced incompatible-mode)
   plane-stress/plane-strain continuum elements (2D), with isotropic and orthotropic
   `PlaneMaterial`s, body, edge-traction and edge-pressure loads, and Gauss-point recorders
-- [x] Shell4 (MITC4 flat shell) and Shell3 (DKT/Allman flat triangle), `ElasticMembranePlate` section; 3D: nodal, pressure and self-weight
-  loads, static and modal (lumped mass), resultant recorders; match OpenSees `ShellMITC4` / `ShellDKGT`
+- [x] Shell4 (MITC4 flat shell), Shell3 (DKT/Allman flat triangle) and ShellT3 (shear-deformable ANDeS/MITC3 triangle),
+  `ElasticMembranePlate` section; 3D: nodal, pressure and self-weight loads, static and modal (lumped mass), resultant
+  recorders; match OpenSees `ShellMITC4` / `ShellDKGT` / `ASDShellT3`
 - [x] Shell stiffness modifiers (ETABS-style `f11 f22 f12 m11 m22 m12 v13 v23`) on `ElasticMembranePlate`, scaling the
   individual terms of the section `D`. Matches OpenSees only in the uniform case (see `docs/input-format.md`)
 - [x] ZeroLengthSection — fiber section with optional independent springs (2D + 3D)

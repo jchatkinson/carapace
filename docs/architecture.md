@@ -73,7 +73,7 @@ linear materials only. `prepare` caches per-point `B` and `detJ * w`.
 
 ## Shells
 
-`Shell4` (`elements/shell4.rs`) is the OpenSees `ShellMITC4` formulation and `Shell3` (`shell3.rs`) the `ShellDKGT` one (DKT bending + Allman membrane, no shear, 4-point rule), reproduced term by term so
+`Shell4` (`elements/shell4.rs`) is the OpenSees `ShellMITC4` formulation, `Shell3` (`shell3.rs`) the `ShellDKGT` one (DKT bending + Allman membrane, no shear, 4-point rule) and `ShellT3` (`shell_t3.rs`) the `ASDShellT3` one (ANDeS membrane, MITC3 bending and shear, 3-point rule), reproduced term by term so
 results agree to solver precision (see `core/tests/shells`). `ShellSection` (`materials/shell_section.rs`)
 is the trial/commit seam for the section, one copy per Gauss point, with OpenSees' generalized strain
 ordering and sign convention. Shells go through the sink path like `Quad4` (`Element3::nodes()` returns a

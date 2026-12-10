@@ -649,7 +649,7 @@ pub struct QuadTable {
 }
 
 /// ETABS-style stiffness modifiers on a shell section; each omitted factor is `1`. `f11 f22 f12` scale the
-/// membrane terms, `m11 m22 m12` the bending terms and `v13 v23` the transverse shear (no effect on `shell3s`).
+/// membrane terms, `m11 m22 m12` the bending terms and `v13 v23` the transverse shear (no effect on `shell3s`, which has none).
 /// Every factor must be finite and positive.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
@@ -674,7 +674,7 @@ pub struct ShellModifiersSpec {
     pub v23: Option<f64>,
 }
 
-/// A shell section, referenced by `shell3s` and `shell4s` rows through the `shellSections` arena. Generalized
+/// A shell section, referenced by `shell3s`, `shellT3s` and `shell4s` rows through the `shellSections` arena. Generalized
 /// strain and resultants follow OpenSees' `ElasticMembranePlateSection` ordering.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
@@ -710,6 +710,18 @@ pub enum ShellSectionSpec {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Shell3Table {
+    pub node_ids: Vec<u32>,
+    pub section: Vec<u32>,
+}
+
+/// 3-node shear-deformable shells (OpenSees `ASDShellT3`: ANDeS membrane, MITC3 bending and transverse shear; 3D
+/// models only). `nodeIds` has stride 3 (the node order sets the local normal by the right-hand rule); `section`
+/// indexes `shellSections`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ShellT3Table {
     pub node_ids: Vec<u32>,
     pub section: Vec<u32>,
 }
@@ -839,6 +851,7 @@ pub enum ElementKind {
     Tri3,
     Quad4,
     Shell3,
+    ShellT3,
     Shell4,
     EmbeddedBar,
     StudWall,
@@ -846,7 +859,7 @@ pub enum ElementKind {
 }
 
 impl ElementKind {
-    pub const ALL: [ElementKind; 16] = [
+    pub const ALL: [ElementKind; 17] = [
         ElementKind::Truss,
         ElementKind::ElasticBeamColumn2d,
         ElementKind::ElasticBeamColumn3d,
@@ -859,6 +872,7 @@ impl ElementKind {
         ElementKind::Tri3,
         ElementKind::Quad4,
         ElementKind::Shell3,
+        ElementKind::ShellT3,
         ElementKind::Shell4,
         ElementKind::EmbeddedBar,
         ElementKind::StudWall,
@@ -880,6 +894,7 @@ impl ElementKind {
             ElementKind::Tri3 => "triangles",
             ElementKind::Quad4 => "quads",
             ElementKind::Shell3 => "shell3s",
+            ElementKind::ShellT3 => "shell_t3s",
             ElementKind::Shell4 => "shell4s",
             ElementKind::EmbeddedBar => "embedded_bars",
             ElementKind::StudWall => "stud_walls",
@@ -902,6 +917,7 @@ impl ElementKind {
             | ElementKind::DispBeamColumn3d
             | ElementKind::ForceBeamColumn3d
             | ElementKind::Shell3
+            | ElementKind::ShellT3
             | ElementKind::Shell4 => Some(3),
             ElementKind::StudWall => None,
             ElementKind::Diaphragm => Some(3),
@@ -919,7 +935,10 @@ impl ElementKind {
 
     /// The 3D shell elements (they take self-weight and pressure loads).
     pub fn is_shell(self) -> bool {
-        matches!(self, ElementKind::Shell3 | ElementKind::Shell4)
+        matches!(
+            self,
+            ElementKind::Shell3 | ElementKind::ShellT3 | ElementKind::Shell4
+        )
     }
 
     /// Number of edges of a continuum element (zero for every other kind).

@@ -1,6 +1,6 @@
-//! The `shellSections` and `shell4s` tables, shell pressure/self-weight element loads and
+//! The `shellSections`, `shell4s`, `shell3s` and `shellT3s` tables, shell pressure/self-weight element loads and
 //! shell Gauss-point recorders, decoded and run end to end. The reference values are from
-//! OpenSeesPy (`ShellMITC4` + `ElasticMembranePlateSection`) on the same model; the native
+//! OpenSeesPy (`ShellMITC4`, `ShellDKGT` or `ASDShellT3` + `ElasticMembranePlateSection`) on the same model; the native
 //! engine test (`core/tests/shells`) covers the element itself.
 
 use crate::common::empty_input;
@@ -474,6 +474,139 @@ fn triangle_misuse_is_a_decode_error() {
         decode_error(input),
         DecodeError::InvalidRow {
             table: "shell3s",
+            ..
+        }
+    ));
+}
+
+/// The triangle patch as a `shellT3s` table with a Gauss-point recorder on `point` of the first triangle.
+fn shell_t3_patch(point: u32) -> CarapaceInputV1 {
+    let xy = [(0.0, 0.0), (2.0, 0.2), (2.3, 1.7), (-0.1, 1.4), (4.2, 0.1)];
+    let mut input = empty_input(3);
+    input.nodes = NodeTable {
+        coords: xy
+            .iter()
+            .flat_map(|&(x, y)| [x, y, 0.3 * x + 0.1 * y])
+            .collect(),
+        fixed: vec![63, 0, 0, 63, 0],
+        mass_node_index: vec![],
+        mass: vec![],
+    };
+    input.shell_sections = vec![ShellSectionSpec::ElasticMembranePlate {
+        e: 3e4,
+        nu: 0.25,
+        h: 0.4,
+        rho: 2e-3,
+        modifiers: None,
+        mass_rho: None,
+    }];
+    input.shell_t3s = ShellT3Table {
+        node_ids: vec![0, 1, 2, 0, 2, 3, 1, 4, 2],
+        section: vec![0, 0, 0],
+    };
+    input.load_patterns = LoadPatternTable {
+        series: vec![TimeSeriesSpec::Linear { slope: 1.0 }],
+        scale_factor: vec![1.0],
+    };
+    let loads = [
+        (4, [1.0, -2.0, 3.0, 0.5, -0.7, 0.2]),
+        (2, [-0.5, 1.5, -4.0, 0.1, 0.3, -0.9]),
+    ];
+    input.nodal_loads = NodalLoadTable {
+        pattern: vec![0; 12],
+        node: loads.iter().flat_map(|&(n, _)| [n; 6]).collect(),
+        dof: (0..2).flat_map(|_| 0..6).collect(),
+        value: loads.iter().flat_map(|&(_, v)| v).collect(),
+        stage: vec![0; 12],
+    };
+    let mut recorders = node_disp_recorders(&[4]);
+    for component in 0..8 {
+        recorders.push(RecorderSpec::GaussPoint {
+            element_kind: ElementKind::ShellT3,
+            element_index: 0,
+            point,
+            quantity: GaussQuantity::Stress,
+            component,
+        });
+    }
+    input.sequence = one_step(recorders);
+    input
+}
+
+/// The triangle patch as a `shellT3s` table reproduces OpenSees' `ASDShellT3` displacements and the first
+/// triangle's third Gauss-point resultants (including the transverse shear), after a serde round trip.
+#[test]
+fn a_shear_deformable_triangle_patch_runs_end_to_end_and_matches_opensees() {
+    let value = serde_json::to_value(shell_t3_patch(2)).unwrap();
+    assert!(value.get("shellT3s").is_some());
+    let mut session = decode(serde_json::from_value(value).unwrap()).expect("patch decodes");
+    let outcome = session.advance(10);
+    assert!(outcome.done && outcome.error.is_none(), "{outcome:?}");
+    let want = [
+        -0.0691970979752536,
+        -0.03346605783328138,
+        0.22106066333183774,
+        -0.03140836518421958,
+        -0.10729246296831074,
+        -0.026657165233709628,
+    ];
+    for (k, w) in want.iter().enumerate() {
+        assert!((sample(&outcome, k) - w).abs() < 1e-8 * 0.23, "dof {k}");
+    }
+    let resultants = [
+        -6.053204626843804,
+        -1.3931111802883087,
+        0.4042281989061921,
+        -3.2097200297360953,
+        -0.21712125768981771,
+        1.5527762029957144,
+        3.5284957470172196,
+        -0.5840372149753668,
+    ];
+    for (c, w) in resultants.iter().enumerate() {
+        assert!(
+            (sample(&outcome, 6 + c) - w).abs() < 1e-8 * 6.1,
+            "resultant {c}"
+        );
+    }
+}
+
+/// A `shellT3s` table in a 2D model is rejected; its section index, stride and Gauss point (three per triangle)
+/// are checked.
+#[test]
+fn shear_deformable_triangle_misuse_is_a_decode_error() {
+    let mut input = empty_input(2);
+    input.shell_t3s = ShellT3Table {
+        node_ids: vec![0, 1, 2],
+        section: vec![0],
+    };
+    assert!(matches!(
+        decode_error(input),
+        DecodeError::TableNotInProfile { table: "shell_t3s" }
+    ));
+    let mut input = shell_t3_patch(0);
+    input.shell_t3s.section[1] = 5;
+    assert!(matches!(
+        decode_error(input),
+        DecodeError::UnknownMaterialIndex {
+            table: "shell_t3s",
+            row: 5
+        }
+    ));
+    let mut input = shell_t3_patch(0);
+    input.shell_t3s.node_ids.pop();
+    assert!(matches!(
+        decode_error(input),
+        DecodeError::InvalidRow {
+            table: "shell_t3s",
+            ..
+        }
+    ));
+    assert!(matches!(
+        decode_error(shell_t3_patch(3)),
+        DecodeError::InvalidGaussPoint {
+            point: 3,
+            count: 3,
             ..
         }
     ));

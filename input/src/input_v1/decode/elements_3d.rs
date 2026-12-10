@@ -4,8 +4,8 @@
 use carapace_core::model::{
     Axis3, Diaphragm, DiaphragmLayout, DispBeamColumn3, Domain3, ElasticBeamColumn3, Element3,
     Element3Id, ElementLoad3, Fiber3, FiberSection3, ForceBeamColumn3, Friction3, GeomTransf3,
-    Material, Node3Id, Shell3, Shell4, ShellModifiers, ShellSection, StudWall, Truss3, WallLoad,
-    ZeroLength3, ZeroLengthSection3,
+    Material, Node3Id, Shell3, Shell4, ShellModifiers, ShellSection, ShellT3, StudWall, Truss3,
+    WallLoad, ZeroLength3, ZeroLengthSection3,
 };
 
 use super::shared::{
@@ -21,7 +21,7 @@ use crate::input_v1::model_output::ModelOutput;
 use crate::input_v1::session::Session3;
 use crate::input_v1::tables::{
     Axis3Spec, ElementKind, ElementLoadSpec, NodeTable, Shell3Table, Shell4Table, ShellSectionSpec,
-    StudWallSpec, TransformSpec3, ZeroLengthSectionTable, ZeroLengthTable,
+    ShellT3Table, StudWallSpec, TransformSpec3, ZeroLengthSectionTable, ZeroLengthTable,
 };
 use crate::input_v1::CarapaceInputV1;
 
@@ -204,6 +204,10 @@ pub(super) fn decode(input: CarapaceInputV1) -> Result<Session3, DecodeError> {
         add_shell3s(&mut domain, &input.shell3s, &node_at, &shell_sections)?,
     );
     elements.set(
+        ElementKind::ShellT3,
+        add_shell_t3s(&mut domain, &input.shell_t3s, &node_at, &shell_sections)?,
+    );
+    elements.set(
         ElementKind::Shell4,
         add_shell4s(&mut domain, &input.shell4s, &node_at, &shell_sections)?,
     );
@@ -370,6 +374,36 @@ fn add_shell3s(
             )?;
             let element = Shell3::new([n(0)?, n(1)?, n(2)?], section.clone());
             Ok(domain.add_element(Element3::Shell3(element)))
+        })
+        .collect()
+}
+
+fn add_shell_t3s(
+    domain: &mut Domain3,
+    table: &ShellT3Table,
+    node_at: &impl Fn(u32, &'static str) -> Result<Node3Id, DecodeError>,
+    sections: &[ShellSection],
+) -> Result<Vec<Element3Id>, DecodeError> {
+    const TABLE: &str = "shell_t3s";
+    let rows = table.section.len();
+    if table.node_ids.len() != 3 * rows {
+        return Err(DecodeError::InvalidRow {
+            table: TABLE,
+            row: 0,
+            reason: "nodeIds must have stride 3",
+        });
+    }
+    (0..rows)
+        .map(|i| {
+            let n = |k: usize| node_at(table.node_ids[3 * i + k], TABLE);
+            let section = sections.get(table.section[i] as usize).ok_or(
+                DecodeError::UnknownMaterialIndex {
+                    table: TABLE,
+                    row: table.section[i],
+                },
+            )?;
+            let element = ShellT3::new([n(0)?, n(1)?, n(2)?], section.clone());
+            Ok(domain.add_element(Element3::ShellT3(element)))
         })
         .collect()
 }
