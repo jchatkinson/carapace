@@ -11,6 +11,7 @@ cargo run -p carapace-cli -- validate examples/models/portal_frame_2d.json
 cargo run -p carapace-cli -- run examples/models/portal_frame_2d.json [--out report.json] [--progress] [--pretty]
 cargo run -p carapace-cli -- schema > carapace-input.schema.json
 cargo run -p carapace-cli -- expand examples/models/two_storey_box_building.spec.json [--up y|z] [--sequence seq.json] [--model-only]
+cargo run -p carapace-cli -- mesh request.json [--out mesh.json] [--pretty]
 ```
 
 - Input is a file or `-` for stdin. stdout is always one JSON document.
@@ -34,6 +35,10 @@ cargo run -p carapace-cli -- expand examples/models/two_storey_box_building.spec
   `expand two_storey_box_building.spec.json --sequence two_storey_box_building.sequence.json --model-only --pretty -o ...`
   (the `committed_example_model_is_the_expansion` test fails when it is stale). The `*.spec.json` and `*.sequence.json`
   files are inputs of `expand`, not models.
+
+- `mesh` reads `{"pslg": Pslg, "options": MeshOptions}` (the `carapace-mesh2d` types, camelCase; see
+  [mesh2d-plan.md](mesh2d-plan.md)) and prints `{"ok": true, "mesh": Mesh}`, or `{"ok": false, "error": MeshError,
+  "message"}` and exits 1. A JSON mismatch is `{"ok": false, "errors": [{"stage": "parse", ...}]}`.
 
 Examples live in `examples/models/` and are run by the `bundled_example_models_run` test, so they stay valid.
 

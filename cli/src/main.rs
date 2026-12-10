@@ -89,6 +89,26 @@ enum Command {
         #[arg(long)]
         pretty: bool,
     },
+    /// Triangulate a 2D domain (`{ "pslg": Pslg, "options": MeshOptions }`, see carapace-mesh2d); print
+    /// `{ "ok": true, "mesh" }` or `{ "ok": false, "error" }`.
+    Mesh {
+        /// Request file, or `-` for stdin.
+        input: PathBuf,
+        /// Write the JSON here instead of stdout.
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Pretty-print the JSON.
+        #[arg(long)]
+        pretty: bool,
+    },
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MeshRequest {
+    pslg: carapace_mesh2d::Pslg,
+    #[serde(default)]
+    options: carapace_mesh2d::MeshOptions,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -171,6 +191,39 @@ fn emit(value: &impl Serialize, pretty: bool, out: Option<&PathBuf>) -> std::io:
 
 fn execute(cli: Cli) -> std::io::Result<bool> {
     match cli.command {
+        Command::Mesh { input, out, pretty } => {
+            let fail = |diagnostic: Diagnostic| -> std::io::Result<bool> {
+                emit(
+                    &serde_json::json!({ "ok": false, "errors": [diagnostic] }),
+                    pretty,
+                    None,
+                )?;
+                Ok(false)
+            };
+            let value = match parse_json(&read_source(&input)?) {
+                Ok(value) => value,
+                Err(diagnostic) => return fail(diagnostic),
+            };
+            let request: MeshRequest = match serde_path_to_error::deserialize(value) {
+                Ok(request) => request,
+                Err(e) => return fail(parse_diagnostic(&e)),
+            };
+            match carapace_mesh2d::triangulate(&request.pslg, &request.options) {
+                Ok(mesh) => {
+                    emit(
+                        &serde_json::json!({ "ok": true, "mesh": mesh }),
+                        pretty,
+                        out.as_ref(),
+                    )?;
+                    Ok(true)
+                }
+                Err(error) => {
+                    let report = serde_json::json!({ "ok": false, "error": error, "message": error.to_string() });
+                    emit(&report, pretty, out.as_ref())?;
+                    Ok(false)
+                }
+            }
+        }
         Command::Schema { building } => {
             if building {
                 emit(&schemars::schema_for!(BuildingSpec), true, None)?;

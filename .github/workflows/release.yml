@@ -24,6 +24,7 @@ jobs:
       - run: scripts/build-wasm.sh pkg
       - run: node wasm-bridge/tests/boundary-smoke.ts
       - run: node wasm-bridge/tests/section-probe-smoke.ts
+      - run: node wasm-bridge/tests/mesh-smoke.ts
       - run: scripts/package-wasm.sh pkg "$GITHUB_REF_NAME" dist
       - name: Publish
         env: { GH_TOKEN: "${{ github.token }}" }
