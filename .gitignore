@@ -10,3 +10,4 @@
 /py/.venv
 __pycache__
 *.so
+/docs/Modelling-Guide-for-Timber-Structures-resize.pdf
