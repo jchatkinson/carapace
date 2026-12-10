@@ -8,6 +8,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 carapace-input = { path = "../input", features = ["tsify"] }
+carapace-mesh2d = { path = "../mesh2d" }
 wasm-bindgen = "0.2"
 js-sys = "0.3"
 serde = { version = "1", features = ["derive"] }

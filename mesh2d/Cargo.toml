@@ -1,0 +1,21 @@
+[package]
+name = "carapace-mesh2d"
+version.workspace = true
+edition.workspace = true
+description = "2D constrained Delaunay triangulation and quality meshing (Carapace)"
+
+[lib]
+name = "carapace_mesh2d"
+
+[features]
+# TypeScript definitions for the wasm boundary (`carapace-wasm` enables it).
+tsify = ["dep:tsify", "dep:wasm-bindgen"]
+
+[dependencies]
+robust = "1.2"
+serde = { version = "1", features = ["derive"] }
+tsify = { version = "0.5.8", default-features = false, features = ["js"], optional = true }
+wasm-bindgen = { version = "0.2", optional = true }
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
