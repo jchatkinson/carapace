@@ -140,11 +140,23 @@ Tests: `core/tests/shells/shell_t3.rs`, `input/tests/wire/shells.rs` and the `bo
 
 Not done:
 
-- **`-reducedIntegration`.** The 1-point membrane is the basic ANDeS part. The extra stiffness has rank 3: a
-  penalty `0.233 G h A (theta_z - omega)^2` at the centroid (the 0.233 is fitted, not explained), plus a rank-2 term
-  on the differences of the drilling rotations that has not been identified. It is left out until that term is known.
-- **`-local`** (a user local x axis) and **corotational** kinematics.
+- **Corotational** kinematics and `-drillingNL`.
 - **Tests:** the Scordelis-Lo roof on triangles and a column framing into a triangle corner.
-- **PySees:** only the `CarapaceInputV1` type is mirrored (`shellT3s`, `shellT3`). PySees has no `ASDShellT3`
+- **PySees:** only the `CarapaceInputV1` type is mirrored (`shellT3s` with `integration` and `localX`, `shellT3`). PySees has no `ASDShellT3`
   element yet (`commands/tables.ts`, `isShell`, the compiler branch, auto-mesh), and its OpenSees export must expand
   self-weight and pressure into nodal loads, because `ASDShellT3` takes no element loads.
+
+`-local` was added afterwards (2026-12-10): `ShellT3::with_local_x` and a `localX` column on `shellT3s`. OpenSees
+computes the element in its default frame and rotates the section strains and stresses by the angle to the user axis
+(the vector projected onto the plane: `e1 = (e3 x v) x e3`). Carapace builds the element directly in the user frame,
+which gives the same result because the formulation is invariant under an in-plane rotation. It matches OpenSeesPy for
+an axis along global X and for an oblique one. Stiffness modifiers already worked on `ShellT3` through the section, and
+they act along the local axes, so `localX` also sets their directions.
+
+`-reducedIntegration` was added afterwards too (2026-12-10), for compatibility only: `ShellT3Integration::Reduced` and an
+`integration` column on `shellT3s` (default `full`). OpenSees' source (`ASDShellT3.cpp`) identified the rank-3 term
+that the earlier fit could not fully explain. At the centroid there is a Hughes-Brezzi penalty
+`k A (theta_z - omega)^2` with `k = 0.233 * mean(D_section(2,2))`, plus a drilling-curvature term
+`k A 0.1 L^2 (theta_z,x^2 + theta_z,y^2)`, where `L` is `Element::getCharacteristicLength()`: the shortest node-to-node
+distance. The membrane is the basic ANDeS part and the shear is MITC3 at the centroid. It matches OpenSeesPy,
+displacements, reactions and Gauss-point values, with and without `-local`.

@@ -42,7 +42,7 @@ pub use quad4::{Quad4, Quad4Formulation};
 pub use shear_law::WallShearLaw;
 pub use shell3::Shell3;
 pub use shell4::Shell4;
-pub use shell_t3::ShellT3;
+pub use shell_t3::{ShellT3, ShellT3Integration};
 pub use stud_wall::{
     ChordDistribution, FloorZone, StudWall, StudWallError, StudWallLayout, StudWallResponse,
     WallAxialResponse, WallBaseResponse, WallBearing, WallChord, WallChordResponse, WallFloorBay,

@@ -4,8 +4,8 @@
 use carapace_core::model::{
     Axis3, Diaphragm, DiaphragmLayout, DispBeamColumn3, Domain3, ElasticBeamColumn3, Element3,
     Element3Id, ElementLoad3, Fiber3, FiberSection3, ForceBeamColumn3, Friction3, GeomTransf3,
-    Material, Node3Id, Shell3, Shell4, ShellModifiers, ShellSection, ShellT3, StudWall, Truss3,
-    WallLoad, ZeroLength3, ZeroLengthSection3,
+    Material, Node3Id, Shell3, Shell4, ShellModifiers, ShellSection, ShellT3, ShellT3Integration,
+    StudWall, Truss3, WallLoad, ZeroLength3, ZeroLengthSection3,
 };
 
 use super::shared::{
@@ -21,7 +21,8 @@ use crate::input_v1::model_output::ModelOutput;
 use crate::input_v1::session::Session3;
 use crate::input_v1::tables::{
     Axis3Spec, ElementKind, ElementLoadSpec, NodeTable, Shell3Table, Shell4Table, ShellSectionSpec,
-    ShellT3Table, StudWallSpec, TransformSpec3, ZeroLengthSectionTable, ZeroLengthTable,
+    ShellT3IntegrationSpec, ShellT3Table, StudWallSpec, TransformSpec3, ZeroLengthSectionTable,
+    ZeroLengthTable,
 };
 use crate::input_v1::CarapaceInputV1;
 
@@ -393,6 +394,31 @@ fn add_shell_t3s(
             reason: "nodeIds must have stride 3",
         });
     }
+    if !table.integration.is_empty() && table.integration.len() != rows {
+        return Err(DecodeError::InvalidRow {
+            table: TABLE,
+            row: 0,
+            reason: "integration must be empty or have one entry per row",
+        });
+    }
+    if !table.local_x.is_empty() && table.local_x.len() != rows {
+        return Err(DecodeError::InvalidRow {
+            table: TABLE,
+            row: 0,
+            reason: "localX must be empty or have one entry per row",
+        });
+    }
+    if let Some(row) = table
+        .local_x
+        .iter()
+        .position(|v| v.iter().any(|c| !c.is_finite()) || v.iter().all(|&c| c == 0.0))
+    {
+        return Err(DecodeError::InvalidRow {
+            table: TABLE,
+            row: row as u32,
+            reason: "localX must be a finite, nonzero vector",
+        });
+    }
     (0..rows)
         .map(|i| {
             let n = |k: usize| node_at(table.node_ids[3 * i + k], TABLE);
@@ -402,7 +428,13 @@ fn add_shell_t3s(
                     row: table.section[i],
                 },
             )?;
-            let element = ShellT3::new([n(0)?, n(1)?, n(2)?], section.clone());
+            let mut element = ShellT3::new([n(0)?, n(1)?, n(2)?], section.clone());
+            if let Some(&local_x) = table.local_x.get(i) {
+                element = element.with_local_x(local_x);
+            }
+            if let Some(ShellT3IntegrationSpec::Reduced) = table.integration.get(i) {
+                element = element.with_integration(ShellT3Integration::Reduced);
+            }
             Ok(domain.add_element(Element3::ShellT3(element)))
         })
         .collect()

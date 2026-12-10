@@ -204,7 +204,7 @@ where present, a `density` array for mass.
 | `TriangleTable` (2D) | `nodeIds` (stride 3, counter-clockwise), `thickness`, `material` (index into `planeMaterials`), `density` |
 | `QuadTable` (2D) | `nodeIds` (stride 4, counter-clockwise), `thickness`, `material`, `density`, `formulation: ("full" \| "enhanced")[]` |
 | `Shell3Table` (3D) | `nodeIds` (stride 3; the node order sets the local normal by the right-hand rule), `section` (index into `shellSections`) |
-| `ShellT3Table` (3D) | `nodeIds` (stride 3; the node order sets the local normal by the right-hand rule), `section` (index into `shellSections`) |
+| `ShellT3Table` (3D) | `nodeIds` (stride 3; the node order sets the local normal by the right-hand rule), `section` (index into `shellSections`), `integration?` (`"full" \| "reduced"` per row, or omitted for full), `localX?` (`[x, y, z]` per row, or omitted) |
 | `Shell4Table` (3D) | `nodeIds` (stride 4; the node order sets the local normal by the right-hand rule), `section` (index into `shellSections`) |
 | `ZeroLengthSectionTable` (2D and 3D) | `fiberSection`, `materials: [row, dof, material][]` for DOFs the section does not drive (`uy` in 2D; `uy`, `uz`, `rx` in 3D), `orient?: OrientRow[]` |
 
@@ -277,7 +277,14 @@ Notes:
   Mass is a row-sum lumped translational mass `rho h` (OpenSees uses a consistent mass), so modal
   frequencies agree with OpenSees only approximately. A `shell3s` triangle has no drilling penalty and no transverse shear (its `gamma_xz`, `gamma_yz` and `Qx`, `Qy` are zero) and its local x axis is the edge from node 0 to node 1. A triangle has 4 Gauss points `(1/3,1/3,1/3)` with weight `-9/16` and `(1/5,3/5,1/5)` permutations with `25/48`; a Gauss-point recorder on a `shell3s` or `shell4s` row has 4 points. A `shellT3s` triangle (ANDeS membrane with
   drilling, MITC3 bending and transverse shear) has 3 Gauss points (`invalidGaussPoint` past that), its local x
-  axis is the edge from node 0 to node 1, and its shear strains are scaled by `sqrt(h^2 / (h^2 + 0.1 l_max^2))`
+  axis is the edge from node 0 to node 1 unless the row has a `localX` (OpenSees `-local`: the vector projected onto
+  the element's plane; a zero or nonfinite vector, or a `localX` column whose length is neither 0 nor the row count, is
+  `invalidRow`, and one parallel to the normal is `invalidModel`). The local axes orient the recorded strains and
+  resultants and the stiffness modifiers (`f11`, `m11` and `v13` act along local x), so a mesh with one `localX` reports
+  `Mx` in one direction everywhere. `integration: "reduced"` (OpenSees `-reducedIntegration`) uses one centroid
+  point with OpenSees' drilling stabilization; it exists for compatibility with OpenSees models, and the default
+  `full` rule is the one to use. Its three Gauss points then report the same values. A column whose length is neither
+  0 nor the row count is `invalidRow`. Its shear strains are scaled by `sqrt(h^2 / (h^2 + 0.1 l_max^2))`
   (`l_max` the longest edge) as OpenSees' shear stabilization does; `v13`/`v23` act on it. Every shell recorder has
   8 components per quantity, in OpenSees' section order and sign: strain `[eps_x, eps_y,
   gamma_xy, kappa_x, kappa_y, 2 kappa_xy, gamma_xz, gamma_yz]`, `stress` the resultants `[Nx, Ny, Nxy,

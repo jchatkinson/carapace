@@ -503,6 +503,8 @@ fn shell_t3_patch(point: u32) -> CarapaceInputV1 {
     input.shell_t3s = ShellT3Table {
         node_ids: vec![0, 1, 2, 0, 2, 3, 1, 4, 2],
         section: vec![0, 0, 0],
+        integration: vec![],
+        local_x: vec![],
     };
     input.load_patterns = LoadPatternTable {
         series: vec![TimeSeriesSpec::Linear { slope: 1.0 }],
@@ -579,6 +581,8 @@ fn shear_deformable_triangle_misuse_is_a_decode_error() {
     input.shell_t3s = ShellT3Table {
         node_ids: vec![0, 1, 2],
         section: vec![0],
+        integration: vec![],
+        local_x: vec![],
     };
     assert!(matches!(
         decode_error(input),
@@ -610,6 +614,111 @@ fn shear_deformable_triangle_misuse_is_a_decode_error() {
             ..
         }
     ));
+    let mut input = shell_t3_patch(0);
+    input.shell_t3s.local_x = vec![[1.0, 0.0, 0.0]];
+    assert!(matches!(
+        decode_error(input),
+        DecodeError::InvalidRow {
+            table: "shell_t3s",
+            ..
+        }
+    ));
+    let mut input = shell_t3_patch(0);
+    input.shell_t3s.local_x = vec![[1.0, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0]];
+    assert!(matches!(
+        decode_error(input),
+        DecodeError::InvalidRow {
+            table: "shell_t3s",
+            row: 1,
+            ..
+        }
+    ));
+    // Parallel to the normal of the plane z = 0.3 x + 0.1 y: the model is invalid.
+    let mut input = shell_t3_patch(0);
+    input.shell_t3s.local_x = vec![[-0.3, -0.1, 1.0]; 3];
+    let error = decode_error(input);
+    assert!(
+        matches!(error, DecodeError::InvalidModel { .. }),
+        "{error:?}"
+    );
+}
+
+/// An `integration` column of `reduced` (OpenSees `-reducedIntegration`) decodes to the one-point rule: the third
+/// Gauss point of the first triangle repeats OpenSees' single point. A column of the wrong length is `invalidRow`.
+#[test]
+fn shear_deformable_triangle_reduced_integration_matches_opensees() {
+    let mut input = shell_t3_patch(2);
+    input.shell_t3s.integration = vec![ShellT3IntegrationSpec::Reduced; 3];
+    let value = serde_json::to_value(input).unwrap();
+    assert_eq!(value["shellT3s"]["integration"][0], "reduced");
+    let mut session = decode(serde_json::from_value(value).unwrap()).expect("patch decodes");
+    let outcome = session.advance(10);
+    assert!(outcome.done && outcome.error.is_none(), "{outcome:?}");
+    let want = [
+        -0.0720779394811596,
+        -0.04038796363164464,
+        0.22266124271222051,
+        -0.027923550624275824,
+        -0.10935072078732626,
+        -0.03128083560353511,
+    ];
+    for (k, w) in want.iter().enumerate() {
+        assert!((sample(&outcome, k) - w).abs() < 1e-8 * 0.23, "dof {k}");
+    }
+    let resultants = [
+        -3.526694120263288,
+        -0.5997912200819469,
+        -0.8855587637763631,
+        -3.2070978028105435,
+        -0.3014373567417471,
+        1.8419468355501543,
+        4.97118161347486,
+        0.7302013167528796,
+    ];
+    for (c, w) in resultants.iter().enumerate() {
+        assert!(
+            (sample(&outcome, 6 + c) - w).abs() < 1e-8 * 5.0,
+            "resultant {c}"
+        );
+    }
+    let mut input = shell_t3_patch(0);
+    input.shell_t3s.integration = vec![ShellT3IntegrationSpec::Reduced];
+    assert!(matches!(
+        decode_error(input),
+        DecodeError::InvalidRow {
+            table: "shell_t3s",
+            ..
+        }
+    ));
+}
+
+/// A `localX` column (OpenSees `-local`) rotates the recorded resultants into the user axes: the third Gauss point of
+/// the first triangle with `localX = (1, 0, 0)` matches `ASDShellT3 ... -local 1 0 0`, and the column survives serde.
+#[test]
+fn shear_deformable_triangle_local_x_matches_opensees() {
+    let mut input = shell_t3_patch(2);
+    input.shell_t3s.local_x = vec![[1.0, 0.0, 0.0]; 3];
+    let value = serde_json::to_value(input).unwrap();
+    assert_eq!(value["shellT3s"]["localX"][2][0], 1.0);
+    let mut session = decode(serde_json::from_value(value).unwrap()).expect("patch decodes");
+    let outcome = session.advance(10);
+    assert!(outcome.done && outcome.error.is_none(), "{outcome:?}");
+    let resultants = [
+        -6.081047669724167,
+        -1.3652681374080722,
+        -0.18131194140394996,
+        -3.5456860657475477,
+        0.11884477832160789,
+        1.1370264783282291,
+        3.5736756864463737,
+        -0.1422103839270276,
+    ];
+    for (c, w) in resultants.iter().enumerate() {
+        assert!(
+            (sample(&outcome, 6 + c) - w).abs() < 1e-8 * 6.1,
+            "resultant {c}"
+        );
+    }
 }
 
 fn section_with(modifiers: Option<ShellModifiersSpec>, e: f64) -> ShellSectionSpec {

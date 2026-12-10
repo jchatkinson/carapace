@@ -1,5 +1,5 @@
-//! `ShellT3`: the shear-deformable 3-node flat shell (OpenSees `ASDShellT3` with its default 3-point rule), six DOFs
-//! per node (18 total).
+//! `ShellT3`: the shear-deformable 3-node flat shell (OpenSees `ASDShellT3`), six DOFs per node (18 total), with its
+//! default 3-point rule or, for compatibility, its 1-point `-reducedIntegration` rule.
 //!
 //! - **Membrane**: the ANDeS optimal triangle with drilling freedoms: the basic (constant-strain) part with the
 //!   drilling lumping factor `alpha_b = 3/2`, plus the higher-order natural strains with the optimal `beta_1..9`.
@@ -9,16 +9,21 @@
 //! - **Transverse shear**: the MITC3 assumed covariant shear strains, tied at the edge midpoints, scaled by
 //!   `sqrt(h^2 / (h^2 + 0.1 l_max^2))` (`l_max` the longest edge), a shear stabilization that keeps thin plates free of
 //!   locking. The recorded shear strain includes the scaling, as in OpenSees.
+//! - **Reduced integration** ([`ShellT3Integration::Reduced`]): one point at the centroid, where the membrane is the
+//!   basic ANDeS part only. Its spurious drilling modes are held by a Hughes-Brezzi penalty
+//!   `k A (theta_z - omega)^2` plus a drilling-curvature term `k A 0.1 l_min^2 |grad theta_z|^2`, with
+//!   `k = 0.233` times the section's in-plane shear stiffness (`l_min` the shortest edge), as in OpenSees. The
+//!   recorded strains and resultants repeat the one point three times, as OpenSees reports them.
 //!
-//! The local frame, section ordering, sign convention and bending-row negation are those of
-//! [`Shell3`](super::Shell3). These choices were fitted to OpenSeesPy's `ASDShellT3`: its element stiffness and its
+//! The local frame (unless a user local x axis is given, see [`ShellT3::with_local_x`]), section
+//! ordering, sign convention and bending-row negation are those of [`Shell3`](super::Shell3). These choices were fitted to OpenSeesPy's `ASDShellT3`: its element stiffness and its
 //! Gauss-point strains and resultants agree to rounding (see `core/tests/shells/shell_t3.rs`). The mass is a row-sum
-//! lumped translational mass, as for the other shells. `ASDShellT3`'s `-reducedIntegration`, `-corotational` and
-//! `-local` options are not reproduced.
+//! lumped translational mass, as for the other shells. `ASDShellT3`'s `-corotational` and `-drillingNL` options are not
+//! reproduced (Carapace's shell sections are linear).
 
 use nalgebra::{Matrix3, SMatrix, SVector, Vector3};
 
-use super::shell3::frame;
+use super::shell3::{frame, Frame};
 use super::{DofMask, DofRef, ElementForce, NodeView, ShellResponse, TangentSink, VectorSink};
 use crate::model::continuum::validate_triangle;
 use crate::model::{ElementLoad3, Node3Id, ShellSection, ShellVector, SPATIAL_NDF, SPATIAL_NDIM};
@@ -36,13 +41,33 @@ const ALPHA_B: f64 = 1.5;
 const BETA: [f64; 9] = [1.0, 2.0, 1.0, 0.0, 1.0, -1.0, -1.0, -1.0, -2.0];
 /// Shear stabilization: `h^2 / (h^2 + SHEAR_STABILIZATION l_max^2)`.
 const SHEAR_STABILIZATION: f64 = 0.1;
-/// Natural coordinates `(r, s)` of the transverse shear points (the edge midpoints 2-3, 1-2, 1-3).
-const SHEAR_POINTS: [(f64, f64); 3] = [(0.5, 0.5), (0.5, 0.0), (0.0, 0.5)];
+/// Natural coordinates `(r, s)` of the transverse shear points (the edge midpoints 2-3, 1-2, 1-3), then the centroid
+/// for the reduced rule.
+const SHEAR_POINTS: [(f64, f64); 4] = [(0.5, 0.5), (0.5, 0.0), (0.0, 0.5), (1.0 / 3.0, 1.0 / 3.0)];
+/// Reduced rule: the drilling penalty is this times the section's in-plane shear stiffness.
+const DRILL_SCALE: f64 = 0.233;
+/// Reduced rule: the drilling-curvature term is scaled by this times the squared shortest edge.
+const DRILL_CURVATURE_SCALE: f64 = 0.1;
+
+/// The integration rule of a [`ShellT3`] (OpenSees `ASDShellT3`'s default, or `-reducedIntegration`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ShellT3Integration {
+    /// Three points; the ANDeS membrane has full rank. The default, and the one to use.
+    #[default]
+    Full,
+    /// One point at the centroid, with drilling stabilization. For compatibility with OpenSees models that use
+    /// `-reducedIntegration`.
+    Reduced,
+}
 
 #[derive(Debug, Clone)]
 pub struct ShellT3 {
     pub nodes: [Node3Id; 3],
     sections: [ShellSection; 3],
+    /// A user local x axis (OpenSees `-local`), projected onto the element's plane; `None` for the edge from node 0
+    /// to node 1.
+    local_x: Option<[f64; 3]>,
+    integration: ShellT3Integration,
     cache: Option<Cache>,
 }
 
@@ -52,12 +77,40 @@ struct Cache {
     axes: [Vector3<f64>; 3],
     /// Strain-displacement matrices of the generalized strains, in global DOFs.
     b: [Bmat; 3],
-    /// Area of the element; each point weighs a third of it.
+    /// Area of the element.
     area: f64,
+    /// Integration weight (area) of each point: a third of the area each, or all of it on the first point for the
+    /// reduced rule (whose three points are the same centroid).
+    weights: [f64; 3],
+    /// The reduced rule's drilling stabilization.
+    drill: Option<Drill>,
 }
 
-/// The membrane strain-displacement matrix at each of the three points, over `(u, v, theta_z)` per node.
-fn membrane(x: &[f64; 3], y: &[f64; 3], area: f64) -> Result<[B39; 3], &'static str> {
+/// The reduced rule's drilling stabilization, in global DOFs: `k A (bd . u)^2 + k A scale ((bhx . u)^2 + (bhy . u)^2)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Drill {
+    /// `omega - theta_z` at the centroid.
+    bd: Vec18,
+    /// `d theta_z / dx`, `d theta_z / dy`.
+    bhx: Vec18,
+    bhy: Vec18,
+    /// `k A`.
+    k_area: f64,
+    /// `0.1 l_min^2`.
+    scale: f64,
+}
+
+impl Drill {
+    fn stiffness(&self) -> Mat18 {
+        self.k_area
+            * (self.bd * self.bd.transpose()
+                + self.scale * (self.bhx * self.bhx.transpose() + self.bhy * self.bhy.transpose()))
+    }
+}
+
+/// The membrane strain-displacement matrix at each of the three points, over `(u, v, theta_z)` per node, then the
+/// basic part alone (its value at the centroid).
+fn membrane(x: &[f64; 3], y: &[f64; 3], area: f64) -> Result<[B39; 4], &'static str> {
     let (x21, x32, x13) = (x[1] - x[0], x[2] - x[1], x[0] - x[2]);
     let (y21, y32, y13) = (y[1] - y[0], y[2] - y[1], y[0] - y[2]);
     let (x12, x23, x31) = (-x21, -x32, -x13);
@@ -119,12 +172,13 @@ fn membrane(x: &[f64; 3], y: &[f64; 3], area: f64) -> Result<[B39; 3], &'static 
         basic + higher((q2 + q3) * 0.5),
         basic + higher((q1 + q3) * 0.5),
         basic + higher((q1 + q2) * 0.5),
+        basic,
     ])
 }
 
 /// Constant curvature over `(w, theta_x, theta_y)` per node, with OpenSees' sign (`-kappa`), and the MITC3
-/// transverse shear strain at the three shear points (unscaled).
-fn plate(x: &[f64; 3], y: &[f64; 3]) -> Result<(B39, [SMatrix<f64, 2, 9>; 3]), &'static str> {
+/// transverse shear strain at the three shear points and the centroid (unscaled).
+fn plate(x: &[f64; 3], y: &[f64; 3]) -> Result<(B39, [SMatrix<f64, 2, 9>; 4]), &'static str> {
     let (x21, x31, y21, y31) = (x[1] - x[0], x[2] - x[0], y[1] - y[0], y[2] - y[0]);
     let j = nalgebra::Matrix2::new(x21, y21, x31, y31);
     let ji = j.try_inverse().ok_or("degenerate shell geometry")?;
@@ -170,8 +224,46 @@ fn plate(x: &[f64; 3], y: &[f64; 3]) -> Result<(B39, [SMatrix<f64, 2, 9>; 3]), &
     Ok((bend, shear))
 }
 
-fn geometry(coords: &[[f64; 3]; 3], thickness: f64) -> Result<Cache, &'static str> {
+/// The element frame: `e3` the normal from the node order, `e1` the edge from node 0 to node 1 or `local_x` projected
+/// onto the plane (`e1 = (e3 x v) x e3`, normalized, as OpenSees does), `e2 = e3 x e1`; and the nodes' in-plane
+/// coordinates in it. The formulation is invariant under an in-plane rotation of the frame, so a user axis only
+/// rotates the recorded strains and resultants (and the section's material axes), as OpenSees' `-local` does.
+fn local_frame(coords: &[[f64; 3]; 3], local_x: Option<[f64; 3]>) -> Result<Frame, &'static str> {
     let (axes, xl) = frame(coords)?;
+    let Some(v) = local_x else {
+        return Ok((axes, xl));
+    };
+    let v = Vector3::from(v);
+    let norm = v.norm();
+    if !norm.is_finite() || norm == 0.0 {
+        return Err("local x axis is not a finite, nonzero vector");
+    }
+    let e2 = axes[2].cross(&v);
+    let n2 = e2.norm();
+    if n2 <= 1e-12 * norm {
+        return Err("local x axis is parallel to the shell normal");
+    }
+    let e2 = e2 / n2;
+    let e1 = e2.cross(&axes[2]).normalize();
+    let x: [Vector3<f64>; 3] = std::array::from_fn(|i| Vector3::from(coords[i]));
+    Ok((
+        [e1, e2, axes[2]],
+        [
+            std::array::from_fn(|i| x[i].dot(&e1)),
+            std::array::from_fn(|i| x[i].dot(&e2)),
+        ],
+    ))
+}
+
+/// The geometry cache. `drill_stiffness` is the reduced rule's `k` (`0.233` times the in-plane shear stiffness).
+fn geometry(
+    coords: &[[f64; 3]; 3],
+    thickness: f64,
+    local_x: Option<[f64; 3]>,
+    integration: ShellT3Integration,
+    drill_stiffness: f64,
+) -> Result<Cache, &'static str> {
+    let (axes, xl) = local_frame(coords, local_x)?;
     let (x, y) = (xl[0], xl[1]);
     let area = 0.5 * ((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]));
     let mem = membrane(&x, &y, area)?;
@@ -193,7 +285,10 @@ fn geometry(coords: &[[f64; 3]; 3], thickness: f64) -> Result<Cache, &'static st
             }
         }
     }
-    let b = std::array::from_fn(|g| {
+    let reduced = integration == ShellT3Integration::Reduced;
+    let b = std::array::from_fn(|point| {
+        // The reduced rule's three points are all the centroid (index 3 of `mem` and `shear`).
+        let g = if reduced { 3 } else { point };
         let mut local = Bmat::zeros();
         for i in 0..3 {
             for (k, col) in [0, 1, 5].into_iter().enumerate() {
@@ -212,7 +307,50 @@ fn geometry(coords: &[[f64; 3]; 3], thickness: f64) -> Result<Cache, &'static st
         }
         local * t
     });
-    Ok(Cache { axes, b, area })
+    let drill = reduced.then(|| {
+        let ji = nalgebra::Matrix2::new(x[1] - x[0], y[1] - y[0], x[2] - x[0], y[2] - y[0])
+            .try_inverse()
+            .expect("checked by plate()");
+        let (dn_r, dn_s) = ([-1.0, 1.0, 0.0], [-1.0, 0.0, 1.0]);
+        let mut local = [Vec18::zeros(); 3];
+        for i in 0..3 {
+            let dx = ji[(0, 0)] * dn_r[i] + ji[(0, 1)] * dn_s[i];
+            let dy = ji[(1, 0)] * dn_r[i] + ji[(1, 1)] * dn_s[i];
+            local[0][6 * i] = -0.5 * dy;
+            local[0][6 * i + 1] = 0.5 * dx;
+            local[0][6 * i + 5] = -1.0 / 3.0;
+            local[1][6 * i + 5] = dx;
+            local[2][6 * i + 5] = dy;
+        }
+        let [bd, bhx, bhy] = local.map(|v| t.transpose() * v);
+        let l_min2 = (0..3)
+            .map(|i| {
+                let j = (i + 1) % 3;
+                (0..3)
+                    .map(|k| (coords[j][k] - coords[i][k]).powi(2))
+                    .sum::<f64>()
+            })
+            .fold(f64::INFINITY, f64::min);
+        Drill {
+            bd,
+            bhx,
+            bhy,
+            k_area: drill_stiffness * area,
+            scale: DRILL_CURVATURE_SCALE * l_min2,
+        }
+    });
+    let weights = if reduced {
+        [area, 0.0, 0.0]
+    } else {
+        [area / 3.0; 3]
+    };
+    Ok(Cache {
+        axes,
+        b,
+        area,
+        weights,
+        drill,
+    })
 }
 
 /// `b` with the bending rows negated: OpenSees' section has a negative bending block, so the internal force uses
@@ -236,8 +374,37 @@ impl ShellT3 {
         ShellT3 {
             nodes,
             sections: std::array::from_fn(|_| section.clone()),
+            local_x: None,
+            integration: ShellT3Integration::Full,
             cache: None,
         }
+    }
+
+    /// The same element with integration rule `integration`. Keep the default [`ShellT3Integration::Full`] unless a
+    /// model must match OpenSees' `-reducedIntegration`.
+    pub fn with_integration(mut self, integration: ShellT3Integration) -> Self {
+        self.integration = integration;
+        self.cache = None;
+        self
+    }
+
+    /// The integration rule.
+    pub fn integration(&self) -> ShellT3Integration {
+        self.integration
+    }
+
+    /// The same element with a user local x axis (OpenSees `-local x1 x2 x3`), projected onto the element's plane.
+    /// It sets the axes of the recorded strains and resultants and of the section's stiffness modifiers. A zero or
+    /// nonfinite vector, or one parallel to the normal, fails validation.
+    pub fn with_local_x(mut self, local_x: [f64; 3]) -> Self {
+        self.local_x = Some(local_x);
+        self.cache = None;
+        self
+    }
+
+    /// The user local x axis, if one was given.
+    pub fn local_x(&self) -> Option<[f64; 3]> {
+        self.local_x
     }
 
     /// The Gauss points' sections, in OpenSees' Gauss-point order.
@@ -250,7 +417,19 @@ impl ShellT3 {
     }
 
     fn compute_cache(&self, view: &View<'_>) -> Result<Cache, &'static str> {
-        geometry(&self.coords(view), self.sections[0].thickness())
+        let shear = self
+            .sections
+            .iter()
+            .map(|s| s.tangent()[(2, 2)])
+            .sum::<f64>()
+            / 3.0;
+        geometry(
+            &self.coords(view),
+            self.sections[0].thickness(),
+            self.local_x,
+            self.integration,
+            DRILL_SCALE * shear,
+        )
     }
 
     fn cache_or_compute(&self, view: &View<'_>) -> Cache {
@@ -266,7 +445,7 @@ impl ShellT3 {
 
     pub(super) fn validate(&self, view: &View<'_>) -> Result<(), &'static str> {
         self.sections[0].validate().map_err(|e| e.message())?;
-        let (_, x) = frame(&self.coords(view))?;
+        let (_, x) = local_frame(&self.coords(view), self.local_x)?;
         validate_triangle(&[[x[0][0], x[1][0]], [x[0][1], x[1][1]], [x[0][2], x[1][2]]])
     }
 
@@ -281,14 +460,21 @@ impl ShellT3 {
     pub(super) fn assemble_tangent<S: TangentSink<Node3Id>>(&self, view: &View<'_>, sink: &mut S) {
         let cache = self.cache_or_compute(view);
         let u = self.displacement(view);
-        let dvol = cache.area / 3.0;
         let mut k = Mat18::zeros();
         let mut r = Vec18::zeros();
-        for (b, section) in cache.b.iter().zip(&self.sections) {
+        for ((b, section), &dvol) in cache.b.iter().zip(&self.sections).zip(&cache.weights) {
+            if dvol == 0.0 {
+                continue;
+            }
             let (stress, d) = section.trial_resultant(&(b * u));
             let bf = force_rows(b);
             k += dvol * bf.transpose() * d * b;
             r += dvol * bf.transpose() * stress;
+        }
+        if let Some(drill) = &cache.drill {
+            let kd = drill.stiffness();
+            k += kd;
+            r += kd * u;
         }
         sink.add(&dofs(&self.nodes), &k, &r);
     }
@@ -339,11 +525,13 @@ impl ShellT3 {
     pub(super) fn local_force(&self, view: &View<'_>) -> ElementForce {
         let cache = self.cache_or_compute(view);
         let u = self.displacement(view);
-        let dvol = cache.area / 3.0;
         let mut r = Vec18::zeros();
-        for (b, section) in cache.b.iter().zip(&self.sections) {
+        for ((b, section), &dvol) in cache.b.iter().zip(&self.sections).zip(&cache.weights) {
             let (stress, _) = section.trial_resultant(&(b * u));
             r += dvol * force_rows(b).transpose() * stress;
+        }
+        if let Some(drill) = &cache.drill {
+            r += drill.stiffness() * u;
         }
         r.into()
     }

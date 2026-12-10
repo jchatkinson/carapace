@@ -50,7 +50,14 @@ Membranes are 2D only: `Domain3` rejects the tables.
   transverse shear tied at the edge midpoints and scaled by `sqrt(h^2 / (h^2 + 0.1 l_max^2))` (OpenSees' shear
   stabilization; the recorded shear strain includes it). 3 Gauss points; same local frame as `Shell3`. The
   formulation constants were fitted to OpenSeesPy's element stiffness and Gauss-point strains, which it reproduces
-  to rounding. `-reducedIntegration`, `-corotational` and `-local` are not reproduced.
+  to rounding. An optional user local x axis (`ShellT3::with_local_x`, OpenSees `-local`) is projected onto the
+  element's plane and sets the axes of the recorded strains and resultants and of the stiffness modifiers; the
+  formulation is invariant under that rotation, so the stiffness is unchanged. `ShellT3Integration::Reduced`
+  (OpenSees `-reducedIntegration`, wire `integration: "reduced"`) uses one centroid point: the basic ANDeS membrane,
+  MITC3 shear at the centroid, and a Hughes-Brezzi drilling penalty `k A (theta_z - omega)^2` plus a
+  drilling-curvature term `k A 0.1 l_min^2 |grad theta_z|^2`, `k = 0.233` times the section's in-plane shear stiffness
+  (so `f12` scales it). It exists for compatibility; the full rule is the default and the one to use. `-corotational`
+  and `-drillingNL` are not reproduced.
 - **`ShellSection`** (`materials/shell_section.rs`): `elasticMembranePlate` (`e`, `nu`, `h`, `rho`, optional
   `ShellModifiers`: ETABS-style factors `f11 f22 f12 m11 m22 m12 v13 v23` on the individual terms of the tangent; see
   [input-format.md](input-format.md) for the rules and the OpenSees equivalence). The trial/commit
@@ -95,7 +102,8 @@ Membranes are 2D only: `Domain3` rejects the tables.
 - Self-weight against OpenSees (sign and the `ShellDKGT` double weight), and pressure resultant `p A e3`.
 - Simply supported square plate: centre deflection `0.004062 p a^4 / D` and fundamental frequency
   `2 pi^2 / a^2 sqrt(D / (rho h))` (closed form, since the mass differs from OpenSees).
-- `ShellT3`: Gauss-point strains and resultants on the tilted patch, a thick (`a/h = 5`) simply supported plate
+- `ShellT3`: Gauss-point strains and resultants on the tilted patch (also with `-local` along global X and along an
+  oblique vector, and with `-reducedIntegration`), a thick (`a/h = 5`) simply supported plate
   against OpenSees (about 30 % softer than `Shell3`), a thin (`a/h = 1000`) one with no shear locking, and an exact
   membrane and bending patch test on an irregular mesh.
 - Warped quad against OpenSees, a column framing into a shell corner, and the Scordelis-Lo barrel vault

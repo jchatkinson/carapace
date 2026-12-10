@@ -716,7 +716,11 @@ pub struct Shell3Table {
 
 /// 3-node shear-deformable shells (OpenSees `ASDShellT3`: ANDeS membrane, MITC3 bending and transverse shear; 3D
 /// models only). `nodeIds` has stride 3 (the node order sets the local normal by the right-hand rule); `section`
-/// indexes `shellSections`.
+/// indexes `shellSections`. `integration` (optional; empty, or one entry per row) picks the rule: `full` (the
+/// default, and the one to use) or `reduced` (OpenSees `-reducedIntegration`, for compatibility only). `localX`
+/// (optional; empty, or one entry per row) is a user local x axis per row
+/// (OpenSees `-local`), projected onto the element's plane: it sets the axes of the recorded strains and resultants
+/// and of the section's stiffness modifiers.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -724,6 +728,24 @@ pub struct Shell3Table {
 pub struct ShellT3Table {
     pub node_ids: Vec<u32>,
     pub section: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub integration: Vec<ShellT3IntegrationSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub local_x: Vec<[f64; 3]>,
+}
+
+/// Integration rule of a `shellT3s` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum ShellT3IntegrationSpec {
+    /// Three points (OpenSees' default).
+    Full,
+    /// One point with drilling stabilization (OpenSees `-reducedIntegration`).
+    Reduced,
 }
 
 /// 4-node MITC4 shells (3D models only). `nodeIds` has stride 4 (the node order fixes the

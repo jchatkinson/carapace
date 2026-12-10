@@ -8,10 +8,14 @@ use carapace_core::analysis::{
 };
 use carapace_core::model::{
     Domain3, Element3, Element3Id, ElementLoad3, Node3, Node3Id, Shell3, ShellModifiers,
-    ShellSection, ShellT3,
+    ShellSection, ShellT3, ShellT3Integration,
 };
 
 type A = Analysis<3, 6, Node3Id, Element3>;
+/// Eight strain or resultant components at each of the three Gauss points.
+type Points = [Point; 3];
+/// Eight strain or resultant components at one Gauss point.
+type Point = [f64; 8];
 
 fn solve(domain: Domain3) -> A {
     let mut analysis = AnalysisBuilder::new()
@@ -38,8 +42,12 @@ fn check(name: &str, got: &[f64], want: &[f64], scale: f64) {
 }
 
 /// Three distorted triangles on the tilted plane `z = 0.3 x + 0.1 y`, nodes 1 and 4 clamped, point loads on
-/// nodes 3 and 5 (the `Shell3` patch of `shell3.rs`).
-fn patch() -> (A, Vec<Node3Id>, Vec<Element3Id>) {
+/// nodes 3 and 5 (the `Shell3` patch of `shell3.rs`), with an optional user local x axis and the integration rule on
+/// every triangle.
+fn patch(
+    local_x: Option<[f64; 3]>,
+    integration: ShellT3Integration,
+) -> (A, Vec<Node3Id>, Vec<Element3Id>) {
     let mut domain = Domain3::new();
     let xy = [(0.0, 0.0), (2.0, 0.2), (2.3, 1.7), (-0.1, 1.4), (4.2, 0.1)];
     let ids: Vec<Node3Id> = xy
@@ -58,10 +66,12 @@ fn patch() -> (A, Vec<Node3Id>, Vec<Element3Id>) {
     let elements: Vec<Element3Id> = [[0, 1, 2], [0, 2, 3], [1, 4, 2]]
         .iter()
         .map(|t| {
-            domain.add_element(Element3::ShellT3(ShellT3::new(
-                [ids[t[0]], ids[t[1]], ids[t[2]]],
-                section.clone(),
-            )))
+            let shell = ShellT3::new([ids[t[0]], ids[t[1]], ids[t[2]]], section.clone())
+                .with_integration(integration);
+            domain.add_element(Element3::ShellT3(match local_x {
+                Some(v) => shell.with_local_x(v),
+                None => shell,
+            }))
         })
         .collect();
     for (dof, v) in [1.0, -2.0, 3.0, 0.5, -0.7, 0.2].into_iter().enumerate() {
@@ -77,7 +87,7 @@ fn patch() -> (A, Vec<Node3Id>, Vec<Element3Id>) {
 /// bending and the stabilized MITC3 shear) for two distorted, tilted triangles under point loads.
 #[test]
 fn triangle_patch_matches_opensees() {
-    let (analysis, ids, elements) = patch();
+    let (analysis, ids, elements) = patch(None, ShellT3Integration::Full);
     let domain = analysis.domain();
     let u: Vec<f64> = [2, 3, 5]
         .iter()
@@ -123,6 +133,158 @@ fn triangle_patch_matches_opensees() {
             6.1,
         );
         check(&format!("strain {g}"), &response.strain, &strains[g], 0.025);
+    }
+}
+
+/// A user local x axis (OpenSees `-local`) only rotates the recorded strains and resultants: the displacements are
+/// unchanged, and the Gauss-point values of the first two triangles match OpenSees' `ASDShellT3 ... -local` for an
+/// axis in the plane's direction of global X and for an oblique one that must be projected onto the plane.
+#[test]
+fn local_x_axis_matches_opensees() {
+    #[rustfmt::skip]
+    let cases: [([f64; 3], Points, Points, Points); 2] = [
+        (
+            [1.0, 0.0, 0.0],
+            [
+                [-2.5096751608897065, 0.0884310165928186, -1.1213504249594737, -3.5456860657475477, 0.11884477832160789, 1.1370264783282291, 3.528955115210398, 0.2158303092601342],
+                [0.29598846036887416, 1.3764140220578704, -1.3939559585053813, -3.5456860657475477, 0.11884477832160789, 1.1370264783282291, 3.833806032109093, -0.19591648790511806],
+                [-6.081047669724167, -1.3652681374080722, -0.18131194140394996, -3.5456860657475477, 0.11884477832160789, 1.1370264783282291, 3.5736756864463737, -0.1422103839270276],
+            ],
+            [
+                [-0.0002109819095864926, 5.96541505679371e-05, -0.000233614671866557, 0.022346232877049683, -0.0062829143422405915, -0.01776603872387858, 0.0008822387788025995, 5.3957577315033546e-05],
+                [-4.009587095466116e-06, 0.00010853474224713766, -0.0002904074913552878, 0.022346232877049683, -0.0062829143422405915, -0.01776603872387858, 0.0009584515080272733, -4.897912197627951e-05],
+                [-0.00047831088628101236, 1.2916148335247456e-05, -3.7773321125822906e-05, 0.022346232877049683, -0.0062829143422405915, -0.01776603872387858, 0.0008934189216115935, -3.55525959817569e-05],
+            ],
+            [
+                [5.476658650787517, 1.7866764062041236, -0.29547392301763004, -2.535915213880952, -0.47892773805724365, 0.7625441220621884, -14.279504406195159, 12.92301647496174],
+                [2.6658508309844096, 0.6631986541535305, 0.05676741916465423, -2.535915213880952, -0.47892773805724365, 0.7625441220621884, -6.5263002683038165, 13.499319033536503],
+                [0.5766364870107834, -0.3996604551090323, -0.21456292194394988, -2.535915213880952, -0.47892773805724365, 0.7625441220621884, -4.465739281975497, -0.331942372257756],
+            ],
+        ),
+        (
+            [0.3, 1.0, 0.5],
+            [
+                [-0.9962949875870526, -1.424949156709875, 1.702653694603891, 0.4088741057921672, -3.835715393218306, 0.3819565229524079, 1.466846763420747, -3.2169034023746073],
+                [0.3043218570344427, 1.3680806253920779, 1.3971568929528808, 0.4088741057921672, -3.835715393218306, 0.3819565229524079, 1.1917891585576879, -3.6491218893887147],
+                [-2.0929576672265764, -5.353358139905685, 1.7131740597168745, 0.4088741057921672, -3.835715393218306, 0.3819565229524079, 1.1486497445976518, -3.3870319557737805],
+            ],
+            [
+                [-5.333814153413199e-05, -9.7989617484426e-05, 0.00035471951970914397, -0.008548768463104647, 0.02461208699791467, -0.005968070671131373, 0.00036671169085518673, -0.0008042258505936518],
+                [-3.141524942798068e-06, 0.0001076666800944556, 0.0002910743526985168, -0.008548768463104647, 0.02461208699791467, -0.005968070671131373, 0.00029794728963942194, -0.0009122804723471786],
+                [-6.288484435417958e-05, -0.00040250989359158674, 0.00035691126244101555, -0.008548768463104647, 0.02461208699791467, -0.005968070671131373, 0.00028716243614941296, -0.0008467579889434451],
+            ],
+            [
+                [2.063295162355452, 5.20003989463607, -1.0156304454110747, -0.23291211183741256, -2.7819308401009586, 0.12206059051163609, 6.943520288422855, 17.96374479063184],
+                [0.9586836827401496, 2.3703658023977, -0.7125060515390144, -0.23291211183741256, -2.7819308401009586, 0.12206059051163609, 10.261547365343592, 10.932742347191851],
+                [-0.41777612051761515, 0.5947521524193287, -0.16740012364718035, -0.23291211183741256, -2.7819308401009586, 0.12206059051163609, -1.9111381040061917, 4.049761007824282],
+            ],
+        ),
+    ];
+    let (plain, plain_ids, _) = patch(None, ShellT3Integration::Full);
+    for (local_x, stresses, strains, stresses2) in cases {
+        let (analysis, ids, elements) = patch(Some(local_x), ShellT3Integration::Full);
+        let domain = analysis.domain();
+        for (&a, &b) in ids.iter().zip(&plain_ids) {
+            let want = plain.domain().node(b).displacement;
+            check("u", &domain.node(a).displacement, &want, 0.23);
+        }
+        let first = domain.element_shell_responses(elements[0]).unwrap();
+        let second = domain.element_shell_responses(elements[1]).unwrap();
+        for g in 0..3 {
+            check(
+                &format!("resultant {g}"),
+                &first[g].resultant,
+                &stresses[g],
+                6.1,
+            );
+            check(&format!("strain {g}"), &first[g].strain, &strains[g], 0.025);
+            check(
+                &format!("second resultant {g}"),
+                &second[g].resultant,
+                &stresses2[g],
+                18.0,
+            );
+        }
+    }
+}
+
+/// The reduced rule (OpenSees `-reducedIntegration`: one centroid point with the drilling penalty and drilling-curvature
+/// stabilization) matches OpenSees: displacements, clamp reactions and the first triangle's strains and resultants,
+/// which repeat the one point three times. With `-local` along an oblique vector only the recorded values rotate.
+#[test]
+fn reduced_integration_matches_opensees() {
+    #[rustfmt::skip]
+    let u = [
+        -0.01588907859703526, -0.007222437026557001, 0.04830391019842874, -0.02564091113524342, -0.04367352138673156, -0.014820460730846292,
+        -0.00249826631828009, -0.004679000193357288, 0.01525205626528587, -0.03856387099314511, -0.035443225034218394, -0.017800460647443412,
+        -0.0720779394811596, -0.04038796363164464, 0.22266124271222051, -0.027923550624275824, -0.10935072078732626, -0.03128083560353511,
+    ];
+    #[rustfmt::skip]
+    let r = [
+        4.91134094040247, 0.33315159232528513, -6.103024752381429, -4.061225793393709, 4.173845995520541, -2.0551917594663953,
+        -5.4113409404024075, 0.1668484076746387, 7.103024752381465, -1.2146555350960802, -1.3289009673144838, -0.6040007163298323,
+    ];
+    #[rustfmt::skip]
+    let cases: [(Option<[f64; 3]>, Point, Point); 2] = [
+        (
+            None,
+            [-3.526694120263288, -0.5997912200819469, -0.8855587637763631, -3.2070978028105435, -0.3014373567417471, 1.8419468355501543, 4.97118161347486, 0.7302013167528796],
+            [-0.00028139552627023343, 2.3490192498656264e-05, -0.00018449140912007566, 0.019573365397656913, -0.003127106837255554, -0.02878041930547116, 0.001242795403368715, 0.0001825503291882199],
+        ),
+        (
+            Some([0.3, 1.0, 0.5]),
+            [-1.9869146458100528, -2.139570694535112, 1.7088237192790334, 0.5843604382213143, -4.092895597773675, 0.18521013847148882, 2.987859759473274, -4.039620607787197],
+            [-0.00012100183101468957, -0.00013690350275688323, 0.0003560049415164653, -0.010047402110404582, 0.026493660670806274, -0.0028939084136170128, 0.0007469649398683185, -0.0010099051519467993],
+        ),
+    ];
+    for (local_x, stress, strain) in cases {
+        let (analysis, ids, elements) = patch(local_x, ShellT3Integration::Reduced);
+        let domain = analysis.domain();
+        let got: Vec<f64> = [2, 3, 5]
+            .iter()
+            .flat_map(|&n| domain.node(ids[n - 1]).displacement)
+            .collect();
+        check("u", &got, &u, 0.23);
+        let reactions: Vec<f64> = [1, 4]
+            .iter()
+            .flat_map(|&n| (0..6).map(move |d| (n, d)))
+            .map(|(n, d)| domain.reaction(ids[n - 1], d, 1.0))
+            .collect();
+        check("reaction", &reactions, &r, 7.2);
+        let responses = domain.element_shell_responses(elements[0]).unwrap();
+        assert_eq!(responses.len(), 3);
+        for (g, response) in responses.iter().enumerate() {
+            check(&format!("resultant {g}"), &response.resultant, &stress, 5.0);
+            check(&format!("strain {g}"), &response.strain, &strain, 0.03);
+        }
+    }
+}
+
+/// The reduced rule is a different element: on the thin simply supported plate it stays free of locking (within 1 %
+/// of the full rule).
+#[test]
+fn reduced_integration_does_not_lock() {
+    let full = plate(1e-3, 16, shell_t3);
+    let reduced = plate(1e-3, 16, |nodes, section| {
+        Element3::ShellT3(
+            ShellT3::new(nodes, section).with_integration(ShellT3Integration::Reduced),
+        )
+    });
+    assert!((reduced / full - 1.0).abs() < 1e-2, "{reduced} vs {full}");
+}
+
+/// A local x axis that is zero or parallel to the shell normal fails validation.
+#[test]
+fn invalid_local_x_axis_is_a_model_error() {
+    for local_x in [[0.0, 0.0, 0.0], [-0.3, -0.1, 1.0], [f64::NAN, 0.0, 0.0]] {
+        let mut domain = Domain3::new();
+        let ids = [[0.0, 0.0, 0.0], [2.0, 0.2, 0.62], [2.3, 1.7, 0.86]]
+            .map(|c| domain.add_node((0..6).fold(Node3::new(c), |n, d| n.fix(d))));
+        let section = ShellSection::elastic_membrane_plate(3e4, 0.25, 0.4, 0.0).unwrap();
+        domain.add_element(Element3::ShellT3(
+            ShellT3::new(ids, section).with_local_x(local_x),
+        ));
+        assert!(domain.validate().is_err(), "{local_x:?}");
     }
 }
 
