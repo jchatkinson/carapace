@@ -2,7 +2,7 @@
   "header": {
     "schemaVersion": 1,
     "ndm": 3,
-    "engineVersion": "0.1.1",
+    "engineVersion": "0.1.2",
     "recordInitial": false
   },
   "nodes": {
