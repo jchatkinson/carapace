@@ -7,7 +7,8 @@ mod common;
 use common::*;
 
 use carapace_mesh2d::{
-    triangulate, MeshError, MeshOptions, Order, Placement, Pslg, SegmentSplitting,
+    triangulate, FixedEncroachment, MeshError, MeshOptions, Order, Placement, Pslg,
+    SegmentSplitting,
 };
 
 struct Rng(u64);
@@ -92,6 +93,11 @@ fn random_case(r: &mut Rng) -> (Pslg, MeshOptions) {
             Order::Tri6
         } else {
             Order::Tri3
+        },
+        fixed_encroachment: if r.next() < 0.5 {
+            FixedEncroachment::Near
+        } else {
+            FixedEncroachment::Reject
         },
         max_added_points: 200_000,
         ..MeshOptions::default()

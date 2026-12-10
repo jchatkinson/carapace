@@ -103,7 +103,8 @@ Workspace crate `mesh2d/` (`carapace-mesh2d`): plain Rust, no wasm dependency, n
   (`seed`, `attribute`, `size`, `maxArea`).
 - `MeshOptions` (defaults in brackets): `minAngle` [28, at most 34], `size`, `maxArea`, `sources` (point or segment
   with a size), `gradation` [0.3: `h(x) ≤ h_s + 0.3·distance`], `segmentSplitting` [`split` | `keepBoundary` (`Y`) |
-  `keepAll` (`YY`)], `placement` [`frontal` | `offCentre`], `smoothing` [3 passes], `order` [`tri3` | `tri6`],
+  `keepAll` (`YY`)], `fixedEncroachment` [`near` | `reject`: Triangle's rule for points encroaching a segment that
+  may not be split], `placement` [`frontal` | `offCentre`], `smoothing` [3 passes], `order` [`tri3` | `tri6`],
   `convexHull` [false; Triangle's `c`], `maxAddedPoints` [5 000 000], `mergeTolerance` [1e-10 of the bounding-box
   diagonal].
 - `Mesh`: `points` (distinct input points first, in input order, then crossing points, then added points),
@@ -137,14 +138,15 @@ arrays accepted). TypeScript types `TriangulateInput`/`TriangulateOptions`/`Tria
 triangulate(
   { pointlist, segmentlist?, holelist?, regionlist?,      // regionlist: [x, y, attribute, maxArea]*, maxArea <= 0: none
     regionsizelist?, pointmarkerlist?, segmentmarkerlist? },
-  { minAngle?, maxArea?, size?, sources?, gradation?, fixSegments?: false | 'boundary' | 'all',
-    placement?: 'frontal' | 'offCentre', smoothing?, order?: 1 | 2, convexHull?, maxAddedPoints?, mergeTolerance? },
+  { minAngle?, maxArea?, size?, sources?, gradation?, fixSegments?: boolean | 'boundary' | 'all',
+    fixedEncroachment?: 'near' | 'reject', placement?: 'frontal' | 'offCentre', smoothing?, order?: 1 | 2, convexHull?, maxAddedPoints?, mergeTolerance? },
 ) => { pointlist, pointmarkerlist, trianglelist, numberofcorners, triangleattributelist, neighborlist,
        segmentlist, segmentmarkerlist, pointNodes, segmentNodes: { offsets, nodes }, quality, preprocessing }
 ```
 
 Mapping from CalcsApp's switches: `pzQ` is implied, `q30` → `minAngle: 30`, `a<A>` → `maxArea: A`, `A` + regional
-`a` → `regionlist` as today, `YY` → `fixSegments: 'all'`. Attributes are integers (a non-integer attribute is an
+`a` → `regionlist` as today, `YY` → `fixSegments: 'all'` (or `true`). Unknown option keys throw. The full
+caller-facing spec is [mesh2d-js-api.md](mesh2d-js-api.md). Attributes are integers (a non-integer attribute is an
 error, not truncated). Errors throw an `Error` whose `detail` is the tagged `MeshError`; the module keeps working.
 Calls are independent, so CalcsApp's locks can go. `wasm-bridge/tests/mesh-smoke.ts` (in CI) exercises it.
 
@@ -172,7 +174,9 @@ Calls are independent, so CalcsApp's locks can go. `wasm-bridge/tests/mesh-smoke
    - A point that encroaches a splittable segment is dropped and the segment split. A segment that may not be split
      (`Y`/`YY`, or shorter than 1e-9 of the domain, which only happens in cascades at very sharp corners) blocks a
      point beyond it or within a quarter of its length; the triangle is then left as it is and counted in
-     `quality.belowMinAngle`.
+     `quality.belowMinAngle`. With `fixedEncroachment: reject`, a segment kept whole by `Y`/`YY` blocks any point in
+     its diametral circle (Triangle's rule, so a lattice of fixed segments gets no points inside its cells), and
+     smoothing does not move a point into one either; the tiny-segment case keeps the quarter-length rule.
    - Triangles in a sharp input corner (shortest edge joining two segments that meet at less than 60°, on the same
      concentric shell, third vertex nearer the corner) are not refined for angle.
    - Ties break on triangle index, so output is deterministic (tested byte for byte).
@@ -229,7 +233,8 @@ is the default.
 ## Tests
 
 - `mesh2d/tests/mesh.rs`: CDT only, sizes with both placements, holes and regions, Triangle-style area bounds,
-  crossings and points on segments, `Y`/`YY`, `tri6`, a thin wedge, a graded source, determinism, every error kind,
+  crossings and points on segments, `Y`/`YY`, `fixedEncroachment` (a CSFM-style lattice of fixed segments gets no
+  interior points with `reject`; a free interior is still refined), `tri6`, a thin wedge, a graded source, determinism, every error kind,
   merge reporting. Each mesh passes a shared check (`tests/common`): positive triangles, symmetric neighbours, each
   input segment a chain of edges, constrained Delaunay, minimum angle met or the shortfall counted, area.
 - `mesh2d/tests/shapes.rs`: CalcsApp-shaped inputs built in code (W section with fillets, filled hollow box, a mat

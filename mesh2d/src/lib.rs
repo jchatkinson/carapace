@@ -82,6 +82,22 @@ pub enum SegmentSplitting {
     KeepAll,
 }
 
+/// What refinement does with a point that encroaches a segment it may not split (see
+/// [`MeshOptions::segment_splitting`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(Tsify))]
+#[serde(rename_all = "camelCase")]
+pub enum FixedEncroachment {
+    /// Reject the point only if it lies beyond the segment or within a quarter of its length of it (a sliver
+    /// against it); other encroaching points are inserted.
+    #[default]
+    Near,
+    /// Reject any point inside the segment's diametral circle and leave the bad triangle as it is (Triangle's rule).
+    /// With `KeepAll` this is the exact equivalent of Triangle's `YY`: a lattice of fixed segments gets no points
+    /// inside its cells.
+    Reject,
+}
+
 /// How refinement places new points.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "tsify", derive(Tsify))]
@@ -120,6 +136,7 @@ pub struct MeshOptions {
     /// How fast the size may grow away from a smaller size: `h(x) ≤ h_s + gradation · distance`.
     pub gradation: f64,
     pub segment_splitting: SegmentSplitting,
+    pub fixed_encroachment: FixedEncroachment,
     pub placement: Placement,
     /// Smoothing passes over interior added points (0 gives Triangle-like output).
     pub smoothing: u32,
@@ -142,6 +159,7 @@ impl Default for MeshOptions {
             sources: Vec::new(),
             gradation: 0.3,
             segment_splitting: SegmentSplitting::Split,
+            fixed_encroachment: FixedEncroachment::Near,
             placement: Placement::Frontal,
             smoothing: 3,
             order: Order::Tri3,
