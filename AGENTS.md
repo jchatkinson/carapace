@@ -6,7 +6,7 @@ Feature list: `README.md`.
 
 ## Layout
 
-Cargo workspace of four crates (plus `py/`):
+Cargo workspace of five crates (plus `py/`):
 
 - `core/` (`carapace-core`): the native engine. `model/` (domain, nodes, elements, materials, sections,
   constraints, load patterns) and `analysis/` (solvers, integrators, algorithms, arc-length, modal, transient).
@@ -16,10 +16,14 @@ Cargo workspace of four crates (plus `py/`):
   steppable `Session`; also `material_probe.rs` (unit zero-length spring for PySees' Material Preview),
   `section_probe/` and result/recorder streaming. The `tsify` feature adds TypeScript derives (only
   `carapace-wasm` enables it). Tests in `input/tests/`.
-- `wasm-bridge/` (`carapace-wasm`): only the wasm-bindgen boundary (`boundary.rs`) over `carapace-input`, plus
-  the TypeScript smoke tests in `wasm-bridge/tests/`. Plan for native frontends:
+- `mesh2d/` (`carapace-mesh2d`): the 2D mesher (constrained Delaunay triangulation, refinement to a minimum angle
+  and a size field, regions and holes, node maps). Plain Rust, independent of `carapace-core`. Plan, measurements and
+  open items: `docs/mesh2d-plan.md`. Tests in `mesh2d/tests/`, benchmark in `mesh2d/examples/bench.rs`.
+- `wasm-bridge/` (`carapace-wasm`): only the wasm-bindgen boundary (`boundary.rs`) over `carapace-input` and
+  `mesh.rs` (`triangulate`, Triangle-style field names) over `carapace-mesh2d`, plus the TypeScript smoke tests in
+  `wasm-bridge/tests/`. Plan for native frontends:
   `docs/native-api-plan.md`.
-- `cli/` (`carapace-cli`): the `carapace` binary (`validate`, `run`, `schema`, `expand`; JSON in, JSON out). See
+- `cli/` (`carapace-cli`): the `carapace` binary (`validate`, `run`, `schema`, `expand`, `mesh`; JSON in, JSON out). See
   `docs/native-api.md`. Example models in `examples/models/`.
 - `py/` (`carapace-fe`): the Python package (PyO3 + maturin, its own Cargo workspace, excluded from `cargo test`). Its API follows OpenSeesPy; every deviation is listed in `docs/python-api.md` and must stay listed.
   Tests: `cd py && maturin develop && pytest tests`.

@@ -10,6 +10,7 @@ path = "src/main.rs"
 [dependencies]
 carapace-core = { path = "../core", features = ["parallel"] }
 carapace-input = { path = "../input", features = ["schema", "parallel"] }
+carapace-mesh2d = { path = "../mesh2d" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

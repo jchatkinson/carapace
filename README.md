@@ -141,6 +141,13 @@ how to extend it are described in [`docs/architecture.md`](docs/architecture.md)
   `combined` convergence through `CarapaceInputV1`, with per-step
   continuation diagnostics in `StepOutcome.continuation`
 
+**Meshing** — see [`docs/mesh2d-plan.md`](docs/mesh2d-plan.md)
+- [x] 2D quality triangle mesher (`carapace-mesh2d`): constrained Delaunay triangulation of points and segments
+  (crossings and points on segments split automatically), holes and region seeds, minimum angle, area bounds and a
+  graded size field, frontal or off-centre point placement, smoothing, `tri3`/`tri6`, node maps per input point and
+  segment. wasm `triangulate` with Triangle-style field names; `carapace mesh` on the CLI
+- [ ] All-quad meshes; a wire-format meshed-area table
+
 **Results / persistence** — see
 [`docs/results-storage-indexeddb.md`](docs/results-storage-indexeddb.md) for
 the full design (IndexedDB-based, implemented on the `pysees` side, not
@@ -185,8 +192,9 @@ carapace/
 ├── core/           # carapace-core: all FE logic. No wasm-bindgen dependency —
 │                    compiles and tests identically on native and wasm32 targets.
 ├── input/           # carapace-input: wire format, input decoding, session API, probes (native + wasm)
-├── wasm-bridge/     # carapace-wasm: the wasm-bindgen glue over carapace-input
-├── cli/             # carapace-cli: the `carapace` binary (validate, run, batch, schema, expand)
+├── mesh2d/          # carapace-mesh2d: 2D constrained Delaunay mesher (regions, holes, size field, tri3/tri6)
+├── wasm-bridge/     # carapace-wasm: the wasm-bindgen glue over carapace-input and carapace-mesh2d
+├── cli/             # carapace-cli: the `carapace` binary (validate, run, batch, schema, expand, mesh)
 ├── py/              # carapace-fe: Python package (PyO3), OpenSeesPy-style commands (its own Cargo workspace)
 └── docs/
     ├── architecture.md             # domain model, element interface, how to extend
