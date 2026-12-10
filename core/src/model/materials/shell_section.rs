@@ -27,7 +27,7 @@ const SHEAR_CORRECTION: f64 = 5.0 / 6.0;
 /// the bending block (`m12` the twisting term) and `v13 v23` the transverse shear. The Poisson
 /// coupling terms scale by the geometric mean of the two diagonal factors, which keeps the tangent
 /// symmetric positive definite. Mass is not modified. `v13` and `v23` have no effect on `Shell3`,
-/// which has no transverse shear.
+/// which has no transverse shear (they act on `Shell4` and `ShellT3`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShellModifiers {
     pub f11: f64,
@@ -174,6 +174,13 @@ impl ShellSection {
     /// Whether the response is linear (independent of history).
     pub fn is_linear(&self) -> bool {
         true
+    }
+
+    /// Section thickness `h`.
+    pub fn thickness(&self) -> f64 {
+        match *self {
+            ShellSection::ElasticMembranePlate { h, .. } => h,
+        }
     }
 
     /// Weight density per unit area, `rho * h`: what a body acceleration (self-weight) acts on.

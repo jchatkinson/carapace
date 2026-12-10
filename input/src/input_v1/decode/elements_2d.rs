@@ -55,6 +55,10 @@ pub(super) fn decode(input: CarapaceInputV1) -> Result<Session2, DecodeError> {
             input.shell3s.node_ids.is_empty() && input.shell3s.section.is_empty(),
         ),
         (
+            "shell_t3s",
+            input.shell_t3s.node_ids.is_empty() && input.shell_t3s.section.is_empty(),
+        ),
+        (
             "shell4s",
             input.shell4s.node_ids.is_empty() && input.shell4s.section.is_empty(),
         ),

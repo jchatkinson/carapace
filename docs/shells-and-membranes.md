@@ -13,6 +13,7 @@
 | 3D shells: `Shell4` (MITC4) and `Shell3` (DKT/Allman triangle), `ShellSection` (`elasticMembranePlate`), `Element3` surface variants | **Done** |
 | Shell loads (`shellPressure`, `shellBody`), lumped mass, 8-component Gauss-point resultant recorders, mixed shell and beam models | **Done** |
 | Wire: `shellSections`, `shell3s`, `shell4s`; OpenSees cross-check (`ShellMITC4`, `ShellDKGT`) | **Done** |
+| `ShellT3` (shear-deformable ANDeS/MITC3 triangle, OpenSees `ASDShellT3`), wire `shellT3s` | **Done** (default 3-point rule; see [shell-t3-plan.md](shell-t3-plan.md)) |
 | Zero-mass DOFs in transient analysis | **Done** (massless rows get zero initial acceleration; no shell-specific transient test yet) |
 | Shell stiffness modifiers (`f11 f22 f12 m11 m22 m12 v13 v23`) on `elasticMembranePlate` | **Done** (core and wire; PySees mirror pending) |
 
@@ -43,6 +44,20 @@ Membranes are 2D only: `Domain3` rejects the tables.
 - **`Shell3`** (`elements/shell3.rs`): the OpenSees `ShellDKGT` formulation, 18 DOFs. DKT bending plus Allman membrane,
   4-point rule `(1/3,1/3,1/3)` with weight `-9/16` and the `(1/5,3/5,1/5)` permutations with `25/48`. No drilling
   penalty and no transverse shear (`gamma_xz`, `gamma_yz`, `Qx`, `Qy` are zero).
+- **`ShellT3`** (`elements/shell_t3.rs`): the OpenSees `ASDShellT3` formulation with its default 3-point rule,
+  18 DOFs. ANDeS membrane with drilling freedoms (basic part with `alpha_b = 3/2`, the optimal higher-order part
+  entering `B` scaled by `sqrt(9/8)`; full rank, no drilling penalty), constant-curvature bending, and MITC3
+  transverse shear tied at the edge midpoints and scaled by `sqrt(h^2 / (h^2 + 0.1 l_max^2))` (OpenSees' shear
+  stabilization; the recorded shear strain includes it). 3 Gauss points; same local frame as `Shell3`. The
+  formulation constants were fitted to OpenSeesPy's element stiffness and Gauss-point strains, which it reproduces
+  to rounding. An optional user local x axis (`ShellT3::with_local_x`, OpenSees `-local`) is projected onto the
+  element's plane and sets the axes of the recorded strains and resultants and of the stiffness modifiers; the
+  formulation is invariant under that rotation, so the stiffness is unchanged. `ShellT3Integration::Reduced`
+  (OpenSees `-reducedIntegration`, wire `integration: "reduced"`) uses one centroid point: the basic ANDeS membrane,
+  MITC3 shear at the centroid, and a Hughes-Brezzi drilling penalty `k A (theta_z - omega)^2` plus a
+  drilling-curvature term `k A 0.1 l_min^2 |grad theta_z|^2`, `k = 0.233` times the section's in-plane shear stiffness
+  (so `f12` scales it). It exists for compatibility; the full rule is the default and the one to use. `-corotational`
+  and `-drillingNL` are not reproduced.
 - **`ShellSection`** (`materials/shell_section.rs`): `elasticMembranePlate` (`e`, `nu`, `h`, `rho`, optional
   `ShellModifiers`: ETABS-style factors `f11 f22 f12 m11 m22 m12 v13 v23` on the individual terms of the tangent; see
   [input-format.md](input-format.md) for the rules and the OpenSees equivalence). The trial/commit
@@ -72,6 +87,7 @@ Membranes are 2D only: `Domain3` rejects the tables.
 
 ### OpenSees differences to know
 
+- `ASDShellT3` takes no element loads (no self-weight, no surface load), so exporters expand both into nodal loads.
 - `ShellMITC4` has no pressure load and applies `-selfWeight` with the opposite sign; `ShellDKGT` applies twice the
   self-weight (an integration-weight bug). Carapace applies the correct weight, so exporters expand pressure, and a
   triangle's self-weight, into nodal loads and negate the quad's body vector.
@@ -80,12 +96,16 @@ Membranes are 2D only: `Domain3` rejects the tables.
 
 ### Verification
 
-`core/tests/shells/shell4.rs` and `shell3.rs` (tolerance 1e-8 relative to the largest value against OpenSeesPy):
+`core/tests/shells/shell4.rs`, `shell3.rs` and `shell_t3.rs` (tolerance 1e-8 relative to the largest value against OpenSeesPy):
 
 - Distorted, tilted quad and triangle patches: displacements, clamp reactions and Gauss-point resultants.
 - Self-weight against OpenSees (sign and the `ShellDKGT` double weight), and pressure resultant `p A e3`.
 - Simply supported square plate: centre deflection `0.004062 p a^4 / D` and fundamental frequency
   `2 pi^2 / a^2 sqrt(D / (rho h))` (closed form, since the mass differs from OpenSees).
+- `ShellT3`: Gauss-point strains and resultants on the tilted patch (also with `-local` along global X and along an
+  oblique vector, and with `-reducedIntegration`), a thick (`a/h = 5`) simply supported plate
+  against OpenSees (about 30 % softer than `Shell3`), a thin (`a/h = 1000`) one with no shear locking, and an exact
+  membrane and bending patch test on an irregular mesh.
 - Warped quad against OpenSees, a column framing into a shell corner, and the Scordelis-Lo barrel vault
   (8x8 mesh against OpenSees; about 0.30 against the published 0.3024).
 

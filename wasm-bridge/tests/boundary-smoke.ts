@@ -1,7 +1,7 @@
 // Run with Node 22.18+ after scripts/build-wasm.sh (tests the shipped build); also type-check against generated .d.ts.
 import { loadCarapace, recorderBatches } from "../../comparison/load_wasm.mjs";
 import type {
-  AlgorithmSpec, BuildingSpec, BulkBatch, CarapaceInputV1, ContinuationDetail, DecodeError, Expansion, IntegratorSpec, LimitSample, ModelOutput, SequenceSpec, StepOutcome,
+  AlgorithmSpec, BuildingSpec, BulkBatch, CarapaceInputV1, ContinuationDetail, DecodeError, ElementKind, Expansion, IntegratorSpec, LimitSample, ModelOutput, SequenceSpec, StepOutcome,
 } from "../../pkg/carapace_wasm.js";
 
 const { decodeInput, expandBuilding } = await loadCarapace();
@@ -310,6 +310,22 @@ shell.sequence = {
     assert(outcome.error === undefined, "shell run");
     const total = recorderBatches(outcome).reduce((sum, batch) => sum + batch.samples[0][1], 0);
     assert(Math.abs(total + 2) < 1e-9, "shell pressure reactions");
+  } finally { session.free(); }
+}
+// The same quad as two shear-deformable triangles (shellT3s): the reactions again sum to -p A.
+const shellT3 = {
+  ...shell,
+  shell4s: { nodeIds: [], section: [] },
+  shellT3s: { nodeIds: [0, 1, 2, 0, 2, 3], section: [0, 0] },
+  elementLoads: { pattern: [0, 0], elementKind: ["shellT3", "shellT3"] as ElementKind[], elementIndex: [0, 1], load: [{ kind: "shellPressure" as const, pressure: 2 }, { kind: "shellPressure" as const, pressure: 2 }], stage: [0, 0] },
+};
+{
+  const session = decodeInput(shellT3);
+  try {
+    const outcome = session.advance(1);
+    assert(outcome.error === undefined, "shellT3 run");
+    const total = recorderBatches(outcome).reduce((sum, batch) => sum + batch.samples[0][1], 0);
+    assert(Math.abs(total + 2) < 1e-9, "shellT3 pressure reactions");
   } finally { session.free(); }
 }
 const shellError = expectThrow(() => decodeInput({ ...shell, shellSections: [{ kind: "elasticMembranePlate", e: 1000, nu: 0.3, h: 0, rho: 0 }] })) as DecodeError;

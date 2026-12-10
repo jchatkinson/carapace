@@ -52,9 +52,9 @@ struct PointGeometry {
     n: [f64; 3],
 }
 
-type Frame = ([Vector3<f64>; 3], [[f64; 3]; 2]);
+pub(super) type Frame = ([Vector3<f64>; 3], [[f64; 3]; 2]);
 
-fn frame(coords: &[[f64; 3]; 3]) -> Result<Frame, &'static str> {
+pub(super) fn frame(coords: &[[f64; 3]; 3]) -> Result<Frame, &'static str> {
     let x: [Vector3<f64>; 3] = std::array::from_fn(|i| Vector3::from(coords[i]));
     let mut v1 = x[1] - x[0];
     let mut v2 = x[2] - x[0];

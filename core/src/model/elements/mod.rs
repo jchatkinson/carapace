@@ -24,6 +24,7 @@ mod quad4;
 mod shear_law;
 mod shell3;
 mod shell4;
+mod shell_t3;
 mod stud_wall;
 mod tri3;
 mod truss;
@@ -41,6 +42,7 @@ pub use quad4::{Quad4, Quad4Formulation};
 pub use shear_law::WallShearLaw;
 pub use shell3::Shell3;
 pub use shell4::Shell4;
+pub use shell_t3::{ShellT3, ShellT3Integration};
 pub use stud_wall::{
     ChordDistribution, FloorZone, StudWall, StudWallError, StudWallLayout, StudWallResponse,
     WallAxialResponse, WallBaseResponse, WallBearing, WallChord, WallChordResponse, WallFloorBay,
@@ -703,6 +705,8 @@ pub enum Element3 {
     DispBeamColumn3(DispBeamColumn3),
     ForceBeamColumn3(ForceBeamColumn3),
     Shell3(Shell3),
+    /// The shear-deformable triangle (OpenSees `ASDShellT3`).
+    ShellT3(ShellT3),
     Shell4(Shell4),
     /// A stud wall standing in a vertical plane.
     StudWall(StudWall<Node3Id>),
@@ -731,6 +735,7 @@ impl Element3 {
     pub fn nodes(&self) -> NodeList<'_, Node3Id> {
         match self {
             Element3::Shell3(s) => s.nodes.into_iter().collect(),
+            Element3::ShellT3(s) => s.nodes.into_iter().collect(),
             Element3::Shell4(s) => s.nodes.into_iter().collect(),
             Element3::StudWall(w) => NodeList::Borrowed(w.nodes()),
             Element3::Diaphragm(d) => NodeList::Borrowed(d.nodes()),
@@ -742,6 +747,7 @@ impl Element3 {
     fn pair(&self) -> [Node3Id; 2] {
         match self {
             Element3::Shell3(_)
+            | Element3::ShellT3(_)
             | Element3::Shell4(_)
             | Element3::StudWall(_)
             | Element3::Diaphragm(_) => unreachable!("{SHELL}"),
@@ -790,6 +796,7 @@ impl Element3 {
             Element3::DispBeamColumn3(b) => b.form_tangent_and_resistance(node_i, node_j),
             Element3::ForceBeamColumn3(b) => b.form_tangent_and_resistance(node_i, node_j, load),
             Element3::Shell3(_)
+            | Element3::ShellT3(_)
             | Element3::Shell4(_)
             | Element3::StudWall(_)
             | Element3::Diaphragm(_) => unreachable!("{SHELL}"),
@@ -875,6 +882,7 @@ impl Element3 {
             Element3::DispBeamColumn3(b) => b.form_mass(node_i, node_j),
             Element3::ForceBeamColumn3(b) => b.form_mass(node_i, node_j),
             Element3::Shell3(_)
+            | Element3::ShellT3(_)
             | Element3::Shell4(_)
             | Element3::StudWall(_)
             | Element3::Diaphragm(_) => unreachable!("{SHELL}"),
@@ -892,6 +900,7 @@ impl Element3 {
             Element3::DispBeamColumn3(b) => b.commit(node_i, node_j),
             Element3::ForceBeamColumn3(b) => b.commit(node_i, node_j, load),
             Element3::Shell3(_)
+            | Element3::ShellT3(_)
             | Element3::Shell4(_)
             | Element3::StudWall(_)
             | Element3::Diaphragm(_) => unreachable!("{SHELL}"),
@@ -910,6 +919,7 @@ impl Element3 {
             Element3::DispBeamColumn3(b) => b.local_force(node_i, node_j),
             Element3::ForceBeamColumn3(b) => b.local_force(),
             Element3::Shell3(_)
+            | Element3::ShellT3(_)
             | Element3::Shell4(_)
             | Element3::StudWall(_)
             | Element3::Diaphragm(_) => unreachable!("{SHELL}"),
@@ -928,6 +938,7 @@ impl Element3 {
             | Element3::ZeroLengthSection3(_)
             | Element3::ElasticBeamColumn3(_)
             | Element3::Shell3(_)
+            | Element3::ShellT3(_)
             | Element3::Shell4(_)
             | Element3::StudWall(_)
             | Element3::Diaphragm(_) => None,
@@ -984,6 +995,7 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
             | Element3::DispBeamColumn3(_)
             | Element3::ForceBeamColumn3(_) => DofMask::all(SPATIAL_NDF),
             Element3::Shell3(s) => s.dof_mask(),
+            Element3::ShellT3(s) => s.dof_mask(),
             Element3::Shell4(s) => s.dof_mask(),
             Element3::StudWall(w) => w.dof_mask(nodes),
             Element3::Diaphragm(d) => d.dof_mask(nodes),
@@ -1018,6 +1030,7 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
     ) -> Result<(), &'static str> {
         match self {
             Element3::Shell3(s) => s.validate(nodes),
+            Element3::ShellT3(s) => s.validate(nodes),
             Element3::Shell4(s) => s.validate(nodes),
             Element3::StudWall(w) => w.validate(nodes),
             Element3::Diaphragm(d) => d.validate(nodes),
@@ -1027,7 +1040,9 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
 
     fn accepts_load(&self, load: &ElementLoad3) -> bool {
         match self {
-            Element3::Shell3(_) | Element3::Shell4(_) => !load.has_uniform() && !load.has_wall(),
+            Element3::Shell3(_) | Element3::ShellT3(_) | Element3::Shell4(_) => {
+                !load.has_uniform() && !load.has_wall()
+            }
             Element3::StudWall(w) => {
                 !load.has_uniform()
                     && !load.has_body()
@@ -1044,6 +1059,7 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
     fn prepare(&mut self, nodes: &NodeView<'_, SPATIAL_NDIM, SPATIAL_NDF, Node3Id>) {
         match self {
             Element3::Shell3(s) => s.prepare(nodes),
+            Element3::ShellT3(s) => s.prepare(nodes),
             Element3::Shell4(s) => s.prepare(nodes),
             Element3::StudWall(w) => w.prepare(nodes),
             Element3::Diaphragm(d) => d.prepare(nodes),
@@ -1054,13 +1070,14 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
     fn gauss_point_count(&self) -> usize {
         match self {
             Element3::Shell3(_) | Element3::Shell4(_) => 4,
+            Element3::ShellT3(_) => 3,
             _ => 0,
         }
     }
 
     fn gauss_component_count(&self) -> usize {
         match self {
-            Element3::Shell3(_) | Element3::Shell4(_) => 8,
+            Element3::Shell3(_) | Element3::ShellT3(_) | Element3::Shell4(_) => 8,
             _ => 3,
         }
     }
@@ -1071,6 +1088,7 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
     ) -> Option<Vec<ShellResponse>> {
         match self {
             Element3::Shell3(s) => Some(s.shell_responses(nodes)),
+            Element3::ShellT3(s) => Some(s.shell_responses(nodes)),
             Element3::Shell4(s) => Some(s.shell_responses(nodes)),
             _ => None,
         }
@@ -1084,6 +1102,7 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
     ) {
         match self {
             Element3::Shell3(s) => return s.assemble_tangent(nodes, sink),
+            Element3::ShellT3(s) => return s.assemble_tangent(nodes, sink),
             Element3::Shell4(s) => return s.assemble_tangent(nodes, sink),
             Element3::StudWall(w) => {
                 return w.assemble_tangent(nodes, load.map_or(&[], |l| l.wall.as_slice()), sink)
@@ -1110,6 +1129,9 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
             Element3::Shell3(s) => {
                 return load.map_or((), |load| s.assemble_load(nodes, load, sink))
             }
+            Element3::ShellT3(s) => {
+                return load.map_or((), |load| s.assemble_load(nodes, load, sink))
+            }
             Element3::Shell4(s) => {
                 return load.map_or((), |load| s.assemble_load(nodes, load, sink))
             }
@@ -1134,6 +1156,7 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
     ) {
         match self {
             Element3::Shell3(s) => return s.assemble_mass(nodes, sink),
+            Element3::ShellT3(s) => return s.assemble_mass(nodes, sink),
             Element3::Shell4(s) => return s.assemble_mass(nodes, sink),
             Element3::StudWall(_) | Element3::Diaphragm(_) => return,
             _ => {}
@@ -1153,6 +1176,7 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
     ) {
         match self {
             Element3::Shell3(s) => return s.commit(nodes),
+            Element3::ShellT3(s) => return s.commit(nodes),
             Element3::Shell4(s) => return s.commit(nodes),
             Element3::StudWall(w) => {
                 return w.commit(nodes, load.map_or(&[], |l| l.wall.as_slice()))
@@ -1191,7 +1215,7 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
 
     fn local_force_width(&self) -> usize {
         match self {
-            Element3::Shell3(_) => 18,
+            Element3::Shell3(_) | Element3::ShellT3(_) => 18,
             Element3::Shell4(_) => 24,
             Element3::StudWall(w) => w.local_force_width(),
             Element3::Diaphragm(d) => d.local_force_width(),
@@ -1205,6 +1229,7 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
     ) -> ElementForce {
         match self {
             Element3::Shell3(s) => return s.local_force(nodes),
+            Element3::ShellT3(s) => return s.local_force(nodes),
             Element3::Shell4(s) => return s.local_force(nodes),
             Element3::StudWall(w) => return w.local_force(nodes),
             Element3::Diaphragm(d) => return d.local_force(nodes),
@@ -1221,6 +1246,11 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
     ) -> ElementForce {
         match self {
             Element3::Shell3(s) => {
+                return load
+                    .map_or(SVector::<f64, 18>::zeros(), |l| s.load_vector(nodes, l))
+                    .into()
+            }
+            Element3::ShellT3(s) => {
                 return load
                     .map_or(SVector::<f64, 18>::zeros(), |l| s.load_vector(nodes, l))
                     .into()
@@ -1245,6 +1275,7 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
         nodes: &NodeView<'_, SPATIAL_NDIM, SPATIAL_NDF, Node3Id>,
     ) -> Option<Vec<Vec<(f64, f64)>>> {
         if let Element3::Shell3(_)
+        | Element3::ShellT3(_)
         | Element3::Shell4(_)
         | Element3::StudWall(_)
         | Element3::Diaphragm(_) = self
@@ -1447,7 +1478,13 @@ mod mask_conformance {
         );
         check(
             "Shell3",
-            &Element3::Shell3(Shell3::new([ids[0], ids[1], ids[2]], section)),
+            &Element3::Shell3(Shell3::new([ids[0], ids[1], ids[2]], section.clone())),
+            &nodes,
+            true,
+        );
+        check(
+            "ShellT3",
+            &Element3::ShellT3(ShellT3::new([ids[0], ids[1], ids[2]], section)),
             &nodes,
             true,
         );

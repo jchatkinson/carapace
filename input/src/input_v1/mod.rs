@@ -44,7 +44,7 @@ use tables::{
     EmbeddedBarSpec, EqualDofTable, FiberBeamColumn2dTable, FiberBeamColumn3dTable, FiberTable,
     LinearConstraintTable, LoadPatternTable, NodalLoadTable, NodeTable, PlaneMaterialSpec,
     QuadTable, RigidDiaphragmTable, RigidLinkTable, Shell3Table, Shell4Table, ShellSectionSpec,
-    StudWallSpec, TriangleTable, TrussTable, ZeroLengthSectionTable, ZeroLengthTable,
+    ShellT3Table, StudWallSpec, TriangleTable, TrussTable, ZeroLengthSectionTable, ZeroLengthTable,
 };
 
 /// Small structured-clone header fields — everything else in
@@ -137,13 +137,16 @@ pub struct CarapaceInputV1 {
     #[serde(default)]
     #[cfg_attr(feature = "tsify", tsify(optional))]
     pub embedded_bars: Vec<EmbeddedBarSpec>,
-    /// Arena of shell sections for `shell4s` (3D models only).
+    /// Arena of shell sections for `shell3s`, `shellT3s` and `shell4s` (3D models only).
     #[serde(default)]
     #[cfg_attr(feature = "tsify", tsify(optional))]
     pub shell_sections: Vec<ShellSectionSpec>,
     #[serde(default)]
     #[cfg_attr(feature = "tsify", tsify(optional))]
     pub shell3s: Shell3Table,
+    #[serde(default)]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub shell_t3s: ShellT3Table,
     #[serde(default)]
     #[cfg_attr(feature = "tsify", tsify(optional))]
     pub shell4s: Shell4Table,
