@@ -6,7 +6,7 @@ use std::collections::BinaryHeap;
 use crate::geom::{dist2, dot, lerp, orient, seg_dist, shape, sub, P};
 use crate::pre::Pre;
 use crate::tri::{Kind, Tri, TriError, EXTERIOR, GHOST, NONE, UNSET};
-use crate::{MeshError, MeshOptions, Placement, Pslg, SegmentSplitting};
+use crate::{FixedEncroachment, MeshError, MeshOptions, Placement, Pslg, SegmentSplitting};
 
 /// Circumradius allowed before a triangle counts as too large, relative to the equilateral circumradius `h/√3` of
 /// the target size `h`. Tuned so the median edge length lands near `h` (see the tests).
@@ -803,10 +803,13 @@ impl<'a> Mesher<'a> {
                         split_any = true;
                     } else {
                         // A segment that may not be split: a point beyond it is impossible, and one close to it
-                        // would leave a sliver against it.
+                        // would leave a sliver against it. With `Reject`, any encroaching point is refused, as in
+                        // Triangle, except next to segments fixed only because they are below `min_len2`.
                         let len2 = dist2(pa, pb);
                         let o = orient(pa, pb, q);
-                        blocked |= crosses || o * o < 0.0625 * len2 * len2;
+                        let reject = self.opts.fixed_encroachment == FixedEncroachment::Reject
+                            && len2 >= self.min_len2;
+                        blocked |= crosses || reject || o * o < 0.0625 * len2 * len2;
                     }
                 }
             }
@@ -918,7 +921,10 @@ impl<'a> Mesher<'a> {
                         continue;
                     }
                     self.t.p[x as usize] = c;
-                    if self.star_quality(&star) >= q0 && self.star_within_area(&star) {
+                    if self.star_quality(&star) >= q0
+                        && self.star_within_area(&star)
+                        && !self.encroaches_fixed(&star, x)
+                    {
                         moved.extend_from_slice(&star);
                         break;
                     }
@@ -929,6 +935,24 @@ impl<'a> Mesher<'a> {
             moved.dedup();
             self.lawson(&moved);
         }
+    }
+
+    /// With `Reject`, whether `x` lies inside the diametral circle of a segment it may not split on the link of its
+    /// star, so smoothing does not move a point where insertion would have refused it.
+    fn encroaches_fixed(&self, star: &[u32], x: u32) -> bool {
+        if self.opts.fixed_encroachment != FixedEncroachment::Reject {
+            return false;
+        }
+        let q = self.t.pt(x);
+        star.iter().any(|&t| {
+            let i = self.t.index_of(t, x);
+            if self.t.c[t as usize][i] == NONE || self.splittable(t, i) {
+                return false;
+            }
+            let (a, b) = self.t.edge(t, i);
+            let (pa, pb) = (self.t.pt(a), self.t.pt(b));
+            dist2(pa, pb) >= self.min_len2 && dot(sub(pa, q), sub(pb, q)) < 0.0
+        })
     }
 
     /// Delaunay flips starting from `seed` triangles (those around moved points).

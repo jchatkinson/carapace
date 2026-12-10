@@ -3,7 +3,9 @@
 //! `triangle-wasm` change little. Unlike `triangle-wasm` it keeps no module state: calls are independent and an
 //! error throws without leaving the module unusable.
 
-use carapace_mesh2d::{MeshOptions, Order, Placement, Pslg, Region, SegmentSplitting, SizeSource};
+use carapace_mesh2d::{
+    FixedEncroachment, MeshOptions, Order, Placement, Pslg, Region, SegmentSplitting, SizeSource,
+};
 use js_sys::{Float64Array, Int32Array, Object, Reflect, Uint32Array};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
@@ -30,8 +32,12 @@ export interface TriangulateOptions {
   size?: number;
   sources?: { at: [number, number]; to?: [number, number]; size: number }[];
   gradation?: number;
-  /** false (default): split any segment; 'boundary': Triangle's Y; 'all': Triangle's YY. */
-  fixSegments?: false | 'boundary' | 'all';
+  /** false (default): split any segment; 'boundary': Triangle's Y; 'all' (or true): Triangle's YY. */
+  fixSegments?: boolean | 'boundary' | 'all';
+  /** A point inside the diametral circle of a segment fixSegments keeps whole: 'near' (default) rejects it only
+   *  within a quarter of the segment's length of it; 'reject' always does (Triangle's rule; with fixSegments 'all'
+   *  the exact equivalent of Triangle's YY). */
+  fixedEncroachment?: 'near' | 'reject';
   placement?: 'frontal' | 'offCentre';
   smoothing?: number;
   order?: 1 | 2;
@@ -69,6 +75,7 @@ struct JsOptions {
     sources: Vec<SizeSource>,
     gradation: Option<f64>,
     fix_segments: Option<serde_json_like::Fix>,
+    fixed_encroachment: Option<FixedEncroachment>,
     placement: Option<Placement>,
     smoothing: Option<u32>,
     order: Option<u32>,
@@ -80,7 +87,7 @@ struct JsOptions {
 mod serde_json_like {
     use serde::{Deserialize, Deserializer};
 
-    /// `false`, `'boundary'` or `'all'`.
+    /// `false`, `true` (= `'all'`), `'boundary'` or `'all'`.
     pub enum Fix {
         None,
         Boundary,
@@ -96,10 +103,12 @@ mod serde_json_like {
             }
             match Raw::deserialize(d)? {
                 Raw::B(false) => Ok(Fix::None),
+                // What CalcsApp's triangle-wasm wrapper passes for `YY`.
+                Raw::B(true) => Ok(Fix::All),
                 Raw::S(s) if s == "boundary" => Ok(Fix::Boundary),
                 Raw::S(s) if s == "all" => Ok(Fix::All),
                 _ => Err(serde::de::Error::custom(
-                    "fixSegments must be false, 'boundary' or 'all'",
+                    "fixSegments must be false, true (= 'all'), 'boundary' or 'all'",
                 )),
             }
         }
@@ -193,10 +202,37 @@ fn read_input(input: &JsValue) -> Result<Pslg, JsValue> {
     })
 }
 
+const OPTION_KEYS: [&str; 13] = [
+    "minAngle",
+    "maxArea",
+    "size",
+    "sources",
+    "gradation",
+    "fixSegments",
+    "fixedEncroachment",
+    "placement",
+    "smoothing",
+    "order",
+    "convexHull",
+    "maxAddedPoints",
+    "mergeTolerance",
+];
+
 fn read_options(options: JsValue) -> Result<MeshOptions, JsValue> {
     let js: JsOptions = if options.is_undefined() || options.is_null() {
         JsOptions::default()
     } else {
+        // serde-wasm-bindgen reads only the declared fields, so `deny_unknown_fields` never fires: check the keys
+        // here, so a misspelt option is an error rather than silently ignored.
+        for key in Object::keys(&Object::from(options.clone())).iter() {
+            let key = key.as_string().unwrap_or_default();
+            if !OPTION_KEYS.contains(&key.as_str()) {
+                return Err(error(&format!(
+                    "triangulate options: unknown option '{key}' (expected one of {})",
+                    OPTION_KEYS.join(", ")
+                )));
+            }
+        }
         serde_wasm_bindgen::from_value(options)
             .map_err(|e| error(&format!("triangulate options: {e}")))?
     };
@@ -218,6 +254,7 @@ fn read_options(options: JsValue) -> Result<MeshOptions, JsValue> {
         sources: js.sources,
         gradation: js.gradation.unwrap_or(d.gradation),
         segment_splitting,
+        fixed_encroachment: js.fixed_encroachment.unwrap_or(d.fixed_encroachment),
         placement: js.placement.unwrap_or(d.placement),
         smoothing: js.smoothing.unwrap_or(d.smoothing),
         order,

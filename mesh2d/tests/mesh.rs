@@ -6,8 +6,8 @@ mod common;
 use common::*;
 
 use carapace_mesh2d::{
-    triangulate, MeshError, MeshOptions, Order, Placement, Pslg, Region, SegmentSplitting,
-    SizeSource,
+    triangulate, FixedEncroachment, MeshError, MeshOptions, Order, Placement, Pslg, Region,
+    SegmentSplitting, SizeSource,
 };
 
 fn opts() -> MeshOptions {
@@ -340,4 +340,126 @@ fn merging_reported() {
     assert_eq!(m.preprocessing.merged_points, vec![[4, 2]]);
     assert_eq!(m.preprocessing.zero_length_segments, vec![4]);
     assert_eq!(m.point_nodes[4], m.point_nodes[2]);
+}
+
+/// A lattice of fixed segments (CalcsApp's CSFM guide lines): x = 0, 2, 6, 10 by y = 0, 4, 8, every cell edge a
+/// segment. The halves of the two 2 × 4 cells have a 26.6° angle, under 30°. With `Reject` (Triangle's `YY` rule) no
+/// point goes inside a cell: each cell is two triangles and the four narrow halves are counted below the minimum
+/// angle. With `Near` the off-centre, exactly a quarter of the long edge away, is inserted (today's behaviour).
+#[test]
+fn fixed_lattice_rejects_encroaching_points() {
+    let xs = [0.0, 2.0, 6.0, 10.0];
+    let ys = [0.0, 4.0, 8.0];
+    let mut g = Pslg::default();
+    for &y in &ys {
+        for &x in &xs {
+            g.points.push([x, y]);
+        }
+    }
+    let id = |i: usize, j: usize| (j * xs.len() + i) as u32;
+    for j in 0..ys.len() {
+        for i in 0..xs.len() - 1 {
+            g.segments.push([id(i, j), id(i + 1, j)]);
+        }
+    }
+    for i in 0..xs.len() {
+        for j in 0..ys.len() - 1 {
+            g.segments.push([id(i, j), id(i, j + 1)]);
+        }
+    }
+    assert_eq!((g.points.len(), g.segments.len()), (12, 17));
+    let base = MeshOptions {
+        min_angle: 30.0,
+        max_area: Some(8.000008),
+        size: Some(4.0f64.hypot(4.0)),
+        segment_splitting: SegmentSplitting::KeepAll,
+        placement: Placement::OffCentre,
+        smoothing: 0,
+        ..opts()
+    };
+    let m = run(
+        "lattice_reject",
+        &g,
+        &MeshOptions {
+            fixed_encroachment: FixedEncroachment::Reject,
+            ..base.clone()
+        },
+    );
+    assert_eq!(m.quality.added_points, 0);
+    assert_eq!(m.quality.triangles, 12);
+    assert_eq!(m.quality.below_min_angle, 4);
+    let m = run("lattice_near", &g, &base);
+    assert_eq!((m.quality.added_points, m.quality.triangles), (2, 16));
+}
+
+/// `Reject` refuses only encroaching points: a square whose boundary is already divided into unit segments, with a
+/// fixed interior segment of length 4, is still refined to the area bound, and no added point lies inside the
+/// diametral circle of any input segment, after smoothing too. With `Near` the same input gets such points next to the long segment.
+#[test]
+fn fixed_reject_refines_away_from_segments() {
+    let mut g = Pslg::default();
+    let mut outline = Vec::new();
+    for k in 0..10 {
+        outline.push([k as f64, 0.0]);
+    }
+    for k in 0..10 {
+        outline.push([10.0, k as f64]);
+    }
+    for k in 0..10 {
+        outline.push([10.0 - k as f64, 10.0]);
+    }
+    for k in 0..10 {
+        outline.push([0.0, 10.0 - k as f64]);
+    }
+    polygon(&mut g, &outline);
+    let n = g.points.len() as u32;
+    g.points.extend([[3.0, 5.0], [7.0, 5.0]]);
+    g.segments.push([n, n + 1]);
+    let base = MeshOptions {
+        min_angle: 30.0,
+        max_area: Some(0.2),
+        segment_splitting: SegmentSplitting::KeepAll,
+        ..opts()
+    };
+    let encroaching = |m: &carapace_mesh2d::Mesh| {
+        let ninput = g.points.len();
+        m.points[ninput..]
+            .iter()
+            .filter(|q| {
+                g.segments.iter().any(|s| {
+                    let (a, b) = (g.points[s[0] as usize], g.points[s[1] as usize]);
+                    (a[0] - q[0]) * (b[0] - q[0]) + (a[1] - q[1]) * (b[1] - q[1]) < -1e-9
+                })
+            })
+            .count()
+    };
+    for placement in [Placement::OffCentre, Placement::Frontal] {
+        let o = MeshOptions {
+            placement,
+            ..base.clone()
+        };
+        let m = run(
+            &format!("fixed_reject_{placement:?}"),
+            &g,
+            &MeshOptions {
+                fixed_encroachment: FixedEncroachment::Reject,
+                ..o.clone()
+            },
+        );
+        assert_eq!(
+            encroaching(&m),
+            0,
+            "{placement:?}: an added point encroaches a fixed segment"
+        );
+        assert!(
+            m.quality.triangles > 300,
+            "{placement:?}: interior not refined ({} triangles)",
+            m.quality.triangles
+        );
+        let near = run(&format!("fixed_near_{placement:?}"), &g, &o);
+        assert!(
+            encroaching(&near) > 0,
+            "{placement:?}: Near should insert encroaching points here"
+        );
+    }
 }

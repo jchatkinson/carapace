@@ -58,6 +58,39 @@ try {
   assert(e.detail?.kind === "holeOutsideDomain", `error detail ${JSON.stringify(e.detail)}`);
 }
 assert(threw, "hole outside the domain throws");
+// Unknown options are errors, not silently ignored.
+let unknown = false;
+try {
+  triangulate({ pointlist: square(0, 0, 1, 1), segmentlist: ring(0, 4) }, { minAngel: 30 } as any);
+} catch (e: any) {
+  unknown = /unknown option 'minAngel'/.test(e.message);
+}
+assert(unknown, "a misspelt option throws");
+const fixed = triangulate(input, { maxArea: 0.1, fixSegments: true });
+for (let s = 0; s < segmentlist.length / 2; s++) {
+  assert(fixed.segmentNodes.offsets[s + 1] - fixed.segmentNodes.offsets[s] === 2, "fixSegments: true keeps segments whole");
+}
+// fixedEncroachment: the CSFM-style lattice repro (x = 0, 2, 6, 10 by y = 0, 4, 8, every cell edge a segment).
+const xs = [0, 2, 6, 10], ys = [0, 4, 8];
+const lattice = { pointlist: ys.flatMap((y) => xs.flatMap((x) => [x, y])), segmentlist: [] as number[] };
+const id = (i: number, j: number) => j * xs.length + i;
+for (let j = 0; j < ys.length; j++) for (let i = 0; i < xs.length - 1; i++) lattice.segmentlist.push(id(i, j), id(i + 1, j));
+for (let i = 0; i < xs.length; i++) for (let j = 0; j < ys.length - 1; j++) lattice.segmentlist.push(id(i, j), id(i, j + 1));
+const latticeOpts = {
+  minAngle: 30, maxArea: 8.000008, size: Math.hypot(4, 4), fixSegments: "all", placement: "offCentre", smoothing: 0,
+} as const;
+const rejected = triangulate(lattice, { ...latticeOpts, fixedEncroachment: "reject" });
+assert(rejected.quality.addedPoints === 0 && rejected.quality.triangles === 12, "reject: no points inside the cells");
+assert(rejected.quality.belowMinAngle === 4, "reject: the narrow cells' halves are counted");
+const near = triangulate(lattice, { ...latticeOpts, fixedEncroachment: "near" });
+assert(near.quality.addedPoints === 2 && near.quality.triangles === 16, "near: unchanged default");
+let badValue = false;
+try {
+  triangulate(lattice, { ...latticeOpts, fixedEncroachment: "never" } as any);
+} catch {
+  badValue = true;
+}
+assert(badValue, "an unknown fixedEncroachment value throws");
 const again = triangulate({ pointlist: square(0, 0, 1, 1), segmentlist: ring(0, 4) }, { size: 0.25, order: 2 });
 assert(again.numberofcorners === 6 && again.trianglelist.length % 6 === 0, "usable after an error; tri6");
 console.log("mesh smoke: ok");
