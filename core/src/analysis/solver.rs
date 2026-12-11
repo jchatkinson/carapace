@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use faer::dyn_stack::{MemBuffer, MemStack};
@@ -32,6 +33,7 @@ pub struct SparseSolver {
     // The lock is released before numeric factorization and solving.
     symbolic_cache: Mutex<Option<CachedSymbolic>>,
     cholesky_cache: Mutex<Option<CachedCholesky>>,
+    numeric_factorizations: AtomicUsize,
     #[cfg(test)]
     symbolic_analyses: std::sync::atomic::AtomicUsize,
 }
@@ -140,9 +142,17 @@ impl SparseSolver {
         Self {
             symbolic_cache: Mutex::new(None),
             cholesky_cache: Mutex::new(None),
+            numeric_factorizations: AtomicUsize::new(0),
             #[cfg(test)]
             symbolic_analyses: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// How many numeric factorizations this solver has run (a Cholesky attempt that falls back to LU
+    /// counts twice). Diagnostics for benchmarks and tests; `StepResult::factorizations` counts factor
+    /// requests instead.
+    pub fn numeric_factorizations(&self) -> usize {
+        self.numeric_factorizations.load(Ordering::Relaxed)
     }
 
     /// Factor `k`, without solving — the half of a solve that
@@ -194,6 +204,7 @@ impl SparseSolver {
                 .factorization
                 .clone()
         };
+        self.numeric_factorizations.fetch_add(1, Ordering::Relaxed);
         let par = factor_par(symbolic.len_val());
         let mut values = vec![0.0; symbolic.len_val()];
         let mut stack = MemBuffer::try_new(
@@ -241,6 +252,7 @@ impl SparseSolver {
                 .factorization
                 .clone()
         };
+        self.numeric_factorizations.fetch_add(1, Ordering::Relaxed);
         Ok(SparseFactorization(Factors::Lu(Box::new(
             Lu::try_new_with_symbolic(symbolic, k.as_ref())
                 .map_err(|_| AnalysisError::SingularSystem)?,
