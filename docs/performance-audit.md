@@ -101,8 +101,8 @@ Setup as in "Numeric factorization reuse" above. Baseline `f9c2781`, branch `c26
 Native 2D RC frames gain 10-12%, more than Strut's 6-7%, because there most Steel02 fibers stay in or near
 their elastic range, where `r` is still near `R0` and the shortcut fires. The section microbenchmark cycles every
 fiber to about 4x yield curvature, which softens `r` until the shortcut almost never fires, so it only pays the
-check; the 3D frame sits in between. Wasm shows no gain on any case: the wasm32 `pow` (Rust's libm) costs
-relatively less there than glibc's does natively, and the all-`Steel02` section is about 3% slower (range
+check; the 3D frame sits in between. Wasm shows no gain on any case. Not profiled; one guess is that the
+wasm32 `pow` (Rust's libm) is a smaller share of Steel02's cost there than glibc's is natively. In wasm the all-`Steel02` section is about 3% slower (range
 overlaps 1). Passes the 2% gate on the native 2D frames only.
 
 ## Recorder / boundary findings (estimated from code, not measured)
