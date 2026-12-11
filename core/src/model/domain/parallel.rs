@@ -115,6 +115,7 @@ where
             })
             .collect()
     });
+    let _scatter = crate::perf::scatter_timer();
     for arena in &arenas {
         let (mut at_dof, mut at_value) = (0, 0);
         for &n in &arena.sizes {

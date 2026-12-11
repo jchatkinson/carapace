@@ -28,6 +28,9 @@
 //!   --arclength              2D pushover under arc-length control to --drifts' last value instead
 //!   --json                   Machine-readable output
 //!   --threads <usize>        Solver and assembly threads (`--features parallel` builds only)
+//!   --line-search <bisection|regula-falsi>  Newton line search for the static cyclic and --transient runs
+//!                            (OpenSees' defaults: tol 0.8, maxIter 10, maxEta 10). Built with
+//!                            `--features perf-counters`, also prints form_system calls by purpose.
 
 use std::collections::HashMap;
 use std::env;
@@ -35,7 +38,7 @@ use std::time::Instant;
 
 use carapace_core::analysis::{
     Algorithm, AnalysisBuilder, ArcLength, ArcScales, ConstraintHandler, ConvergenceTest,
-    DisplacementTarget, GroundMotion, Integrator, RayleighDamping, TangentStrategy,
+    DisplacementTarget, GroundMotion, Integrator, LineSearch, RayleighDamping, TangentStrategy,
     TransientAnalysis,
 };
 use carapace_core::model::{
@@ -58,6 +61,7 @@ struct Config {
     json: bool,
     beta_k: f64,
     beta_k_comm: f64,
+    line_search: Option<LineSearch>,
 }
 
 fn parse_args() -> Config {
@@ -76,6 +80,7 @@ fn parse_args() -> Config {
         json: false,
         beta_k: 0.0,
         beta_k_comm: 0.0,
+        line_search: None,
     };
     let args: Vec<String> = env::args().skip(1).collect();
     let mut i = 0;
@@ -97,6 +102,7 @@ fn parse_args() -> Config {
             "--beta-k-comm" => c.beta_k_comm = value().parse().expect("beta-k-comm"),
             "--beta-k" => c.beta_k = value().parse().expect("beta-k"),
             "--duration" => c.duration = value().parse().expect("duration"),
+            "--line-search" => c.line_search = Some(parse_line_search(&value())),
             "--threads" => {
                 carapace_core::analysis::set_parallelism(
                     carapace_core::analysis::Parallelism::Threads(
@@ -298,7 +304,7 @@ fn main() {
         .integrator(control(quarters[0] / c.steps as f64))
         .algorithm(Algorithm::Newton {
             tangent: TangentStrategy::Current,
-            line_search: None,
+            line_search: c.line_search,
         })
         .test(ConvergenceTest::NormDispIncr {
             tol: 1e-6,
@@ -309,6 +315,7 @@ fn main() {
 
     let mut load_factors = Vec::new();
     let mut iterations = 0;
+    carapace_core::perf::reset();
     let solve_start = Instant::now();
     for &quarter in &quarters {
         analysis.set_integrator(control(quarter / c.steps as f64));
@@ -319,6 +326,7 @@ fn main() {
         }
     }
     let solve_ms = solve_start.elapsed().as_secs_f64() * 1000.0;
+    report_perf(solve_ms, iterations);
 
     report(
         &c,
@@ -417,7 +425,7 @@ fn run_3d(c: &Config, col: Vec<Fiber3>, beam: Vec<Fiber3>) {
         .integrator(control(quarters[0] / c.steps as f64))
         .algorithm(Algorithm::Newton {
             tangent: TangentStrategy::Current,
-            line_search: None,
+            line_search: c.line_search,
         })
         .test(ConvergenceTest::NormDispIncr {
             tol: 1e-6,
@@ -427,6 +435,7 @@ fn run_3d(c: &Config, col: Vec<Fiber3>, beam: Vec<Fiber3>) {
     let setup_ms = setup_start.elapsed().as_secs_f64() * 1000.0;
     let mut load_factors = Vec::new();
     let mut iterations = 0;
+    carapace_core::perf::reset();
     let solve_start = Instant::now();
     for &quarter in &quarters {
         analysis.set_integrator(control(quarter / c.steps as f64));
@@ -437,6 +446,7 @@ fn run_3d(c: &Config, col: Vec<Fiber3>, beam: Vec<Fiber3>) {
         }
     }
     let solve_ms = solve_start.elapsed().as_secs_f64() * 1000.0;
+    report_perf(solve_ms, iterations);
     report(
         c,
         elements,
@@ -545,7 +555,7 @@ fn run_transient(
     .with_algorithm(
         Algorithm::Newton {
             tangent: TangentStrategy::Current,
-            line_search: None,
+            line_search: c.line_search,
         },
         ConvergenceTest::NormDispIncr {
             tol: 1e-6,
@@ -556,6 +566,7 @@ fn run_transient(
     let setup_ms = setup_start.elapsed().as_secs_f64() * 1000.0;
     let steps = (c.duration / dt).round() as usize;
     let (mut history, mut iterations) = (Vec::with_capacity(steps), 0);
+    carapace_core::perf::reset();
     let solve_start = Instant::now();
     for _ in 0..steps {
         let result = match analysis.step() {
@@ -571,6 +582,7 @@ fn run_transient(
         history.push(analysis.domain().node(roof).displacement[0]);
     }
     let solve_ms = solve_start.elapsed().as_secs_f64() * 1000.0;
+    report_perf(solve_ms, iterations);
     report(
         c,
         elements,
@@ -640,5 +652,55 @@ fn run_arclength(
         setup_ms,
         solve_ms,
         &load_factors,
+    );
+}
+
+/// `--line-search`: OpenSees' (and PySees') defaults, `tol 0.8`, `maxIter 10`, `maxEta 10`.
+fn parse_line_search(kind: &str) -> LineSearch {
+    let (tol, max_iter, max_eta) = (0.8, 10, 10.0);
+    match kind {
+        "bisection" => LineSearch::Bisection {
+            tol,
+            max_iter,
+            max_eta,
+        },
+        "regula-falsi" => LineSearch::RegulaFalsi {
+            tol,
+            max_iter,
+            max_eta,
+        },
+        other => panic!("unknown line search {other}"),
+    }
+}
+
+/// With `--features perf-counters`: `form_system` calls by purpose, their time and scatter time, and the
+/// scatter time of tangents formed and then thrown away unfactored, as a share of the solve.
+fn report_perf(solve_ms: f64, iterations: usize) {
+    if !cfg!(feature = "perf-counters") {
+        return;
+    }
+    let c = carapace_core::perf::snapshot();
+    let ms = |ns: u64| ns as f64 / 1e6;
+    let [i, t, f] = c.calls;
+    println!(
+        "perf: form_system calls: iteration {i}, line-search trial {t}, line-search final {f}; {iterations} Newton \
+         iterations, {} line searches, {:.2} trials per iteration",
+        c.line_searches,
+        t as f64 / iterations.max(1) as f64
+    );
+    println!(
+        "perf: form_system ms (iteration / trial / final): {:.1} / {:.1} / {:.1}; of which scatter {:.1} / {:.1} / {:.1}",
+        ms(c.form_ns[0]),
+        ms(c.form_ns[1]),
+        ms(c.form_ns[2]),
+        ms(c.scatter_ns[0]),
+        ms(c.scatter_ns[1]),
+        ms(c.scatter_ns[2])
+    );
+    println!(
+        "perf: discarded tangents {}, their scatter {:.2} ms = {:.2}% of the {solve_ms:.1} ms solve",
+        c.discarded_tangents,
+        ms(c.discarded_scatter_ns),
+        100.0 * ms(c.discarded_scatter_ns) / solve_ms
     );
 }

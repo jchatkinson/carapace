@@ -3,4 +3,5 @@ compile_error!("the `parallel` feature is native-only and must not be enabled fo
 
 pub mod analysis;
 pub mod model;
+pub mod perf;
 pub mod testkit;

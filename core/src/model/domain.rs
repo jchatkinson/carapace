@@ -1292,6 +1292,7 @@ where
         if !sink.complete {
             return None;
         }
+        let _scatter = crate::perf::scatter_timer();
         let symbolic = SymbolicSparseColMat::new_checked(
             n,
             n,
@@ -1586,6 +1587,7 @@ where
         let n = self.num_free_dofs;
         let (triplets, resistance) = self.assemble_stiffness_triplets(pseudo_time);
 
+        let _scatter = crate::perf::scatter_timer();
         let (committed, committed_coeff) = committed;
         let mut eff_triplets = Vec::with_capacity(triplets.len() + committed.len() + n);
         for t in &triplets {
@@ -1660,6 +1662,7 @@ where
         k: &SMatrix<f64, N, N>,
         r: &SVector<f64, N>,
     ) {
+        let _scatter = crate::perf::scatter_timer();
         #[cfg(debug_assertions)]
         self.domain.assert_declared(dofs, Some(k), r.as_slice());
         let dof_terms: [DofTerms<'_>; N] =
@@ -1678,6 +1681,7 @@ where
     }
 
     fn add_dyn(&mut self, dofs: &[DofRef<NId>], k: &[f64], r: &[f64]) {
+        let _scatter = crate::perf::scatter_timer();
         let n = dofs.len();
         assert_eq!(k.len(), n * n);
         assert_eq!(r.len(), n);
@@ -1729,6 +1733,7 @@ where
         k: &SMatrix<f64, N, N>,
         r: &SVector<f64, N>,
     ) {
+        let _scatter = crate::perf::scatter_timer();
         #[cfg(debug_assertions)]
         self.domain.assert_declared(dofs, Some(k), r.as_slice());
         let dof_terms: [DofTerms<'_>; N] =
@@ -1749,6 +1754,7 @@ where
     }
 
     fn add_dyn(&mut self, dofs: &[DofRef<NId>], k: &[f64], r: &[f64]) {
+        let _scatter = crate::perf::scatter_timer();
         let n = dofs.len();
         assert_eq!(k.len(), n * n);
         assert_eq!(r.len(), n);

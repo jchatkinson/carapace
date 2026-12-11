@@ -1,4 +1,5 @@
 use crate::model::NodeKey;
+use crate::perf::{self, Purpose};
 use nalgebra::DVector;
 
 use crate::model::{Domain, ElementOps, SparseMatrix};
@@ -124,7 +125,7 @@ where
     // next iteration's system. The predictor itself is checked first by
     // the force-based tests, so an already-balanced state costs no solve.
     after_increment(domain);
-    let (mut k, mut residual) = form_system(domain, scalar);
+    let ((mut k, mut residual), _) = perf::form(Purpose::Iteration, || form_system(domain, scalar));
     if test.accepts_predictor() {
         let zero = DVector::zeros(residual.len());
         converged = test.check(&IterationContext {
@@ -178,7 +179,10 @@ where
         after_increment(domain);
         outcome.iterations += 1;
         iteration += 1;
-        (k, residual) = form_system(domain, scalar);
+        // `held_scatter`: the scatter time of the system in `(k, residual)`, for `perf` (zero without it).
+        let mut held_scatter;
+        ((k, residual), held_scatter) =
+            perf::form(Purpose::Iteration, || form_system(domain, scalar));
 
         if test.check(&IterationContext {
             residual: &residual,
@@ -190,6 +194,7 @@ where
         }
 
         if let Some(ls) = line_search {
+            perf::line_search();
             let s0 = du.dot(&residual_before);
             let s1 = du.dot(&residual);
             let mut applied_eta = 1.0_f64;
@@ -199,13 +204,17 @@ where
                 domain.apply_displacement_increment(&delta);
                 after_increment(domain);
                 applied_eta = eta;
-                let system = form_system(domain, scalar);
+                let (system, scatter) =
+                    perf::form(Purpose::LineSearchTrial, || form_system(domain, scalar));
                 let s = du.dot(&system.1);
-                last = Some(system);
+                if let Some((_, superseded)) = last.replace((system, scatter)) {
+                    perf::discard(superseded);
+                }
                 s
             });
-            if let Some(system) = last {
-                (k, residual) = system;
+            if let Some((system, scatter)) = last {
+                perf::discard(held_scatter);
+                ((k, residual), held_scatter) = (system, scatter);
             }
             // `resolve` can return a bracket midpoint or endpoint it never
             // evaluated last; move the domain there so the accepted state,
@@ -214,7 +223,9 @@ where
                 let delta = (eta - applied_eta) * &du;
                 domain.apply_displacement_increment(&delta);
                 after_increment(domain);
-                (k, residual) = form_system(domain, scalar);
+                perf::discard(held_scatter);
+                (k, residual) =
+                    perf::form(Purpose::LineSearchFinal, || form_system(domain, scalar)).0;
             }
             let final_du = eta * &du;
             if test.check(&IterationContext {

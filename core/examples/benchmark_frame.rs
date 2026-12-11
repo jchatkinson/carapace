@@ -13,6 +13,9 @@
 //!   --model <str>       Model type: 'elastic' or 'fiber' (default: 'elastic')
 //!   --displacement-increment <f64>  Control roof x displacement per step (mm)
 //!   --load-base <f64>   Lateral load per story index (N); default 10000 (elastic) or 25000 (fiber)
+//!   --line-search <bisection|regula-falsi>  Newton line search (OpenSees' defaults: tol 0.8, maxIter 10,
+//!                       maxEta 10). Built with `--features perf-counters`, also prints form_system calls by
+//!                       purpose and the scatter time of discarded line-search tangents.
 //!   --json              Output machine-readable JSON
 //!   --threads <usize>   Solver and assembly threads (`--features parallel` builds only)
 
@@ -21,7 +24,8 @@ use std::env;
 use std::time::Instant;
 
 use carapace_core::analysis::{
-    Algorithm, AnalysisBuilder, ConstraintHandler, ConvergenceTest, Integrator, TangentStrategy,
+    Algorithm, AnalysisBuilder, ConstraintHandler, ConvergenceTest, Integrator, LineSearch,
+    TangentStrategy,
 };
 use carapace_core::model::{
     BeamIntegration, DispBeamColumn, Domain, ElasticBeamColumn, Element, Fiber, GeomTransf,
@@ -35,6 +39,7 @@ struct BenchmarkConfig {
     model: String,
     displacement_increment: Option<f64>,
     load_base: Option<f64>,
+    line_search: Option<LineSearch>,
     json: bool,
 }
 
@@ -47,6 +52,7 @@ fn parse_args() -> BenchmarkConfig {
         model: "elastic".to_string(),
         displacement_increment: None,
         load_base: None,
+        line_search: None,
         json: false,
     };
 
@@ -101,6 +107,23 @@ fn parse_args() -> BenchmarkConfig {
                 carapace_core::analysis::set_parallelism(
                     carapace_core::analysis::Parallelism::Threads(threads),
                 );
+            }
+            "--line-search" => {
+                i += 1;
+                let (tol, max_iter, max_eta) = (0.8, 10, 10.0);
+                config.line_search = Some(match args[i].as_str() {
+                    "bisection" => LineSearch::Bisection {
+                        tol,
+                        max_iter,
+                        max_eta,
+                    },
+                    "regula-falsi" => LineSearch::RegulaFalsi {
+                        tol,
+                        max_iter,
+                        max_eta,
+                    },
+                    other => panic!("unknown line search {other}"),
+                });
             }
             "--json" => {
                 config.json = true;
@@ -257,7 +280,7 @@ fn main() {
         .integrator(integrator)
         .algorithm(Algorithm::Newton {
             tangent: TangentStrategy::Current,
-            line_search: None,
+            line_search: config.line_search,
         })
         .test(ConvergenceTest::NormDispIncr {
             tol: 1e-6,
@@ -272,6 +295,7 @@ fn main() {
     let mut load_factor_history = Vec::with_capacity(config.steps);
     let mut iterations = 0;
 
+    carapace_core::perf::reset();
     let solve_start = Instant::now();
     for _ in 0..config.steps {
         let result = analysis.step().expect("step should converge successfully");
@@ -289,6 +313,20 @@ fn main() {
 
     let setup_ms = setup_elapsed.as_secs_f64() * 1000.0;
     let solve_ms = solve_elapsed.as_secs_f64() * 1000.0;
+    if cfg!(feature = "perf-counters") {
+        let c = carapace_core::perf::snapshot();
+        println!(
+            "perf: form_system calls (iteration / line-search trial / final) {:?}, {iterations} iterations, \
+             {} line searches; form ms {:?}, scatter ms {:?}; discarded tangents {}, scatter {:.2} ms = {:.2}% of solve",
+            c.calls,
+            c.line_searches,
+            c.form_ns.map(|ns| (ns as f64 / 1e5).round() / 10.0),
+            c.scatter_ns.map(|ns| (ns as f64 / 1e5).round() / 10.0),
+            c.discarded_tangents,
+            c.discarded_scatter_ns as f64 / 1e6,
+            100.0 * c.discarded_scatter_ns as f64 / 1e6 / solve_ms
+        );
+    }
     let total_ms = total_elapsed.as_secs_f64() * 1000.0;
 
     if config.json {
