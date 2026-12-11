@@ -101,6 +101,18 @@ enum Command {
         #[arg(long)]
         pretty: bool,
     },
+    /// Mesh area objects and divide members (`AreaMeshInput`, see carapace-areamesh); print
+    /// `{ "ok": true, "mesh": AreaMeshOutput }` or `{ "ok": false, "errors" }`.
+    MeshAreas {
+        /// Input file, or `-` for stdin.
+        input: PathBuf,
+        /// Write the JSON here instead of stdout.
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Pretty-print the JSON.
+        #[arg(long)]
+        pretty: bool,
+    },
 }
 
 #[derive(serde::Deserialize)]
@@ -121,7 +133,8 @@ enum Up {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Diagnostic {
-    /// `parse` (not valid JSON or does not match the schema) or `decode` (a model error).
+    /// `parse` (not valid JSON or does not match the schema), `decode` (a model error) or `input` (`mesh-areas`:
+    /// input it cannot mesh at all, such as an index past the points).
     stage: &'static str,
     /// JSON path of the offending value (`parse` only).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -222,6 +235,40 @@ fn execute(cli: Cli) -> std::io::Result<bool> {
                     emit(&report, pretty, out.as_ref())?;
                     Ok(false)
                 }
+            }
+        }
+        Command::MeshAreas { input, out, pretty } => {
+            let fail = |diagnostic: Diagnostic| -> std::io::Result<bool> {
+                emit(
+                    &serde_json::json!({ "ok": false, "errors": [diagnostic] }),
+                    pretty,
+                    None,
+                )?;
+                Ok(false)
+            };
+            let value = match parse_json(&read_source(&input)?) {
+                Ok(value) => value,
+                Err(diagnostic) => return fail(diagnostic),
+            };
+            let request: carapace_areamesh::AreaMeshInput =
+                match serde_path_to_error::deserialize(value) {
+                    Ok(request) => request,
+                    Err(e) => return fail(parse_diagnostic(&e)),
+                };
+            match carapace_areamesh::mesh_areas(&request) {
+                Ok(mesh) => {
+                    emit(
+                        &serde_json::json!({ "ok": true, "mesh": mesh }),
+                        pretty,
+                        out.as_ref(),
+                    )?;
+                    Ok(true)
+                }
+                Err(error) => fail(Diagnostic {
+                    stage: "input",
+                    path: None,
+                    detail: serde_json::Value::String(error.to_string()),
+                }),
             }
         }
         Command::Schema { building } => {

@@ -244,3 +244,64 @@ fn run_threads_flag_is_accepted() {
     assert!(a.status.success() && b.status.success());
     assert_eq!(one, many);
 }
+
+/// `mesh-areas` meshes PySees' 4 x 3 rectangle at size 1 (the `autoMesh.test.ts` fixture in
+/// `areamesh/tests/fixtures/`) into 12 quads on 16 new nodes, every corner a valid point; `--out` writes the
+/// same document. An index past the points is an `input` error and a schema mismatch a `parse` error with its
+/// path, both exit 1.
+#[test]
+fn mesh_areas_meshes_and_reports_errors() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let write = |name: &str, json: serde_json::Value| {
+        let path = dir.join(name);
+        std::fs::write(&path, json.to_string()).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let area = |outline: Vec<usize>| {
+        serde_json::json!({
+            "points": [[0, 0, 3], [4, 0, 3], [4, 3, 3], [0, 3, 3]],
+            "members": [],
+            "areas": [{ "outline": outline, "openings": [], "size": 1, "shape": "quad", "angle": 0 }],
+            "shells": [],
+            "tolerance": 4e-5,
+        })
+    };
+
+    let input = write("mesh_areas_rectangle.json", area(vec![0, 1, 2, 3]));
+    let (output, json) = run(&["mesh-areas", &input]);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["ok"], true);
+    let mesh = &json["mesh"];
+    assert_eq!(mesh["nodes"].as_array().unwrap().len(), 16);
+    let shells = mesh["shells"].as_array().unwrap();
+    assert_eq!(shells.len(), 12);
+    for shell in shells {
+        let corners = shell["corners"].as_array().unwrap();
+        assert_eq!((shell["area"].as_u64(), corners.len()), (Some(0), 4));
+        assert!(corners.iter().all(|c| c.as_u64().unwrap() < 4 + 16));
+    }
+    assert!(mesh["problems"].as_array().unwrap().is_empty());
+
+    let out = dir.join("mesh_areas_out.json");
+    let (output, _) = run(&["mesh-areas", &input, "--out", out.to_str().unwrap()]);
+    assert!(output.status.success());
+    let written: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(written, json);
+
+    let bad = write("mesh_areas_bad_index.json", area(vec![0, 1, 2, 9]));
+    let (output, json) = run(&["mesh-areas", &bad]);
+    assert!(!output.status.success());
+    assert_eq!(
+        (&json["ok"], &json["errors"][0]["stage"]),
+        (&false.into(), &"input".into())
+    );
+
+    let mut missing = area(vec![0, 1, 2, 3]);
+    missing["areas"][0].as_object_mut().unwrap().remove("size");
+    let missing = write("mesh_areas_missing_size.json", missing);
+    let (output, json) = run(&["mesh-areas", &missing]);
+    assert!(!output.status.success());
+    assert_eq!(json["errors"][0]["stage"], "parse");
+    assert_eq!(json["errors"][0]["path"], "areas[0]");
+}
