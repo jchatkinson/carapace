@@ -146,7 +146,11 @@ how to extend it are described in [`docs/architecture.md`](docs/architecture.md)
   (crossings and points on segments split automatically), holes and region seeds, minimum angle, area bounds and a
   graded size field, frontal or off-centre point placement, smoothing, `tri3`/`tri6`, node maps per input point and
   segment. wasm `triangulate` with Triangle-style field names; `carapace mesh` on the CLI
-- [ ] All-quad meshes; a wire-format meshed-area table
+- [x] Area meshing (`carapace-areamesh`, see [`docs/areamesh-plan.md`](docs/areamesh-plan.md)): 3D area objects
+  with openings meshed into quads and triangles on a grid per plane, conforming across planes that meet; members
+  divided at crossings, at nodes on them, to a maximum length and at the mesh nodes of areas they lie in or cross.
+  A port of PySees' auto-mesh, identical on its test models. wasm `meshAreas`; `carapace mesh-areas` on the CLI
+- [ ] Free (triangulated) area meshes; all-quad meshes; a wire-format meshed-area table
 
 **Results / persistence** — see
 [`docs/results-storage-indexeddb.md`](docs/results-storage-indexeddb.md) for
@@ -193,8 +197,9 @@ carapace/
 │                    compiles and tests identically on native and wasm32 targets.
 ├── input/           # carapace-input: wire format, input decoding, session API, probes (native + wasm)
 ├── mesh2d/          # carapace-mesh2d: 2D constrained Delaunay mesher (regions, holes, size field, tri3/tri6)
-├── wasm-bridge/     # carapace-wasm: the wasm-bindgen glue over carapace-input and carapace-mesh2d
-├── cli/             # carapace-cli: the `carapace` binary (validate, run, batch, schema, expand, mesh)
+├── areamesh/        # carapace-areamesh: 3D area objects meshed into shells, members divided (PySees' auto-mesh)
+├── wasm-bridge/     # carapace-wasm: the wasm-bindgen glue over carapace-input, carapace-mesh2d and carapace-areamesh
+├── cli/             # carapace-cli: the `carapace` binary (validate, run, batch, schema, expand, mesh, mesh-areas)
 ├── py/              # carapace-fe: Python package (PyO3), OpenSeesPy-style commands (its own Cargo workspace)
 └── docs/
     ├── architecture.md             # domain model, element interface, how to extend

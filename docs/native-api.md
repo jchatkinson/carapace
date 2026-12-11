@@ -12,6 +12,7 @@ cargo run -p carapace-cli -- run examples/models/portal_frame_2d.json [--out rep
 cargo run -p carapace-cli -- schema > carapace-input.schema.json
 cargo run -p carapace-cli -- expand examples/models/two_storey_box_building.spec.json [--up y|z] [--sequence seq.json] [--model-only]
 cargo run -p carapace-cli -- mesh request.json [--out mesh.json] [--pretty]
+cargo run -p carapace-cli -- mesh-areas input.json [--out mesh.json] [--pretty]
 ```
 
 - Input is a file or `-` for stdin. stdout is always one JSON document.
@@ -39,6 +40,10 @@ cargo run -p carapace-cli -- mesh request.json [--out mesh.json] [--pretty]
 - `mesh` reads `{"pslg": Pslg, "options": MeshOptions}` (the `carapace-mesh2d` types, camelCase; see
   [mesh2d-plan.md](mesh2d-plan.md)) and prints `{"ok": true, "mesh": Mesh}`, or `{"ok": false, "error": MeshError,
   "message"}` and exits 1. A JSON mismatch is `{"ok": false, "errors": [{"stage": "parse", ...}]}`.
+- `mesh-areas` reads an `AreaMeshInput` (points, members, areas, hand-made shells, tolerance; see
+  [areamesh-plan.md](areamesh-plan.md)) and prints `{"ok": true, "mesh": AreaMeshOutput}`: new nodes, divided
+  members, shells per area, member splits, planes and tagged problems. Input it cannot read (an index past the points,
+  a non-positive tolerance) is `{"ok": false, "errors": [{"stage": "input", "detail": message}]}` and exits 1.
 
 Examples live in `examples/models/` and are run by the `bundled_example_models_run` test, so they stay valid.
 

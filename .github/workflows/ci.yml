@@ -23,6 +23,7 @@ jobs:
       - run: node wasm-bridge/tests/boundary-smoke.ts
       - run: node wasm-bridge/tests/section-probe-smoke.ts
       - run: node wasm-bridge/tests/mesh-smoke.ts
+      - run: node wasm-bridge/tests/areamesh-smoke.ts
       - run: cargo doc --workspace --no-deps
         env: { RUSTDOCFLAGS: "-D warnings" }
       - run: python3 docs-site/gen_tests.py target/test.log target/doc/tests/index.html
