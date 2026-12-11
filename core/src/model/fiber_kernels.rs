@@ -18,7 +18,7 @@
 // The per-fiber loops index several arrays by the same `i` on purpose: that is the shape that vectorizes.
 #![allow(clippy::needless_range_loop)]
 
-use super::materials::{Steel01Loading, Steel02Kon};
+use super::materials::{menegotto_pinto_powers, Steel01Loading, Steel02Kon};
 use super::Material;
 
 /// Fibers per chunk: the per-fiber temporaries live on the stack in arrays of this length.
@@ -990,15 +990,14 @@ impl Steel02Run {
             }
         }
 
-        // Pass 3: Menegotto-Pinto curve (two `powf`s per fiber).
+        // Pass 3: Menegotto-Pinto curve (two `powf`s per fiber, skipped where they cannot change the result).
         let b = p.b;
         for i in 0..len {
             let (asym_strain, asym_stress) = (h[ASYM_STRAIN][i], h[ASYM_STRESS][i]);
             let (rev_strain, rev_stress) = (h[REV_STRAIN][i], h[REV_STRESS][i]);
             let r = h[R][i];
             let eps_ratio = (h[STRAIN][i] - rev_strain) / (asym_strain - rev_strain);
-            let dum1 = 1.0 + eps_ratio.abs().powf(r);
-            let dum2 = dum1.powf(1.0 / r);
+            let (dum1, dum2) = menegotto_pinto_powers(eps_ratio.abs(), r);
             let stress = (b * eps_ratio + (1.0 - b) * eps_ratio / dum2)
                 * (asym_stress - rev_stress)
                 + rev_stress;
@@ -1432,5 +1431,53 @@ mod tests {
         let list = [&c, &c, &s, &s2, &s2, &e, &e, &c];
         let lens: Vec<usize> = group(&list).iter().map(|(n, _)| *n).collect();
         assert_eq!(lens, [2, 1, 2, 2, 1]);
+    }
+
+    /// `pow_below_half_ulp_of_one` is never wrong: across x from 2^-100 to 2^10 (random mantissas), zero,
+    /// subnormals, 1.0, NaN and infinity, and r in [0.5, 30], whenever it says true, `1 + x^r` is exactly
+    /// 1.0 and so is its `1/r` power, with this platform's `powf`. It must also fire often enough to matter:
+    /// for r = 20 on most of |eps_ratio| < 0.14.
+    #[test]
+    fn steel02_pow_shortcut_is_exact_and_fires() {
+        use crate::model::materials::{menegotto_pinto_powers, pow_below_half_ulp_of_one};
+        let mut rng = Lcg(7);
+        let mut xs = vec![
+            0.0,
+            f64::from_bits(1),
+            f64::MIN_POSITIVE / 3.0,
+            f64::MIN_POSITIVE,
+            1.0,
+            f64::NAN,
+            f64::INFINITY,
+        ];
+        for _ in 0..200_000 {
+            xs.push(2.0_f64.powf(-100.0 + 110.0 * rng.next()));
+        }
+        let mut fired = 0;
+        for &x in &xs {
+            for _ in 0..4 {
+                let r = 0.5 + 29.5 * rng.next();
+                if pow_below_half_ulp_of_one(x, r) {
+                    fired += 1;
+                    let dum1 = 1.0 + x.powf(r);
+                    assert_eq!(dum1, 1.0, "x {x:e} r {r}");
+                    assert_eq!(dum1.powf(1.0 / r), 1.0, "x {x:e} r {r}");
+                } else {
+                    assert!(
+                        x.is_nan() || x >= 1.0 || x.powf(r) >= 2.0_f64.powi(-63),
+                        "x {x:e} r {r}"
+                    );
+                }
+                let dum1 = 1.0 + x.powf(r);
+                let (a, b) = menegotto_pinto_powers(x, r);
+                assert_eq!(a.to_bits(), dum1.to_bits());
+                assert_eq!(b.to_bits(), dum1.powf(1.0 / r).to_bits());
+            }
+        }
+        assert!(fired > xs.len(), "fired {fired} of {}", 4 * xs.len());
+        let realistic = (0..10_000)
+            .filter(|_| pow_below_half_ulp_of_one(0.14 * rng.next(), 20.0))
+            .count();
+        assert!(realistic > 9_000, "fired on {realistic} of 10000 at r = 20");
     }
 }
