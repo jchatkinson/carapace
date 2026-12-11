@@ -224,6 +224,11 @@ where
         force
     }
 
+    /// The linear solver, for its diagnostic counters (`SparseSolver::numeric_factorizations`).
+    pub fn solver(&self) -> &SparseSolver {
+        &self.solver
+    }
+
     pub fn domain(&self) -> &Domain<NDIM, NDOF, NId, E> {
         &self.domain
     }
