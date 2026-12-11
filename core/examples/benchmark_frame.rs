@@ -16,6 +16,8 @@
 //!   --transient         3D elastic frame (`--bays` in both plan directions, default 30 stories, 200 steps)
 //!                       under a uniform ground motion: linear Newmark, mass-proportional Rayleigh damping
 //!                       (betaK = 0), dt = 0.01 s. Reports time per step and the solver's counters.
+//!   --line-search <bisection|regula-falsi>  Newton line search (OpenSees' defaults: tol 0.8, maxIter 10,
+//!                       maxEta 10)
 //!   --json              Output machine-readable JSON
 //!   --threads <usize>   Solver and assembly threads (`--features parallel` builds only)
 
@@ -25,7 +27,7 @@ use std::time::Instant;
 
 use carapace_core::analysis::{
     Algorithm, AnalysisBuilder, ConstraintHandler, ConvergenceTest, GroundMotion, Integrator,
-    RayleighDamping, TangentStrategy, TransientAnalysis3,
+    LineSearch, RayleighDamping, TangentStrategy, TransientAnalysis3,
 };
 use carapace_core::model::{
     BeamIntegration, DispBeamColumn, Domain, Domain3, ElasticBeamColumn, ElasticBeamColumn3,
@@ -42,6 +44,7 @@ struct BenchmarkConfig {
     transient: bool,
     stories_set: bool,
     steps_set: bool,
+    line_search: Option<LineSearch>,
     json: bool,
 }
 
@@ -57,6 +60,7 @@ fn parse_args() -> BenchmarkConfig {
         transient: false,
         stories_set: false,
         steps_set: false,
+        line_search: None,
         json: false,
     };
 
@@ -115,6 +119,23 @@ fn parse_args() -> BenchmarkConfig {
                 );
             }
             "--transient" => config.transient = true,
+            "--line-search" => {
+                i += 1;
+                let (tol, max_iter, max_eta) = (0.8, 10, 10.0);
+                config.line_search = Some(match args[i].as_str() {
+                    "bisection" => LineSearch::Bisection {
+                        tol,
+                        max_iter,
+                        max_eta,
+                    },
+                    "regula-falsi" => LineSearch::RegulaFalsi {
+                        tol,
+                        max_iter,
+                        max_eta,
+                    },
+                    other => panic!("unknown line search {other}"),
+                });
+            }
             "--json" => {
                 config.json = true;
             }
@@ -273,7 +294,7 @@ fn main() {
         .integrator(integrator)
         .algorithm(Algorithm::Newton {
             tangent: TangentStrategy::Current,
-            line_search: None,
+            line_search: config.line_search,
         })
         .test(ConvergenceTest::NormDispIncr {
             tol: 1e-6,

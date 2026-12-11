@@ -588,7 +588,9 @@ load factor/time it starts from (`0`, or the carried load factor above): the sta
 - `{ kind: "krylovNewton", tangent, maxDimension }`
 
 `tangent`: `"current" | "reuseAtStepStart" | "initial"`.
-`lineSearch`: `{ kind: "bisection" | "regulaFalsi", tol, maxIter, maxEta }`.
+`lineSearch`: `{ kind: "bisection" | "regulaFalsi", tol, maxIter, maxEta }`, as OpenSees'
+`NewtonLineSearch`: `tol` bounds `|s/s0|`, the ratio of the line-search energy to its value before the
+correction (OpenSees' default 0.8), not `|s|` itself. See `docs/algorithms.md`.
 
 `convergence`:
 

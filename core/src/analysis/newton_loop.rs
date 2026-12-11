@@ -207,9 +207,9 @@ where
             if let Some(system) = last {
                 (k, residual) = system;
             }
-            // `resolve` can return a bracket midpoint or endpoint it never
-            // evaluated last; move the domain there so the accepted state,
-            // its residual and the next iteration's system all agree.
+            // `resolve` returns to `eta = 1` after an expansion that found no
+            // bracket (as OpenSees does); move the domain there so the accepted
+            // state, its residual and the next iteration's system all agree.
             if eta != applied_eta {
                 let delta = (eta - applied_eta) * &du;
                 domain.apply_displacement_increment(&delta);

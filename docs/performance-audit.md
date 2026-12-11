@@ -149,6 +149,76 @@ check; the 3D frame sits in between. Wasm shows no gain on any case. Not profile
 wasm32 `pow` (Rust's libm) is a smaller share of Steel02's cost there than glibc's is natively. In wasm the all-`Steel02` section is about 3% slower (range
 overlaps 1). Passes the 2% gate on the native 2D frames only.
 
+## Line-search assembly (2026-12)
+
+**Step 1, measured.** A temporary `perf-counters` feature (`core/src/perf.rs` at `0e30fb8`, native only; removed
+afterwards to keep the hot paths plain, recover it from history to re-measure) tagged every
+`form_system` call in `iterate_to_equilibrium` with its purpose, timed the global scatter in the sinks
+(`PatternSink`, `TripletSink`, and the `K_eff` triplet build of `assemble_newmark_system`; per-element timers
+with their own overhead subtracted), and added up the scatter of tangents formed and then thrown away
+unfactored. `benchmark_rc_frame` and `benchmark_frame` take `--line-search <bisection|regula-falsi>` with
+OpenSees' (and PySees') defaults, `tol 0.8`, `maxIter 10`, `maxEta 10`. Branch `perf/line-search-measure`,
+`0e30fb8`; same machine as above.
+
+| Case (`regula-falsi`) | Newton iterations | Line searches | Trials per iteration | Re-evaluations at an unevaluated `eta` | Discarded-tangent scatter, share of solve |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `benchmark_rc_frame` static cyclic 5x3 | 477 | 317 | 1.30 | 0 | 3.6% |
+| `benchmark_rc_frame --transient` | 3746 | 2746 | 1.26 | 0 | 9.3% |
+| `benchmark_rc_frame --stories 10 --bays 4` | 523 | 363 | 1.42 | 0 | 4.1% |
+| `benchmark_rc_frame --3d` | 488 | 328 | 1.31 | 0 | 2.8-3.0% |
+| `benchmark_rc_frame --materials 01` | 468 | 308 | 1.38 | 4 | 5.3% |
+| `benchmark_frame --model fiber` | 115 | 65 | 1.23 | 0 | 10.7% |
+| `benchmark_frame --model fiber --stories 30 --bays 8 --steps 100` | 411 | 311 | 2.11 | 12 | 18.4% |
+
+The RC rows ran twice and agreed within 0.2 points. Every line search discards the `eta = 1` tangent and all but the last
+trial's; the accepted step size is almost always the last one evaluated, so its system was already reused as
+the next iteration's at no cost. In the transient most of the "scatter" is building `K_eff` from triplets
+(sorting), since `assemble_newmark_system` does not use the cached pattern; that is about 21% of every
+transient `form_system`, line search or not, and is a separate, probably larger, follow-up.
+
+**Go.** Above 5% on the transient and the fiber frames.
+
+**Step 2, rejected.** Force-only trials as planned: a `ResistanceSink` that drops `k`, `Domain::form_residual`
+and a Newmark counterpart, trials evaluated with them, and the full system formed once at the accepted step
+size. Results bit-identical (`baseline_dump` at zero tolerance, every fingerprint), but:
+
+| Case (`regula-falsi`, 7 interleaved rounds) | Step 1 | Force-only trials | Ratio |
+| --- | ---: | ---: | --- |
+| `benchmark_rc_frame` static cyclic 5x3 | 125 ms | 143 ms | 0.87x [0.78-0.89] |
+| `benchmark_rc_frame --transient` | 872 ms | 1017 ms | 0.86x [0.85-0.91] |
+| `benchmark_rc_frame --stories 10 --bays 4` | 328 ms | 375 ms | 0.88x [0.86-0.89] |
+| `benchmark_rc_frame --3d` | 4846 ms | 5585 ms | 0.86x [0.78-0.94] |
+| `benchmark_frame --model fiber` | 14.7 ms | 16.1 ms | 0.95x [0.75-1.12] |
+| `benchmark_frame --model fiber`, 30x8, 100 steps | 519 ms | 497 ms | 1.04x [1.02-1.07] |
+| `benchmark_rc_frame`, no line search (control) | 74.0 ms | 72.9 ms | 1.00x |
+
+Re-forming the tangent at the accepted step costs a whole element pass (material updates included) to save
+scatters that are about a tenth of one, so it only pays where there are many trials and little material work.
+Neither the plan's alternative ordering helps: the last trial is the accepted one, so a full first trial
+followed by force-only ones still needs the extra pass. Kept in history as `c9ef516`, reverted in `463c5c5`.
+What could pay is deferring the scatter instead of the element pass: record each trial's element tangents
+(like the threaded assembly's arena) and replay only the accepted one. Its ceiling is the discarded share
+times `(trials - 1) / trials` less the recording cost: about 2% static RC, 4% transient RC, 12% on the 30x8
+two-fiber frame. Not attempted.
+
+**Found on the way, and fixed: the line search did not follow OpenSees.** Every `--line-search bisection` run
+above failed to converge early (RC static and transient at step 6, RC 3D, and both `benchmark_frame --model fiber`
+sizes at step 1); `regula-falsi` converged. OpenSees' `BisectionLineSearch`/`RegulaFalsiLineSearch` skip the
+search when `|s1/s0| <= tol`, judge every stop against `|s/s0|`, keep the bracket's lower end at 0, fall back to
+`eta = 1` when no bracket is found, and accept the last step size evaluated. Carapace's `LineSearch::resolve`
+searched on every unconverged iteration with `tol` as an absolute bound on `|s|`, and differed in the other
+three too. It now follows OpenSees (with Xara's consistent sign for `s`; see `docs/algorithms.md`), checked
+against OpenSeesPy 3.8.0.0 in `core/tests/analysis/algorithms.rs`. **The Step 1 and Step 2 numbers above were
+measured with the old search** and no longer describe it: with OpenSees' `tol 0.8`, the RC frames never
+search at all (results bit-identical to plain Newton), so there is no line-search assembly left to save there.
+Old search -> fixed, `regula-falsi`, 5 interleaved rounds:
+
+| Case | Old | Fixed | Ratio | Iterations |
+| --- | ---: | ---: | --- | --- |
+| `benchmark_rc_frame` static cyclic 5x3 | 116 ms | 72 ms | 1.59x [1.57-1.61] | 477 -> 485 (= plain Newton) |
+| `benchmark_rc_frame --transient` | 888 ms | 492 ms | 1.80x [1.74-1.87] | 3746 -> 3755 (= plain Newton) |
+| `benchmark_frame --model fiber`, 30x8, 100 steps | 474 ms | 228 ms | 2.08x [2.06-2.10] | 411 -> 391 (plain Newton 387) |
+
 ## Recorder / boundary findings (estimated from code, not measured)
 
 8. **Default recorders record everything.** `pysees/src/app/lib/analysisBlocks.ts` `toRecorders` records
