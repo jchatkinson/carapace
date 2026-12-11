@@ -41,6 +41,13 @@ A vectorizable `pow` (fdlibm-style `exp(y ln x)`) was tried for `Steel02` and re
 than glibc's `pow` on these runs, and not bit-identical. A faster approximate `pow` is possible, but results
 would then drift from OpenSees in the last bits, so it is left out.
 
+What is left is skipping the two Menegotto-Pinto `powf` calls when they cannot change the result
+(`menegotto_pinto_powers` in `materials/steel02.rs`, shared by both paths). When `|eps_ratio|^r` is certainly
+below `2^-55`, judged from the exponent bits of `|eps_ratio|`, `1 + |eps_ratio|^r` rounds to exactly 1.0 and its
+`1/r` power is exactly 1.0, so the output is bit-identical. It fires near a reversal point and through most
+of an elastic excursion while `r` is still near `R0` (at `r = 20`, for nearly every `|eps_ratio|` below 0.14), and
+rarely once large excursions have softened `r`. Measurements: `docs/performance-audit.md`.
+
 ## Measurements
 
 4-core Intel Xeon VM (2.3 GHz, AVX-512), Rust 1.97, release profile (fat LTO). Wasm is the

@@ -72,6 +72,39 @@ Wasm is typically several times slower than native. Not profiled in wasm or the 
 7. **Release profile untuned.** No `[profile.release]` (`lto`, `codegen-units = 1`) and the build script does
    not run `wasm-opt -O3`.
 
+## Steel02 power shortcut (2026-12)
+
+`menegotto_pinto_powers` (`core/src/model/materials/steel02.rs`), used by `Material::evaluate` and the batch
+fiber kernel, skips both Menegotto-Pinto `powf` calls when `|eps_ratio|^r` is certainly below `2^-55`, bounded
+from the exponent bits of `|eps_ratio|`. Then `1 + |eps_ratio|^r` rounds to exactly 1.0 and its `1/r` power is
+exactly 1.0, so the output is bit-identical (proof in the helper's doc comment; a property test checks it with
+this platform's `powf`). The `d1.powf(0.8)` hardening shifts are untouched.
+
+Results are bit-identical: `baseline_dump` against `main` at zero tolerance (native serial, native `parallel` at
+4 threads, `wasm32-wasip1`), all cyclic-material CSVs including `steel02` (native and wasm, wasm equal to
+native), and every benchmark fingerprint below.
+
+Setup as in "Numeric factorization reuse" above. Baseline `f9c2781`, branch `c26ab31`
+(`perf/steel02-pow-skip`). 7 interleaved rounds, 11 where marked; 1-minute load average 1.5 at the start.
+
+| Case | Native serial | Native `parallel`, 4 threads | Wasm |
+| --- | --- | --- | --- |
+| `benchmark_rc_frame` static cyclic 5x3 (11 rounds) | 70.9 -> 64.0 ms, 1.10x [1.07-1.12] | 70.8 -> 65.8 ms, 1.08x [1.06-1.11] | 117 -> 118 ms, 1.00x [0.98-1.03] |
+| `benchmark_rc_frame --stories 10 --bays 4` (11 rounds) | 196 -> 177 ms, 1.10x [1.09-1.12] | not run | not run |
+| `benchmark_rc_frame --transient` (11 rounds) | 488 -> 437 ms, 1.12x [1.08-1.15] | 487 -> 440 ms, 1.11x [1.10-1.15] | 707 -> 711 ms, 1.00x [0.96-1.05] |
+| `benchmark_rc_frame --3d` | 2950 -> 2927 ms, 1.02x [0.97-1.08] | 2921 -> 2825 ms, 1.01x [0.97-1.20] | 3605 -> 3659 ms, 0.99x [0.91-1.01] |
+| `benchmark_rc_frame --materials 01` (control, no Steel02; 11 rounds) | 49.3 -> 49.5 ms, 0.99x [0.96-1.05] | | |
+| `benchmark_fiber_section` (RC) | 142 -> 144 ms, 0.99x [0.97-1.01] | | 297 -> 295 ms, 1.00x [0.99-1.11] |
+| `benchmark_fiber_section --3d` | 523 -> 524 ms, 1.00x [0.89-1.01] | | 1071 -> 1081 ms, 0.99x [0.97-1.01] |
+| `benchmark_fiber_section --steel` (24 `Steel02`) | 394 -> 399 ms, 1.00x [0.96-1.06] | | 606 -> 623 ms, 0.97x [0.95-1.03] |
+
+Native 2D RC frames gain 10-12%, more than Strut's 6-7%, because there most Steel02 fibers stay in or near
+their elastic range, where `r` is still near `R0` and the shortcut fires. The section microbenchmark cycles every
+fiber to about 4x yield curvature, which softens `r` until the shortcut almost never fires, so it only pays the
+check; the 3D frame sits in between. Wasm shows no gain on any case: the wasm32 `pow` (Rust's libm) costs
+relatively less there than glibc's does natively, and the all-`Steel02` section is about 3% slower (range
+overlaps 1). Passes the 2% gate on the native 2D frames only.
+
 ## Recorder / boundary findings (estimated from code, not measured)
 
 8. **Default recorders record everything.** `pysees/src/app/lib/analysisBlocks.ts` `toRecorders` records
