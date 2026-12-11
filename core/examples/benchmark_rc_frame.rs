@@ -27,6 +27,7 @@
 //!   --beta-k-comm <f64>      Committed-tangent Rayleigh beta (OpenSees betaKcomm) for --transient (default 0)
 //!   --arclength              2D pushover under arc-length control to --drifts' last value instead
 //!   --json                   Machine-readable output
+//!   --threads <usize>        Solver and assembly threads (`--features parallel` builds only)
 
 use std::collections::HashMap;
 use std::env;
@@ -96,6 +97,13 @@ fn parse_args() -> Config {
             "--beta-k-comm" => c.beta_k_comm = value().parse().expect("beta-k-comm"),
             "--beta-k" => c.beta_k = value().parse().expect("beta-k"),
             "--duration" => c.duration = value().parse().expect("duration"),
+            "--threads" => {
+                carapace_core::analysis::set_parallelism(
+                    carapace_core::analysis::Parallelism::Threads(
+                        value().parse().expect("threads"),
+                    ),
+                );
+            }
             "--json" | "--3d" | "--transient" | "--arclength" => {
                 c.json |= args[i] == "--json";
                 c.three_d |= args[i] == "--3d";
@@ -572,6 +580,12 @@ fn run_transient(
         solve_ms,
         &history,
     );
+    if !c.json {
+        println!(
+            "numeric factorizations {}",
+            analysis.solver().numeric_factorizations()
+        );
+    }
 }
 
 /// `--arclength`: the lateral load pattern under adaptive arc-length control until the roof reaches

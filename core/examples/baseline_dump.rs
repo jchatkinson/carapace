@@ -8,7 +8,8 @@
 //! stdout. Run it on the `pre-domain-refactor` tag and on the working branch
 //! and diff the outputs with `comparison/compare_dumps.py`.
 //!
-//! Usage: `cargo run --release -p carapace-core --example baseline_dump > dump.json`
+//! Usage: `cargo run --release -p carapace-core --example baseline_dump [-- --threads N] > dump.json`
+//! (`--threads` takes effect only in a `--features parallel` build).
 //!
 //! Every model here fixes its unused DOFs explicitly, so it is valid before
 //! and after DOF activation lands. Do not add models that depend on a
@@ -668,6 +669,13 @@ fn truss_and_prescribed(dump: &mut Dump) {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(at) = args.iter().position(|a| a == "--threads") {
+        let threads = args[at + 1].parse().expect("--threads <usize>");
+        carapace_core::analysis::set_parallelism(carapace_core::analysis::Parallelism::Threads(
+            threads,
+        ));
+    }
     let mut dump = Dump::new();
     frame2d(&mut dump);
     fiber_cantilever(&mut dump, false);

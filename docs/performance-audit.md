@@ -36,6 +36,8 @@ Wasm is typically several times slower than native. Not profiled in wasm or the 
    constant for elastic material and fixed `dt`. The `Algorithm::Linear` arm in
    `core/src/analysis/transient.rs` reassembles it and calls `solver.solve()`, which factors from scratch.
    Factor once and cache: step drops from ~0.55 s to ~0.1 s.
+   *Done (2026-12):* `SparseSolver::factor` returns the previous factorization when the matrix is
+   bit-identical to the last one factored. See "Numeric factorization reuse" below.
 2. **`multiply_stiffness` reassembles all element tangents just to compute K*x**
    (`core/src/model/domain.rs`), called every Linear step. Cache K for linear elements or accumulate K*x in
    the same assembly pass.
@@ -44,11 +46,13 @@ Wasm is typically several times slower than native. Not profiled in wasm or the 
    triplets directly, rather than reassembling every Newton iteration. Results are unchanged bit for bit.
    `benchmark_rc_frame --transient` (alphaM-only damping), native, median of 7: 5x3 993 -> 574 ms (1.73x),
    `--materials 01` 719 -> 446 ms (1.61x), 10x4 3100 -> 1902 ms (1.63x).
-3. **Pushover likely has the same problem (not benchmarked).** `TangentStrategy::Current` in
+3. **Pushover likely has the same problem.** *Done (2026-12) for unchanged tangents, by the same cache;
+   see "Numeric factorization reuse" below.* `TangentStrategy::Current` in
    `core/src/analysis/state.rs` factors every Newton iteration, and a step assembles the tangent extra times
    for the predictor. Skip refactoring when the tangent is unchanged, or default to a cached tangent when no
    material is nonlinear.
-4. **General LU on an SPD matrix.** `core/src/analysis/solver.rs` uses `faer` `SymbolicLu` (COLAMD +
+4. **General LU on an SPD matrix.** *Done before 2026-12: symmetric positive-definite matrices take sparse
+   Cholesky (AMD), LU is the fallback.* `core/src/analysis/solver.rs` uses `faer` `SymbolicLu` (COLAMD +
    partial pivoting). Sparse Cholesky/LDL^T with AMD should give less fill and perhaps ~2x faster factoring
    (estimate; benchmark first). Keep LU as fallback for indefinite/nonlinear stages.
 5. **Every `step()` clones the whole `Domain`** for rollback. Snapshot only mutable state (node vectors,
@@ -71,6 +75,46 @@ Wasm is typically several times slower than native. Not profiled in wasm or the 
    *Done (2026-12):* see "Recorder overhead" below.
 7. **Release profile untuned.** No `[profile.release]` (`lto`, `codegen-units = 1`) and the build script does
    not run `wasm-opt -O3`.
+
+## Numeric factorization reuse (2026-12)
+
+`SparseSolver::factor` keeps the last numeric factorization with a copy of its matrix. A request whose
+pattern and value bits both match (a 64-bit hash of the values first, then an exact comparison) gets the
+cached factors back, shared through an `Arc`. Bits, not `==`: `-0.0` against `0.0` is a miss. Failed
+factorizations are not cached. After 4 misses in a row the cache sits out 8 requests without hashing or
+copying, doubling to 64 while the misses continue, so a matrix that changes every iteration pays almost
+nothing (the RC controls below). No call site changed: the linear transient arm, the linear static arm and
+`Newton` with `TangentStrategy::Current` on an unchanged tangent all benefit. Extra memory: one copy of the
+values and the pattern. `StepResult::factorizations` still counts factor requests;
+`SparseSolver::numeric_factorizations` and `reused_factorizations` count the work done and the hits.
+
+Results are bit-identical: `baseline_dump` against `main` at `--rtol 0 --atol 0` (native serial, native
+`parallel` at 4 threads, and the `wasm32-wasip1` build, which also matches native), the cyclic material CSVs,
+and every benchmark fingerprint below. `core/tests/analysis/sparse_solver.rs` runs each cache case with reuse
+on and off and requires identical bits.
+
+Setup: AMD Ryzen 7 5700 (8 cores, WSL2), Rust 1.98.1, release profile; wasm is `wasm32-wasip1` with `+simd128`
+under Node 24 (WASI). Baseline `8767b5e`, branch `75b6f78` (`perf/factor-reuse`). Interleaved A/B runs, 7
+rounds, median paired ratio (baseline / branch) with min-max; 1-minute load average 2.1 at the start (the
+machine was otherwise idle). `benchmark_frame --transient` is the audit's 3D elastic frame, rebuilt: 30 stories
+of `bays x bays` bays, linear Newmark, `alphaM = 0.3`, `betaK = 0`, `dt = 0.01`.
+
+| Case | Native serial | Native `parallel`, 4 threads | Wasm |
+| --- | --- | --- | --- |
+| `benchmark_frame --transient --bays 3` (2.9k DOFs, 100 steps) | 661 -> 461 ms, 1.44x [1.41-1.46] | 778 -> 564 ms, 1.41x [1.04-1.63] | 1124 -> 577 ms, 1.95x [1.93-1.97] |
+| `--transient --bays 5` (6.5k DOFs) | 2236 -> 1435 ms (100 steps), 1.56x [1.54-1.58] | 2146 -> 1396 ms, 1.54x [1.50-1.56] | 2160 -> 816 ms (50 steps), 2.65x [2.57-2.66] |
+| `--transient --bays 8` (14.6k DOFs, 40 steps) | 3532 -> 2665 ms, 1.35x [1.30-1.39] | 3563 -> 2513 ms, 1.42x [1.41-1.46] | not run |
+| `benchmark_frame` elastic static `Newton`, 10x3, 50 steps | 5.9 -> 4.4 ms, 1.33x [1.31-1.40] | 5.8 -> 4.3 ms, 1.34x [1.27-1.39] | not run |
+| `benchmark_frame` elastic static, 30x8, 50 steps | 50.3 -> 32.1 ms, 1.56x [1.55-1.59] | 94.2 -> 70.4 ms, 1.34x [1.32-1.37] | 89.8 -> 66.1 ms, 1.35x [1.29-1.41] |
+| `benchmark_frame --model fiber` (two `Steel01` fibers, mostly elastic) | 8.7 -> 7.3 ms, 1.20x [1.15-1.25] | 8.7 -> 7.3 ms, 1.19x [1.16-1.22] | 30.1 -> 22.0 ms, 1.35x [1.31-1.42] |
+| `benchmark_rc_frame --transient` (control) | 491 -> 495 ms, 0.99x [0.98-1.01] | 493 -> 492 ms, 1.00x [0.98-1.01] | 705 -> 699 ms, 1.01x [1.00-1.02] |
+| `benchmark_rc_frame` static cyclic (control) | 72.5 -> 72.1 ms, 1.01x [0.98-1.06] | 72.3 -> 72.8 ms, 0.99x [0.93-1.02] | 118 -> 119 ms, 0.99x [0.96-1.05] |
+
+Per step on the 14.6k-DOF frame, native: 88 -> 67 ms. The audit's ~0.1 s estimate was measured against LU;
+Cholesky has since cut the factorization itself, so what remains per step is mostly element assembly, the
+triplet build of `K_eff` and the triangular solves. Separately, the 30x8 static row shows the 4-thread build
+slower than serial on these 2D frames with or without this change (threaded assembly overhead at ~500
+elements); worth its own look.
 
 ## Recorder / boundary findings (estimated from code, not measured)
 
