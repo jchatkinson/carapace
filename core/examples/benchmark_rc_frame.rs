@@ -580,6 +580,12 @@ fn run_transient(
         solve_ms,
         &history,
     );
+    if !c.json {
+        println!(
+            "numeric factorizations {}",
+            analysis.solver().numeric_factorizations()
+        );
+    }
 }
 
 /// `--arclength`: the lateral load pattern under adaptive arc-length control until the roof reaches

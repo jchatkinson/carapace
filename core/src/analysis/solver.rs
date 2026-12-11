@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use faer::dyn_stack::{MemBuffer, MemStack};
@@ -32,6 +33,10 @@ pub struct SparseSolver {
     // The lock is released before numeric factorization and solving.
     symbolic_cache: Mutex<Option<CachedSymbolic>>,
     cholesky_cache: Mutex<Option<CachedCholesky>>,
+    numeric_cache: Mutex<NumericCache>,
+    numeric_reuse: AtomicBool,
+    numeric_factorizations: AtomicUsize,
+    reused_factorizations: AtomicUsize,
     #[cfg(test)]
     symbolic_analyses: std::sync::atomic::AtomicUsize,
 }
@@ -44,6 +49,115 @@ struct CachedSymbolic {
 struct CachedCholesky {
     pattern: SymbolicSparseColMat<usize>,
     factorization: Arc<SymbolicCholesky<usize>>,
+}
+
+/// The last numeric factorization and the exact matrix it came from, so a bit-identical matrix (a linear
+/// transient's constant `K_eff`, an elastic model's unchanged tangent) is not factored again.
+///
+/// Probing costs a hash of the values, plus a copy of them on a miss. A matrix that changes every time
+/// (any nonlinear tangent) would pay that for nothing, so after `MISSES_BEFORE_PAUSE` misses in a row the
+/// cache sits out `pause` factorizations without hashing or storing, `pause` doubling from `FIRST_PAUSE`
+/// to `LONGEST_PAUSE` while the misses continue. A hit resets both.
+#[derive(Default)]
+struct NumericCache {
+    entry: Option<CachedNumeric>,
+    misses: u32,
+    skip: u32,
+    pause: u32,
+}
+
+struct CachedNumeric {
+    hash: u64,
+    pattern: SymbolicSparseColMat<usize>,
+    values: Vec<f64>,
+    factorization: SparseFactorization,
+}
+
+const MISSES_BEFORE_PAUSE: u32 = 4;
+const FIRST_PAUSE: u32 = 8;
+const LONGEST_PAUSE: u32 = 64;
+
+/// What a cache probe found: the cached factors, or a miss with the hash to store the new factors under
+/// (`None` while paused, when nothing is hashed or stored).
+enum Probe {
+    Hit(SparseFactorization),
+    Miss(Option<u64>),
+}
+
+/// An order-dependent 64-bit hash of the values' bit patterns, in four independent lanes so the multiply
+/// chain does not serialize the loop. Only a filter: a match is confirmed by comparing the bits.
+fn hash_values(values: &[f64]) -> u64 {
+    const K: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut lanes = [0_u64, 1, 2, 3];
+    let mix =
+        |lane: &mut u64, v: &f64| *lane = (*lane ^ v.to_bits()).wrapping_mul(K).rotate_left(29);
+    let (chunks, tail) = values.as_chunks::<4>();
+    for chunk in chunks {
+        lanes
+            .iter_mut()
+            .zip(chunk)
+            .for_each(|(lane, v)| mix(lane, v));
+    }
+    lanes
+        .iter_mut()
+        .zip(tail)
+        .for_each(|(lane, v)| mix(lane, v));
+    lanes.iter().fold(values.len() as u64, |h, lane| {
+        (h ^ lane).wrapping_mul(K).rotate_left(31)
+    })
+}
+
+/// Bitwise equality: `-0.0` and `0.0` differ, and a NaN never matches anything but its own bits.
+fn same_bits(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+}
+
+impl NumericCache {
+    fn probe(&mut self, k: &SparseMatrix) -> Probe {
+        if self.skip > 0 {
+            self.skip -= 1;
+            return Probe::Miss(None);
+        }
+        let hash = hash_values(k.val());
+        if let Some(entry) = &self.entry {
+            if entry.hash == hash
+                && same_pattern(entry.pattern.as_ref(), k.symbolic())
+                && same_bits(&entry.values, k.val())
+            {
+                self.misses = 0;
+                self.pause = 0;
+                return Probe::Hit(entry.factorization.clone());
+            }
+        }
+        self.misses += 1;
+        if self.misses >= MISSES_BEFORE_PAUSE {
+            self.pause = (self.pause * 2).clamp(FIRST_PAUSE, LONGEST_PAUSE);
+            self.skip = self.pause;
+        }
+        Probe::Miss(Some(hash))
+    }
+
+    /// Replaces the entry with `factorization` of `k`, reusing the old pattern and value buffers.
+    fn store(&mut self, hash: u64, k: &SparseMatrix, factorization: SparseFactorization) {
+        let pattern = match self.entry.take() {
+            Some(mut entry) if same_pattern(entry.pattern.as_ref(), k.symbolic()) => {
+                entry.values.clear();
+                entry.values.extend_from_slice(k.val());
+                entry.hash = hash;
+                entry.factorization = factorization;
+                self.entry = Some(entry);
+                return;
+            }
+            _ => k.symbolic().to_owned(),
+        };
+        // A pattern that cannot be copied (allocation failure) just leaves the cache empty.
+        self.entry = pattern.ok().map(|pattern| CachedNumeric {
+            hash,
+            pattern,
+            values: k.val().to_vec(),
+            factorization,
+        });
+    }
 }
 
 /// A Cholesky factor: the shared symbolic structure and this factorization's values.
@@ -140,9 +254,35 @@ impl SparseSolver {
         Self {
             symbolic_cache: Mutex::new(None),
             cholesky_cache: Mutex::new(None),
+            numeric_cache: Mutex::new(NumericCache::default()),
+            numeric_reuse: AtomicBool::new(true),
+            numeric_factorizations: AtomicUsize::new(0),
+            reused_factorizations: AtomicUsize::new(0),
             #[cfg(test)]
             symbolic_analyses: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// How many numeric factorizations this solver has run (a Cholesky attempt that falls back to LU
+    /// counts twice). Diagnostics for benchmarks and tests; `StepResult::factorizations` counts factor
+    /// requests instead.
+    pub fn numeric_factorizations(&self) -> usize {
+        self.numeric_factorizations.load(Ordering::Relaxed)
+    }
+
+    /// Turns the numeric cache on (the default) or off. Off, every request is factored, which the tests
+    /// use to show the cache changes no result.
+    pub fn set_numeric_reuse(&self, enabled: bool) {
+        self.numeric_reuse.store(enabled, Ordering::Relaxed);
+        if !enabled {
+            *self.numeric_cache.lock().expect("numeric cache poisoned") = NumericCache::default();
+        }
+    }
+
+    /// How many factor requests were served from the numeric cache (a matrix bit-identical to the last one
+    /// factored), without factoring.
+    pub fn reused_factorizations(&self) -> usize {
+        self.reused_factorizations.load(Ordering::Relaxed)
     }
 
     /// Factor `k`, without solving — the half of a solve that
@@ -152,12 +292,39 @@ impl SparseSolver {
     /// outlives the matrix it was formed from — see `SparseFactorization`.
     /// Symbolic analysis is reused while the full CSC pattern matches;
     /// values (including zeros) never participate in cache invalidation.
-    /// Numeric factorization is always recomputed here, independently of
-    /// callers' numeric tangent-reuse caches.
+    /// A matrix with the same pattern and bit-identical values as the last one factored gets that
+    /// factorization back without refactoring (`NumericCache`), so the result is exactly what factoring
+    /// it again would give. This is independent of callers' own tangent-reuse strategies.
     pub fn factor(&self, k: &SparseMatrix) -> Result<SparseFactorization, AnalysisError> {
+        if !self.numeric_reuse.load(Ordering::Relaxed) {
+            return self.factor_numeric(k);
+        }
+        let probe = self
+            .numeric_cache
+            .lock()
+            .expect("numeric cache poisoned")
+            .probe(k);
+        let hash = match probe {
+            Probe::Hit(factorization) => {
+                self.reused_factorizations.fetch_add(1, Ordering::Relaxed);
+                return Ok(factorization);
+            }
+            Probe::Miss(hash) => hash,
+        };
+        let factorization = self.factor_numeric(k)?;
+        if let Some(hash) = hash {
+            self.numeric_cache
+                .lock()
+                .expect("numeric cache poisoned")
+                .store(hash, k, factorization.clone());
+        }
+        Ok(factorization)
+    }
+
+    fn factor_numeric(&self, k: &SparseMatrix) -> Result<SparseFactorization, AnalysisError> {
         if is_symmetric(k) {
             if let Some(llt) = self.try_cholesky(k) {
-                return Ok(SparseFactorization(Factors::Cholesky(llt)));
+                return Ok(SparseFactorization(Arc::new(Factors::Cholesky(llt))));
             }
         }
         self.factor_lu(k)
@@ -194,6 +361,7 @@ impl SparseSolver {
                 .factorization
                 .clone()
         };
+        self.numeric_factorizations.fetch_add(1, Ordering::Relaxed);
         let par = factor_par(symbolic.len_val());
         let mut values = vec![0.0; symbolic.len_val()];
         let mut stack = MemBuffer::try_new(
@@ -241,10 +409,11 @@ impl SparseSolver {
                 .factorization
                 .clone()
         };
-        Ok(SparseFactorization(Factors::Lu(Box::new(
+        self.numeric_factorizations.fetch_add(1, Ordering::Relaxed);
+        Ok(SparseFactorization(Arc::new(Factors::Lu(Box::new(
             Lu::try_new_with_symbolic(symbolic, k.as_ref())
                 .map_err(|_| AnalysisError::SingularSystem)?,
-        ))))
+        )))))
     }
 
     /// Factor-then-solve in one call — for `Algorithm::Linear` and anywhere
@@ -266,8 +435,9 @@ impl Default for SparseSolver {
 /// from — cached across Newton iterations by `TangentStrategy::
 /// ReuseAtStepStart`/`Initial` so re-solving against the same tangent
 /// doesn't re-factor it (`docs/algorithms.md` §3.1's real prerequisite for
-/// those strategies to actually save anything).
-pub struct SparseFactorization(Factors);
+/// those strategies to actually save anything). Cloning shares the factors.
+#[derive(Clone)]
+pub struct SparseFactorization(Arc<Factors>);
 
 enum Factors {
     Cholesky(Cholesky),
@@ -278,7 +448,7 @@ impl SparseFactorization {
     pub fn solve(&self, r: &DVector<f64>) -> DVector<f64> {
         let n = r.len();
         let rhs = faer::col::Col::from_fn(n, |i| r[i]);
-        let x = match &self.0 {
+        let x = match &*self.0 {
             Factors::Cholesky(llt) => {
                 let mut x = rhs;
                 let par = factor_par(llt.symbolic.len_val());
@@ -302,7 +472,7 @@ impl SparseFactorization {
     /// §4 H: a nonsymmetric CSFM tangent must go to LU and not Cholesky) can assert it instead of
     /// just trusting the solve happened to come out right.
     pub fn is_cholesky(&self) -> bool {
-        matches!(self.0, Factors::Cholesky(_))
+        matches!(*self.0, Factors::Cholesky(_))
     }
 }
 
@@ -576,5 +746,145 @@ mod tests {
             "relative residual {} exceeds 1e-10",
             residual_norm / rhs_norm
         );
+    }
+
+    fn diagonal(values: &[f64]) -> SparseMatrix {
+        let entries: Vec<_> = values.iter().enumerate().map(|(i, &v)| (i, i, v)).collect();
+        matrix(values.len(), &entries)
+    }
+
+    fn spd() -> SparseMatrix {
+        matrix(
+            3,
+            &[
+                (0, 0, 4.0),
+                (0, 1, 1.0),
+                (1, 0, 1.0),
+                (1, 1, 3.0),
+                (1, 2, 1.0),
+                (2, 1, 1.0),
+                (2, 2, 2.0),
+            ],
+        )
+    }
+
+    fn bits(x: &DVector<f64>) -> Vec<u64> {
+        x.iter().map(|v| v.to_bits()).collect()
+    }
+
+    /// The same matrix twice is factored once, and the reused factors solve bit for bit like freshly
+    /// computed ones (Cholesky and LU).
+    #[test]
+    fn a_bit_identical_matrix_reuses_the_numeric_factorization() {
+        let unsymmetric = matrix(2, &[(0, 0, 4.0), (0, 1, 2.0), (1, 0, 3.0), (1, 1, 5.0)]);
+        for k in [spd(), unsymmetric] {
+            let n = k.nrows();
+            let rhs = DVector::from_fn(n, |i, _| 1.0 + i as f64 / 3.0);
+            let solver = SparseSolver::new();
+            let first = solver.factor(&k).unwrap().solve(&rhs);
+            let again = solver.factor(&k).unwrap().solve(&rhs);
+            assert_eq!(solver.numeric_factorizations(), 1);
+            assert_eq!(solver.reused_factorizations(), 1);
+            let fresh = SparseSolver::new().factor(&k).unwrap().solve(&rhs);
+            assert_eq!(bits(&first), bits(&fresh));
+            assert_eq!(bits(&again), bits(&fresh));
+        }
+    }
+
+    /// A one-ulp change, `-0.0` for `0.0`, or the same values in a different pattern are misses.
+    #[test]
+    fn any_bit_or_pattern_difference_is_a_miss() {
+        let solver = SparseSolver::new();
+        let base = diagonal(&[2.0, 3.0, 5.0]);
+        solver.factor(&base).unwrap();
+        let ulp = diagonal(&[2.0, f64::from_bits(3.0_f64.to_bits() + 1), 5.0]);
+        solver.factor(&ulp).unwrap();
+        assert_eq!(solver.reused_factorizations(), 0);
+
+        let solver = SparseSolver::new();
+        let positive = matrix(2, &[(0, 0, 2.0), (0, 1, 0.0), (1, 0, 0.0), (1, 1, 3.0)]);
+        let negative = matrix(2, &[(0, 0, 2.0), (0, 1, -0.0), (1, 0, -0.0), (1, 1, 3.0)]);
+        solver.factor(&positive).unwrap();
+        solver.factor(&negative).unwrap();
+        assert_eq!(solver.reused_factorizations(), 0);
+
+        // Same value array [4, 1, 3], different structure: upper vs lower triangle.
+        let solver = SparseSolver::new();
+        let upper = matrix(2, &[(0, 0, 4.0), (0, 1, 1.0), (1, 1, 3.0)]);
+        let lower = matrix(2, &[(0, 0, 4.0), (1, 0, 1.0), (1, 1, 3.0)]);
+        assert_eq!(upper.val(), lower.val());
+        solver.factor(&upper).unwrap();
+        assert_solution(&solver.factor(&lower).unwrap(), &[4.0, 7.0], &[1.0, 2.0]);
+        assert_eq!(solver.reused_factorizations(), 0);
+        assert_eq!(solver.numeric_factorizations(), 2);
+    }
+
+    /// A singular matrix is not cached, a valid matrix still factors after it, and the last good
+    /// factorization stays cached.
+    #[test]
+    fn a_failed_factorization_is_not_cached() {
+        let solver = SparseSolver::new();
+        let good = diagonal(&[2.0, 3.0]);
+        solver.factor(&good).unwrap();
+        let singular = matrix(2, &[(1, 1, 3.0)]);
+        for _ in 0..2 {
+            assert!(matches!(
+                solver.factor(&singular),
+                Err(AnalysisError::SingularSystem)
+            ));
+        }
+        assert_eq!(solver.reused_factorizations(), 0);
+        assert_solution(&solver.factor(&good).unwrap(), &[2.0, 6.0], &[1.0, 2.0]);
+        assert_eq!(solver.reused_factorizations(), 1);
+        let other = diagonal(&[4.0, 3.0]);
+        assert_solution(&solver.factor(&other).unwrap(), &[4.0, 6.0], &[1.0, 2.0]);
+    }
+
+    /// After four misses in a row the cache pauses for 8 requests (factoring even a repeat, still
+    /// correctly), then for 16 if the misses continue; a hit after a pause resets the back-off.
+    #[test]
+    fn repeated_misses_pause_the_cache_and_a_hit_resets_it() {
+        let solver = SparseSolver::new();
+        let k = |i: usize| diagonal(&[2.0 + i as f64, 3.0]);
+        for i in 0..4 {
+            solver.factor(&k(i)).unwrap();
+        }
+        // Paused: k(3) is cached, but 8 requests for it are factored without probing.
+        for _ in 0..8 {
+            assert_solution(&solver.factor(&k(3)).unwrap(), &[5.0, 6.0], &[1.0, 2.0]);
+        }
+        assert_eq!(solver.reused_factorizations(), 0);
+        assert_eq!(solver.numeric_factorizations(), 12);
+        // The pause is over: the repeat is a hit.
+        solver.factor(&k(3)).unwrap();
+        assert_eq!(solver.reused_factorizations(), 1);
+
+        // Back-off reset: four misses again before the 8-request pause, then a miss doubles it to 16.
+        for i in 10..14 {
+            solver.factor(&k(i)).unwrap();
+        }
+        for _ in 0..8 {
+            solver.factor(&k(13)).unwrap();
+        }
+        assert_eq!(solver.reused_factorizations(), 1);
+        solver.factor(&k(20)).unwrap();
+        for _ in 0..16 {
+            solver.factor(&k(20)).unwrap();
+        }
+        assert_eq!(solver.reused_factorizations(), 1);
+        solver.factor(&k(20)).unwrap();
+        assert_eq!(solver.reused_factorizations(), 2);
+    }
+
+    /// With reuse off every request is factored.
+    #[test]
+    fn numeric_reuse_can_be_turned_off() {
+        let solver = SparseSolver::new();
+        solver.set_numeric_reuse(false);
+        for _ in 0..3 {
+            solver.factor(&spd()).unwrap();
+        }
+        assert_eq!(solver.numeric_factorizations(), 3);
+        assert_eq!(solver.reused_factorizations(), 0);
     }
 }
