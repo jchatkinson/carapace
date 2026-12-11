@@ -220,3 +220,94 @@ fn krylov_newton_converges_with_far_fewer_factorizations_than_full_newton() {
         result.iterations
     );
 }
+
+/// One zero-length spring (`material`) under `load` applied in `steps` load-control steps with `Newton`
+/// and `line_search`; returns each step's iteration count and displacement.
+fn spring_steps(
+    material: Material,
+    load: f64,
+    steps: usize,
+    line_search: Option<LineSearch>,
+) -> Vec<(usize, f64)> {
+    let mut domain = Domain::new();
+    let node_i = domain.add_node(Node::new([0.0, 0.0]).fix(0).fix(1).fix(2));
+    let node_j = domain.add_node(Node::new([0.0, 0.0]).fix(1).fix(2));
+    domain.load_node(node_j, 0, load);
+    domain.add_element(Element::ZeroLength(
+        ZeroLength::new(node_i, node_j).with_material(0, material),
+    ));
+    let mut analysis = AnalysisBuilder::new()
+        .constraint_handler(ConstraintHandler::Plain)
+        .integrator(Integrator::LoadControl {
+            increment: 1.0 / steps as f64,
+        })
+        .algorithm(Algorithm::Newton {
+            tangent: TangentStrategy::Current,
+            line_search,
+        })
+        .test(ConvergenceTest::NormUnbalance {
+            tol: 1e-8,
+            max_iter: 100,
+        })
+        .build(domain);
+    (0..steps)
+        .map(|_| {
+            let r = analysis.step().expect("step converges");
+            (r.iterations, analysis.domain().node(node_j).displacement[0])
+        })
+        .collect()
+}
+
+/// OpenSees' `NewtonLineSearch` with its default `tol 0.8`, `maxIter 10`, `maxEta 10`, `Bisection` and
+/// `RegulaFalsi`, on one zero-length spring: a stiffening `Hysteretic` (slope 1, then 100) whose first Newton
+/// step overshoots by about 100x, so the search runs and refines, and a `Steel02` loaded to 3x and 6x yield.
+/// Reference: OpenSeesPy 3.8.0.0 (`comparison/.venv`) on the same models, `NormUnbalance 1e-8`: iteration counts
+/// must match exactly, displacements to a relative 1e-12 (the two codes round the search's increments
+/// differently in the last bits).
+#[test]
+fn line_search_matches_opensees_iterations_and_displacements() {
+    let stiffening = || {
+        Material::hysteretic(
+            1.0, 1.0, 101.0, 2.0, 99901.0, 1000.0, -1.0, -1.0, -101.0, -2.0, -99901.0, -1000.0,
+            1.0, 1.0, 0.0, 0.0, 0.0,
+        )
+    };
+    let steel = || Material::steel02(1.0, 100.0, 0.05, 20.0, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0);
+    // (material, load, steps) -> OpenSees' (iterations, displacement) per step, same for both searches.
+    type Case = (Material, f64, usize, &'static [(usize, f64)]);
+    let cases: [Case; 5] = [
+        (stiffening(), 60.0, 1, &[(2, 1.59)]),
+        (stiffening(), 150.0, 3, &[(2, 1.49), (1, 1.99), (1, 2.49)]),
+        (steel(), 6.0, 1, &[(2, 1.0099999999999991)]),
+        (steel(), 6.0, 3, &[(3, 0.21), (1, 0.61), (1, 1.01)]),
+        (steel(), 3.0, 1, &[(2, 0.4099999993124993)]),
+    ];
+    let (tol, max_iter, max_eta) = (0.8, 10, 10.0);
+    for line_search in [
+        LineSearch::Bisection {
+            tol,
+            max_iter,
+            max_eta,
+        },
+        LineSearch::RegulaFalsi {
+            tol,
+            max_iter,
+            max_eta,
+        },
+    ] {
+        for (material, load, steps, expected) in &cases {
+            let got = spring_steps(material.clone(), *load, *steps, Some(line_search));
+            assert_eq!(got.len(), expected.len());
+            for (&(iterations, u), &(ref_iterations, ref_u)) in got.iter().zip(expected.iter()) {
+                assert_eq!(
+                    iterations, ref_iterations,
+                    "{line_search:?} {material:?} {load}"
+                );
+                assert!(
+                    (u - ref_u).abs() <= 1e-12 * ref_u.abs(),
+                    "{line_search:?} {material:?} {load}: {u} vs OpenSees {ref_u}"
+                );
+            }
+        }
+    }
+}

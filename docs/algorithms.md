@@ -51,6 +51,27 @@ Krylov Newton has no line-search field, matching the Rust algorithm enum.
 Line-search tolerance must be finite and positive, `maxIter` a positive
 integer, and `maxEta` finite and at least 1.
 
+Both follow OpenSees' `BisectionLineSearch`/`RegulaFalsiLineSearch` on
+`s(eta) = du . residual(eta)`, the residual after scaling the Newton
+correction `du` by `eta`. `tol` is a ratio to `s(0)`, not an absolute
+value (OpenSees' default is 0.8):
+
+1. Only when the full step fails the convergence test, and only when
+   `|s(1)/s(0)| > tol`. Otherwise `eta = 1`.
+2. Bracket: while `s(eta)` keeps the sign of `s(0)` and `eta < maxEta`,
+   multiply `eta` by 4; accept it at once if `|s(eta)/s(0)| < tol`. With no
+   sign change by then, go back to `eta = 1`.
+3. Refine within `[0, eta]`, at most `maxIter` times, until
+   `|s/s(0)| <= tol`: the midpoint (`bisection`), or the false-position
+   root (`regulaFalsi`) capped at `maxEta`, reset to 1 if the ratio grew
+   past `|s(1)/s(0)|`, and at least 0.1 (OpenSees' `minEta` default, not
+   configurable). The last step size evaluated is accepted.
+
+Until 2026-12 `tol` was an absolute bound on `|s|` and the search ran on
+every unconverged iteration, so with OpenSees' `tol 0.8` bisection failed on
+fiber frames that plain Newton solves. `core/tests/analysis/algorithms.rs`
+checks iteration counts and displacements against OpenSeesPy.
+
 Convergence kinds are `"normUnbalance"`, `"normDispIncr"`, and `"energyIncr"`;
 each takes a finite positive `tol` and positive integer `maxIter`. Transient
 `dt` must also be finite and positive. Counts in
@@ -94,7 +115,7 @@ const staticStage = {
   algorithm: {
     kind: "newton",
     tangent: "current",
-    lineSearch: { kind: "bisection", tol: 1e-10, maxIter: 30, maxEta: 16 },
+    lineSearch: { kind: "bisection", tol: 0.8, maxIter: 10, maxEta: 10 },
   },
   convergence: { kind: "normUnbalance", tol: 1e-6, maxIter: 100 },
   holdPatternsAfter: [],

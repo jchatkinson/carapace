@@ -124,14 +124,23 @@ What could pay is deferring the scatter instead of the element pass: record each
 times `(trials - 1) / trials` less the recording cost: about 2% static RC, 4% transient RC, 12% on the 30x8
 two-fiber frame. Not attempted.
 
-**Found on the way: `Bisection` does not converge on any of these models with OpenSees' defaults.** Every
-`--line-search bisection` run above fails to converge early (RC static and transient at step 6, RC 3D, and
-both `benchmark_frame --model fiber` sizes at step 1); `regula-falsi` converges. OpenSees'
-`BisectionLineSearch::search` returns without searching when `|s1/s0| <= tol` and judges its stopping test
-relative to `s0` (`|s/s0|`). Carapace's `LineSearch::resolve` has neither: it searches on every unconverged
-iteration and compares `|s|` to `tol` as an absolute value. With `tol 0.8` that is a different algorithm from
-OpenSees', and PySees' `newton-line-search` sends exactly those defaults. Not changed here, since it alters
-results; it needs its own fix and an OpenSeesPy cross-check.
+**Found on the way, and fixed: the line search did not follow OpenSees.** Every `--line-search bisection` run
+above failed to converge early (RC static and transient at step 6, RC 3D, and both `benchmark_frame --model fiber`
+sizes at step 1); `regula-falsi` converged. OpenSees' `BisectionLineSearch`/`RegulaFalsiLineSearch` skip the
+search when `|s1/s0| <= tol`, judge every stop against `|s/s0|`, keep the bracket's lower end at 0, fall back to
+`eta = 1` when no bracket is found, and accept the last step size evaluated. Carapace's `LineSearch::resolve`
+searched on every unconverged iteration with `tol` as an absolute bound on `|s|`, and differed in the other
+three too. It now follows OpenSees (with Xara's consistent sign for `s`; see `docs/algorithms.md`), checked
+against OpenSeesPy 3.8.0.0 in `core/tests/analysis/algorithms.rs`. **The Step 1 and Step 2 numbers above were
+measured with the old search** and no longer describe it: with OpenSees' `tol 0.8`, the RC frames never
+search at all (results bit-identical to plain Newton), so there is no line-search assembly left to save there.
+Old search -> fixed, `regula-falsi`, 5 interleaved rounds:
+
+| Case | Old | Fixed | Ratio | Iterations |
+| --- | ---: | ---: | --- | --- |
+| `benchmark_rc_frame` static cyclic 5x3 | 116 ms | 72 ms | 1.59x [1.57-1.61] | 477 -> 485 (= plain Newton) |
+| `benchmark_rc_frame --transient` | 888 ms | 492 ms | 1.80x [1.74-1.87] | 3746 -> 3755 (= plain Newton) |
+| `benchmark_frame --model fiber`, 30x8, 100 steps | 474 ms | 228 ms | 2.08x [2.06-2.10] | 411 -> 391 (plain Newton 387) |
 
 ## Recorder / boundary findings (estimated from code, not measured)
 
