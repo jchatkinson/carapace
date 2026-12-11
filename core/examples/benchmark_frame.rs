@@ -14,8 +14,7 @@
 //!   --displacement-increment <f64>  Control roof x displacement per step (mm)
 //!   --load-base <f64>   Lateral load per story index (N); default 10000 (elastic) or 25000 (fiber)
 //!   --line-search <bisection|regula-falsi>  Newton line search (OpenSees' defaults: tol 0.8, maxIter 10,
-//!                       maxEta 10). Built with `--features perf-counters`, also prints form_system calls by
-//!                       purpose and the scatter time of discarded line-search tangents.
+//!                       maxEta 10)
 //!   --json              Output machine-readable JSON
 //!   --threads <usize>   Solver and assembly threads (`--features parallel` builds only)
 
@@ -295,7 +294,6 @@ fn main() {
     let mut load_factor_history = Vec::with_capacity(config.steps);
     let mut iterations = 0;
 
-    carapace_core::perf::reset();
     let solve_start = Instant::now();
     for _ in 0..config.steps {
         let result = analysis.step().expect("step should converge successfully");
@@ -313,20 +311,6 @@ fn main() {
 
     let setup_ms = setup_elapsed.as_secs_f64() * 1000.0;
     let solve_ms = solve_elapsed.as_secs_f64() * 1000.0;
-    if cfg!(feature = "perf-counters") {
-        let c = carapace_core::perf::snapshot();
-        println!(
-            "perf: form_system calls (iteration / line-search trial / final) {:?}, {iterations} iterations, \
-             {} line searches; form ms {:?}, scatter ms {:?}; discarded tangents {}, scatter {:.2} ms = {:.2}% of solve",
-            c.calls,
-            c.line_searches,
-            c.form_ns.map(|ns| (ns as f64 / 1e5).round() / 10.0),
-            c.scatter_ns.map(|ns| (ns as f64 / 1e5).round() / 10.0),
-            c.discarded_tangents,
-            c.discarded_scatter_ns as f64 / 1e6,
-            100.0 * c.discarded_scatter_ns as f64 / 1e6 / solve_ms
-        );
-    }
     let total_ms = total_elapsed.as_secs_f64() * 1000.0;
 
     if config.json {

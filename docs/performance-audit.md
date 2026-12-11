@@ -74,10 +74,11 @@ Wasm is typically several times slower than native. Not profiled in wasm or the 
 
 ## Line-search assembly (2026-12)
 
-**Step 1, measured.** The `perf-counters` feature (`core/src/perf.rs`, native only, no-ops without it) tags every
-`form_system` call in `iterate_to_equilibrium` with its purpose, times the global scatter in the sinks
+**Step 1, measured.** A temporary `perf-counters` feature (`core/src/perf.rs` at `0e30fb8`, native only; removed
+afterwards to keep the hot paths plain, recover it from history to re-measure) tagged every
+`form_system` call in `iterate_to_equilibrium` with its purpose, timed the global scatter in the sinks
 (`PatternSink`, `TripletSink`, and the `K_eff` triplet build of `assemble_newmark_system`; per-element timers
-with their own overhead subtracted), and adds up the scatter of tangents formed and then thrown away
+with their own overhead subtracted), and added up the scatter of tangents formed and then thrown away
 unfactored. `benchmark_rc_frame` and `benchmark_frame` take `--line-search <bisection|regula-falsi>` with
 OpenSees' (and PySees') defaults, `tol 0.8`, `maxIter 10`, `maxEta 10`. Branch `perf/line-search-measure`,
 `0e30fb8`; same machine as above.

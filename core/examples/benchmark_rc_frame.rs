@@ -29,8 +29,7 @@
 //!   --json                   Machine-readable output
 //!   --threads <usize>        Solver and assembly threads (`--features parallel` builds only)
 //!   --line-search <bisection|regula-falsi>  Newton line search for the static cyclic and --transient runs
-//!                            (OpenSees' defaults: tol 0.8, maxIter 10, maxEta 10). Built with
-//!                            `--features perf-counters`, also prints form_system calls by purpose.
+//!                            (OpenSees' defaults: tol 0.8, maxIter 10, maxEta 10)
 
 use std::collections::HashMap;
 use std::env;
@@ -315,7 +314,6 @@ fn main() {
 
     let mut load_factors = Vec::new();
     let mut iterations = 0;
-    carapace_core::perf::reset();
     let solve_start = Instant::now();
     for &quarter in &quarters {
         analysis.set_integrator(control(quarter / c.steps as f64));
@@ -326,7 +324,6 @@ fn main() {
         }
     }
     let solve_ms = solve_start.elapsed().as_secs_f64() * 1000.0;
-    report_perf(solve_ms, iterations);
 
     report(
         &c,
@@ -435,7 +432,6 @@ fn run_3d(c: &Config, col: Vec<Fiber3>, beam: Vec<Fiber3>) {
     let setup_ms = setup_start.elapsed().as_secs_f64() * 1000.0;
     let mut load_factors = Vec::new();
     let mut iterations = 0;
-    carapace_core::perf::reset();
     let solve_start = Instant::now();
     for &quarter in &quarters {
         analysis.set_integrator(control(quarter / c.steps as f64));
@@ -446,7 +442,6 @@ fn run_3d(c: &Config, col: Vec<Fiber3>, beam: Vec<Fiber3>) {
         }
     }
     let solve_ms = solve_start.elapsed().as_secs_f64() * 1000.0;
-    report_perf(solve_ms, iterations);
     report(
         c,
         elements,
@@ -566,7 +561,6 @@ fn run_transient(
     let setup_ms = setup_start.elapsed().as_secs_f64() * 1000.0;
     let steps = (c.duration / dt).round() as usize;
     let (mut history, mut iterations) = (Vec::with_capacity(steps), 0);
-    carapace_core::perf::reset();
     let solve_start = Instant::now();
     for _ in 0..steps {
         let result = match analysis.step() {
@@ -582,7 +576,6 @@ fn run_transient(
         history.push(analysis.domain().node(roof).displacement[0]);
     }
     let solve_ms = solve_start.elapsed().as_secs_f64() * 1000.0;
-    report_perf(solve_ms, iterations);
     report(
         c,
         elements,
@@ -671,36 +664,4 @@ fn parse_line_search(kind: &str) -> LineSearch {
         },
         other => panic!("unknown line search {other}"),
     }
-}
-
-/// With `--features perf-counters`: `form_system` calls by purpose, their time and scatter time, and the
-/// scatter time of tangents formed and then thrown away unfactored, as a share of the solve.
-fn report_perf(solve_ms: f64, iterations: usize) {
-    if !cfg!(feature = "perf-counters") {
-        return;
-    }
-    let c = carapace_core::perf::snapshot();
-    let ms = |ns: u64| ns as f64 / 1e6;
-    let [i, t, f] = c.calls;
-    println!(
-        "perf: form_system calls: iteration {i}, line-search trial {t}, line-search final {f}; {iterations} Newton \
-         iterations, {} line searches, {:.2} trials per iteration",
-        c.line_searches,
-        t as f64 / iterations.max(1) as f64
-    );
-    println!(
-        "perf: form_system ms (iteration / trial / final): {:.1} / {:.1} / {:.1}; of which scatter {:.1} / {:.1} / {:.1}",
-        ms(c.form_ns[0]),
-        ms(c.form_ns[1]),
-        ms(c.form_ns[2]),
-        ms(c.scatter_ns[0]),
-        ms(c.scatter_ns[1]),
-        ms(c.scatter_ns[2])
-    );
-    println!(
-        "perf: discarded tangents {}, their scatter {:.2} ms = {:.2}% of the {solve_ms:.1} ms solve",
-        c.discarded_tangents,
-        ms(c.discarded_scatter_ns),
-        100.0 * ms(c.discarded_scatter_ns) / solve_ms
-    );
 }

@@ -10,8 +10,6 @@ name = "carapace_core"
 # Native-only multithreading (rayon via faer). Never enable for wasm32: wasm threads need SharedArrayBuffer
 # and a different build, and `lib.rs` refuses the combination at compile time.
 parallel = ["faer/rayon", "dep:rayon"]
-# Native-only measurement counters for the Newton line search (`src/perf.rs`); off in every shipped build.
-perf-counters = []
 
 [dependencies]
 slotmap = "1.1"
