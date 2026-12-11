@@ -328,6 +328,7 @@ where
                     &mut self.domain,
                     self.load_factor,
                     |domain, load_factor| domain.form_tangent_and_residual(load_factor),
+                    |domain, load_factor| domain.form_residual(load_factor),
                     |domain, k, current_factorization, du_bar, load_factor, _iteration| {
                         let (delta_lambda, du) = integrator.correct(
                             domain,
