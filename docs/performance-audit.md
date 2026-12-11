@@ -92,7 +92,7 @@ OpenSees' (and PySees') defaults, `tol 0.8`, `maxIter 10`, `maxEta 10`. Branch `
 | `benchmark_frame --model fiber` | 115 | 65 | 1.23 | 0 | 10.7% |
 | `benchmark_frame --model fiber --stories 30 --bays 8 --steps 100` | 411 | 311 | 2.11 | 12 | 18.4% |
 
-Two runs each agreed within 0.3 points. Every line search discards the `eta = 1` tangent and all but the last
+The RC rows ran twice and agreed within 0.2 points. Every line search discards the `eta = 1` tangent and all but the last
 trial's; the accepted step size is almost always the last one evaluated, so its system was already reused as
 the next iteration's at no cost. In the transient most of the "scatter" is building `K_eff` from triplets
 (sorting), since `assemble_newmark_system` does not use the cached pattern; that is about 21% of every
@@ -124,8 +124,8 @@ times `(trials - 1) / trials` less the recording cost: about 2% static RC, 4% tr
 two-fiber frame. Not attempted.
 
 **Found on the way: `Bisection` does not converge on any of these models with OpenSees' defaults.** Every
-`--line-search bisection` run above fails within the first 6 steps (static, transient, 3D, and both
-`benchmark_frame --model fiber` sizes at step 1); `regula-falsi` converges. OpenSees'
+`--line-search bisection` run above fails to converge early (RC static and transient at step 6, RC 3D, and
+both `benchmark_frame --model fiber` sizes at step 1); `regula-falsi` converges. OpenSees'
 `BisectionLineSearch::search` returns without searching when `|s1/s0| <= tol` and judges its stopping test
 relative to `s0` (`|s/s0|`). Carapace's `LineSearch::resolve` has neither: it searches on every unconverged
 iteration and compares `|s|` to `tol` as an absolute value. With `tol 0.8` that is a different algorithm from
