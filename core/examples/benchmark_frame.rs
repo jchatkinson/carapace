@@ -14,6 +14,7 @@
 //!   --displacement-increment <f64>  Control roof x displacement per step (mm)
 //!   --load-base <f64>   Lateral load per story index (N); default 10000 (elastic) or 25000 (fiber)
 //!   --json              Output machine-readable JSON
+//!   --threads <usize>   Solver and assembly threads (`--features parallel` builds only)
 
 use std::collections::HashMap;
 use std::env;
@@ -92,6 +93,13 @@ fn parse_args() -> BenchmarkConfig {
                         .expect("missing load base")
                         .parse()
                         .expect("load base must be a number"),
+                );
+            }
+            "--threads" => {
+                i += 1;
+                let threads = args[i].parse().expect("--threads <usize>");
+                carapace_core::analysis::set_parallelism(
+                    carapace_core::analysis::Parallelism::Threads(threads),
                 );
             }
             "--json" => {
