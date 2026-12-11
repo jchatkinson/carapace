@@ -1421,28 +1421,6 @@ where
         (k, residual)
     }
 
-    /// The residual of `form_tangent_and_residual` without the tangent: elements still compute their
-    /// local tangents, but only their resisting forces are scattered (`ResistanceSink`), in the same order,
-    /// so the residual is bit-identical. For line-search trials, whose tangent is never factored.
-    pub(crate) fn form_residual(&self, pseudo_time: f64) -> DVector<f64> {
-        self.assemble_reference_load(pseudo_time) - self.assemble_resistance(pseudo_time)
-    }
-
-    /// The internal resisting force alone, scattered like `assemble_tangent_and_resistance` does it.
-    pub(crate) fn assemble_resistance(&self, pseudo_time: f64) -> DVector<f64> {
-        let active = active_element_patterns(self.load_patterns.values(), pseudo_time);
-        let view = self.node_view();
-        let mut sink = ResistanceSink {
-            domain: self,
-            resistance: DVector::<f64>::zeros(self.num_free_dofs),
-        };
-        for (element_id, element) in self.elements.iter() {
-            let (load, cases) = effective_load(&active, element_id);
-            element.assemble_tangent_cases(&view, load.as_ref(), &cases, &mut sink);
-        }
-        sink.resistance
-    }
-
     /// A unit "influence vector" over free DOFs: `1.0` at every DOF whose
     /// local index is `dof_direction`, `0.0` elsewhere — Chopra's ι, what
     /// `TransientAnalysis`'s ground-motion excitation needs to turn a
@@ -1793,45 +1771,6 @@ where
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-/// Scatters element resistances only, dropping the tangents: `PatternSink`'s resistance loop alone.
-struct ResistanceSink<'a, const NDIM: usize, const NDOF: usize, NId, E>
-where
-    NId: NodeKey,
-    E: ElementOps<NDIM, NDOF, NId>,
-{
-    domain: &'a Domain<NDIM, NDOF, NId, E>,
-    resistance: DVector<f64>,
-}
-
-impl<const NDIM: usize, const NDOF: usize, NId, E> TangentSink<NId>
-    for ResistanceSink<'_, NDIM, NDOF, NId, E>
-where
-    NId: NodeKey,
-    E: ElementOps<NDIM, NDOF, NId>,
-{
-    fn add<const N: usize>(
-        &mut self,
-        dofs: &[DofRef<NId>; N],
-        _k: &SMatrix<f64, N, N>,
-        r: &SVector<f64, N>,
-    ) {
-        for (a, &(node, slot)) in dofs.iter().enumerate() {
-            for &(eq, coeff) in self.domain.dof_terms(node, slot as usize).iter() {
-                self.resistance[eq] += coeff * r[a];
-            }
-        }
-    }
-
-    fn add_dyn(&mut self, dofs: &[DofRef<NId>], _k: &[f64], r: &[f64]) {
-        assert_eq!(r.len(), dofs.len());
-        for (a, &(node, slot)) in dofs.iter().enumerate() {
-            for &(eq, coeff) in self.domain.dof_terms(node, slot as usize).iter() {
-                self.resistance[eq] += coeff * r[a];
             }
         }
     }

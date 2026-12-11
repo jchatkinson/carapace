@@ -76,7 +76,6 @@ pub(crate) fn iterate_to_equilibrium<const NDIM: usize, const NDOF: usize, NId, 
     domain: &mut Domain<NDIM, NDOF, NId, E>,
     scalar0: f64,
     mut form_system: impl FnMut(&Domain<NDIM, NDOF, NId, E>, f64) -> (SparseMatrix, DVector<f64>),
-    mut form_residual: impl FnMut(&Domain<NDIM, NDOF, NId, E>, f64) -> DVector<f64>,
     mut correct_du: impl FnMut(
         &Domain<NDIM, NDOF, NId, E>,
         &SparseMatrix,
@@ -181,7 +180,7 @@ where
         outcome.iterations += 1;
         iteration += 1;
         // `held_scatter`: the scatter time of the system in `(k, residual)`, for `perf` (zero without it).
-        let held_scatter;
+        let mut held_scatter;
         ((k, residual), held_scatter) =
             perf::form(Purpose::Iteration, || form_system(domain, scalar));
 
@@ -198,26 +197,32 @@ where
             perf::line_search();
             let s0 = du.dot(&residual_before);
             let s1 = du.dot(&residual);
-            // Trials need only the residual (`s(eta)`); the tangent is formed once, at the accepted step
-            // size. Only when no trial ran is the `eta = 1` system already in hand.
             let mut applied_eta = 1.0_f64;
-            let mut trials = 0;
+            let mut last = None;
             let eta = ls.resolve(s0, s1, |eta| {
                 let delta = (eta - applied_eta) * &du;
                 domain.apply_displacement_increment(&delta);
                 after_increment(domain);
                 applied_eta = eta;
-                trials += 1;
-                let (trial, _) =
-                    perf::form(Purpose::LineSearchTrial, || form_residual(domain, scalar));
-                du.dot(&trial)
-            });
-            if trials > 0 {
-                if eta != applied_eta {
-                    let delta = (eta - applied_eta) * &du;
-                    domain.apply_displacement_increment(&delta);
-                    after_increment(domain);
+                let (system, scatter) =
+                    perf::form(Purpose::LineSearchTrial, || form_system(domain, scalar));
+                let s = du.dot(&system.1);
+                if let Some((_, superseded)) = last.replace((system, scatter)) {
+                    perf::discard(superseded);
                 }
+                s
+            });
+            if let Some((system, scatter)) = last {
+                perf::discard(held_scatter);
+                ((k, residual), held_scatter) = (system, scatter);
+            }
+            // `resolve` can return a bracket midpoint or endpoint it never
+            // evaluated last; move the domain there so the accepted state,
+            // its residual and the next iteration's system all agree.
+            if eta != applied_eta {
+                let delta = (eta - applied_eta) * &du;
+                domain.apply_displacement_increment(&delta);
+                after_increment(domain);
                 perf::discard(held_scatter);
                 (k, residual) =
                     perf::form(Purpose::LineSearchFinal, || form_system(domain, scalar)).0;

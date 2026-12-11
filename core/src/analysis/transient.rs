@@ -412,30 +412,6 @@ where
                     (v_trial, a_trial)
                 };
 
-                // The effective residual from the internal resistance at the domain's trial state,
-                // shared by the full system and the force-only line-search trials.
-                let residual = |domain: &Domain<NDIM, NDOF, NId, E>, resistance: DVector<f64>| {
-                    let u_trial = domain.gather_displacement();
-                    let (v_trial, a_trial) = newmark_state(&u_trial);
-                    // Each stiffness-damping force only when its coefficient is nonzero (the
-                    // current-tangent one costs a whole extra assembly).
-                    let k_v = (beta_k != 0.0).then(|| domain.multiply_stiffness(&v_trial, time));
-                    let kc_v =
-                        (beta_k_comm != 0.0).then(|| multiply_triplets(&committed_k, &v_trial));
-                    let mut residual = external.clone();
-                    for i in 0..resistance.len() {
-                        let mut f = resistance[i] + alpha_m * mass[i] * v_trial[i];
-                        if let Some(k_v) = &k_v {
-                            f += beta_k * k_v[i];
-                        }
-                        if let Some(kc_v) = &kc_v {
-                            f += beta_k_comm * kc_v[i];
-                        }
-                        residual[i] -= f + mass[i] * a_trial[i];
-                    }
-                    residual
-                };
-
                 // `Combined`'s per-equation reference: this step's external
                 // force and the committed internal force.
                 let force_tolerance = matches!(self.test, ConvergenceTest::Combined { .. })
@@ -459,6 +435,8 @@ where
                     &mut self.domain,
                     0.0,
                     |domain, _scalar| {
+                        let u_trial = domain.gather_displacement();
+                        let (v_trial, a_trial) = newmark_state(&u_trial);
                         let (k_eff, resistance) = domain.assemble_newmark_system(
                             mass,
                             mass_coeff,
@@ -466,9 +444,27 @@ where
                             committed,
                             time,
                         );
-                        (k_eff, residual(domain, resistance))
+                        // Each stiffness-damping force only when its coefficient is nonzero (the
+                        // current-tangent one costs a whole extra assembly).
+                        let k_v =
+                            (beta_k != 0.0).then(|| domain.multiply_stiffness(&v_trial, time));
+                        let kc_v =
+                            (beta_k_comm != 0.0).then(|| multiply_triplets(&committed_k, &v_trial));
+
+                        let n = resistance.len();
+                        let mut residual = external.clone();
+                        for i in 0..n {
+                            let mut f = resistance[i] + alpha_m * mass[i] * v_trial[i];
+                            if let Some(k_v) = &k_v {
+                                f += beta_k * k_v[i];
+                            }
+                            if let Some(kc_v) = &kc_v {
+                                f += beta_k_comm * kc_v[i];
+                            }
+                            residual[i] -= f + mass[i] * a_trial[i];
+                        }
+                        (k_eff, residual)
                     },
-                    |domain, _scalar| residual(domain, domain.assemble_resistance(time)),
                     // No `Integrator::DisplacementControl`-style corrector
                     // here — `TransientAnalysis` has no solved-for pseudo-
                     // time/load-factor scalar at all (`time` is fixed for
