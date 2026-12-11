@@ -1,5 +1,46 @@
 use super::Material;
 
+/// The Menegotto-Pinto curve's `(1 + x^r, (1 + x^r)^(1/r))` for `x = |eps_ratio|`, shared by
+/// `Material::evaluate` and the batch kernel so both stay bit-identical. When `x^r` is too small to change
+/// `1.0` (`pow_below_half_ulp_of_one`), both are exactly `1.0` and the two `powf` calls are skipped, with
+/// the same bits as computing them.
+#[inline]
+pub(crate) fn menegotto_pinto_powers(x: f64, r: f64) -> (f64, f64) {
+    if pow_below_half_ulp_of_one(x, r) {
+        (1.0, 1.0)
+    } else {
+        let dum1 = 1.0 + x.powf(r);
+        (dum1, dum1.powf(1.0 / r))
+    }
+}
+
+/// Whether `x.powf(y)` (`x >= 0`) is certain to be below `2^-55`, judged from the bits of `x` without a
+/// `pow`.
+///
+/// Then `1.0 + x.powf(y)` is exactly `1.0`: the true power is below `2^-55`, a `pow` accurate to a few
+/// ulps (glibc's and the wasm32 libm's are within one) returns less than `2^-53`, half an ulp of `1.0`, so
+/// the sum rounds to `1.0`; and `1.0.powf(1.0 / y)` is exactly `1.0` by IEEE 754. The `-55` leaves a
+/// factor of 4 for the `pow` error and for rounding in the bound itself.
+///
+/// The bound on `log2(x)`: with `x = m * 2^e`, `m` in `[1, 2)`, `log2(x) = e + ln(m) / ln(2)
+/// <= e + min(1, (m - 1) / ln(2))` since `ln(m) <= m - 1`. Zero and subnormal `x` take `-1022`, an upper
+/// bound for all of them. Returns `false` for `y` not positive (or NaN) and for NaN or infinite `x`.
+#[inline]
+pub(crate) fn pow_below_half_ulp_of_one(x: f64, y: f64) -> bool {
+    let bits = x.to_bits();
+    let biased = ((bits >> 52) & 0x7ff) as i32;
+    if y.is_nan() || y <= 0.0 || biased == 0x7ff {
+        return false;
+    }
+    let log2_bound = if biased == 0 {
+        -1022.0
+    } else {
+        let m = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
+        f64::from(biased - 1023) + ((m - 1.0) * std::f64::consts::LOG2_E).min(1.0)
+    };
+    log2_bound * y <= -55.0
+}
+
 /// `Steel02`'s `kon` history flag — `Initial` (0) until the first strain
 /// increment, then `Positive`/`Negative` (1/2) for which asymptote the
 /// current Menegotto-Pinto curve is heading toward. OpenSees also has a
@@ -161,8 +202,7 @@ pub(super) fn evaluate(m: &Material, strain: f64) -> (f64, f64, Material) {
     let xi = ((pl_strain - asymptote_strain) / epsy).abs();
     let r = r0 * (1.0 - (cr1 * xi) / (cr2 + xi));
     let eps_ratio = (strain - reversal_strain) / (asymptote_strain - reversal_strain);
-    let dum1 = 1.0 + eps_ratio.abs().powf(r);
-    let dum2 = dum1.powf(1.0 / r);
+    let (dum1, dum2) = menegotto_pinto_powers(eps_ratio.abs(), r);
 
     let stress = (b * eps_ratio + (1.0 - b) * eps_ratio / dum2)
         * (asymptote_stress - reversal_stress)

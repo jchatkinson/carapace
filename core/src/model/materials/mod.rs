@@ -90,6 +90,9 @@ pub use shell_section::{
 };
 pub use steel01::Steel01Loading;
 pub use steel02::Steel02Kon;
+pub(crate) use steel02::menegotto_pinto_powers;
+#[cfg(test)]
+pub(crate) use steel02::pow_below_half_ulp_of_one;
 
 /// Why a `Material` constructor's inputs are unusable. Unlike the leaf
 /// materials ported from OpenSees (which construct unconditionally — any
