@@ -132,7 +132,7 @@ checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
 
 [[package]]
 name = "carapace-areamesh"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "carapace-mesh2d",
  "serde",
@@ -143,7 +143,7 @@ dependencies = [
 
 [[package]]
 name = "carapace-cli"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "carapace-areamesh",
  "carapace-core",
@@ -158,7 +158,7 @@ dependencies = [
 
 [[package]]
 name = "carapace-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "arrayvec",
  "carapace-areamesh",
@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "carapace-input"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "carapace-core",
  "js-sys",
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "carapace-mesh2d"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "robust",
  "serde",
@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "carapace-wasm"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "carapace-areamesh",
  "carapace-input",
