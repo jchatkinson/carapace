@@ -13,6 +13,7 @@ cargo run -p carapace-cli -- schema > carapace-input.schema.json
 cargo run -p carapace-cli -- expand examples/models/two_storey_box_building.spec.json [--up y|z] [--sequence seq.json] [--model-only]
 cargo run -p carapace-cli -- mesh request.json [--out mesh.json] [--pretty]
 cargo run -p carapace-cli -- mesh-areas input.json [--out mesh.json] [--pretty]
+cargo run -p carapace-cli -- subdivide-shells input.json [--out mesh.json] [--pretty]
 ```
 
 - Input is a file or `-` for stdin. stdout is always one JSON document.
@@ -44,6 +45,9 @@ cargo run -p carapace-cli -- mesh-areas input.json [--out mesh.json] [--pretty]
   [areamesh-plan.md](areamesh-plan.md)) and prints `{"ok": true, "mesh": AreaMeshOutput}`: new nodes, divided
   members, shells per area, member splits, planes and tagged problems. Input it cannot read (an index past the points,
   a non-positive tolerance) is `{"ok": false, "errors": [{"stage": "input", "detail": message}]}` and exits 1.
+- `subdivide-shells` reads a `ShellMeshInput` (points, shells to mesh, other members and shells, `mode` `divide` or
+  `size`, `n`, `size`, `shape`, `connect`, tolerances) and prints `{"ok": true, "mesh": ShellMeshOutput}`: new
+  nodes, the new shells per source shell, member chains and the hanging-node count. Errors as for `mesh-areas`.
 
 Examples live in `examples/models/` and are run by the `bundled_example_models_run` test, so they stay valid.
 

@@ -6,13 +6,19 @@
 //! works in indices into the client's arrays. PySees maps the result back to its model (ids, `meshOf`, end
 //! releases, loads). See `docs/areamesh-plan.md`.
 //!
+//! [`subdivide_shells`] re-meshes hand-drawn shells (3 or 4 corners) into finer quads or triangles, conforming
+//! across shared edges, optionally connecting to the members and nodes that meet them (PySees' Edit › Mesh shells,
+//! ported from its `meshShells.ts` and kept identical to it).
+//!
 //! The `grid` method is a port of PySees' `autoMesh.ts`, kept identical to it (the parity fixtures in
 //! `tests/fixtures/` were exported from it): coplanar areas are meshed together on a grid of lines in their
 //! plane's (u, v) frame, clipped into convex quads and triangles, and planes that meet exchange the nodes on their
 //! shared line.
 
+mod free;
 mod geom;
 mod grid;
+mod shells;
 
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "tsify")]
@@ -75,9 +81,26 @@ pub struct Area {
     pub size: f64,
     #[serde(default)]
     pub shape: Shape,
-    /// Degrees the mesh lines turn about the plane's normal.
+    /// Degrees the mesh lines turn about the plane's normal (`grid`).
     #[serde(default)]
     pub angle: f64,
+    /// How the area's plane is meshed. Coplanar areas are meshed together, by the first one's method.
+    #[serde(default)]
+    pub method: Method,
+}
+
+/// `grid`: aligned quads and triangles on lines along the plane's u and v (the port of PySees' `autoMesh.ts`).
+/// `free`: triangles by `carapace-mesh2d` at the area's size, following any edge direction (`shape` is ignored).
+/// `auto`: `grid` when every outline and opening edge, member in the plane and line where another plane meets it
+/// runs along u or v, else `free`; decided per plane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(Tsify))]
+#[serde(rename_all = "camelCase")]
+pub enum Method {
+    #[default]
+    Grid,
+    Free,
+    Auto,
 }
 
 /// Quads where they can be made (triangles where a piece has three corners), or only triangles.
@@ -147,6 +170,8 @@ pub struct Plane {
     pub u: [f64; 3],
     pub v: [f64; 3],
     pub areas: Vec<u32>,
+    /// The method the plane was meshed by (`grid` or `free`; `auto` resolved).
+    pub method: Method,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,6 +210,19 @@ pub enum Problem {
         area: u32,
         plane: u32,
         angle: f64,
+    },
+    /// The area lies in the plane of area `plane` and is meshed by its method, `method` (warning).
+    MethodOverridden {
+        severity: Severity,
+        area: u32,
+        plane: u32,
+        method: Method,
+    },
+    /// The `free` mesher failed on the area's plane (`reason`); the plane's areas make no shells (error).
+    MeshFailed {
+        severity: Severity,
+        area: u32,
+        reason: String,
     },
     /// The outline crosses itself near `u` in the plane's frame; the area is meshed only up to there (error).
     SelfIntersecting {
@@ -277,4 +315,133 @@ fn validate(input: &AreaMeshInput) -> Result<(), InputError> {
         }
     }
     Ok(())
+}
+
+/// Input of [`subdivide_shells`]. Indices refer to `points`; new nodes are appended after them in the output.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(Tsify))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShellMeshInput {
+    /// Every node of the model (x, y, z), in the client's order: new points merge with the first one in this order
+    /// within `mergeTolerance`.
+    pub points: Vec<[f64; 3]>,
+    /// The shells to mesh, 3 or 4 corners each.
+    pub shells: Vec<Vec<u32>>,
+    /// The model's other 2-node elements, in the client's order. With `connect` they add mesh lines where they meet
+    /// a shell and are split at the mesh nodes on them.
+    #[serde(default)]
+    pub members: Vec<[u32; 2]>,
+    /// The model's other shells, only to count the mesh nodes left hanging on their edges.
+    #[serde(default)]
+    pub others: Vec<Vec<u32>>,
+    pub mode: ShellMeshMode,
+    /// `divide`: each shell into `n` x `n` (a triangle into three quads of `n / 2` x `n / 2` when `n` is even).
+    #[serde(default)]
+    pub n: f64,
+    /// `size`: edges divided so no element side exceeds it.
+    #[serde(default)]
+    pub size: f64,
+    /// `quad`, or `tri`: each quad split along its shorter diagonal.
+    #[serde(default)]
+    pub shape: Shape,
+    /// Put a node wherever another element meets a shell (a node on it, a member crossing or lying in it).
+    #[serde(default)]
+    pub connect: bool,
+    /// 2 or 3: how many coordinates node merging compares (PySees' model dimension).
+    #[serde(default = "three")]
+    pub ndm: u8,
+    /// Distance for geometric tests (PySees passes 10 x its merge tolerance).
+    pub tolerance: f64,
+    /// Distance, on each coordinate, within which a new point is an existing node.
+    pub merge_tolerance: f64,
+}
+
+fn three() -> u8 {
+    3
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(Tsify))]
+#[serde(rename_all = "camelCase")]
+pub enum ShellMeshMode {
+    #[default]
+    Divide,
+    Size,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(Tsify))]
+#[serde(rename_all = "camelCase")]
+pub struct ShellMeshOutput {
+    /// New nodes, numbered after the input points, in the order they were made.
+    pub nodes: Vec<[f64; 3]>,
+    /// The new shells in the order they were made, grouped by the shell they came from (whose id the first keeps).
+    pub elements: Vec<ShellPart>,
+    /// With `connect`, members split at mesh nodes on them, in member order: the node chain from i to j.
+    pub splits: Vec<MemberChain>,
+    /// Mesh nodes lying inside an edge of a shell that does not use them (`others`, or a shell that made nothing).
+    pub hanging: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(Tsify))]
+#[serde(rename_all = "camelCase")]
+pub struct ShellPart {
+    /// Index into the input shells.
+    pub shell: u32,
+    /// 3 or 4 corners, wound as the source shell.
+    pub corners: Vec<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(Tsify))]
+#[serde(rename_all = "camelCase")]
+pub struct MemberChain {
+    pub member: u32,
+    pub chain: Vec<u32>,
+}
+
+/// Re-meshes shells (see the crate documentation and [`ShellMeshInput`]).
+pub fn subdivide_shells(input: &ShellMeshInput) -> Result<ShellMeshOutput, InputError> {
+    let err = |m: String| Err(InputError(m));
+    for (name, v) in [
+        ("tolerance", input.tolerance),
+        ("mergeTolerance", input.merge_tolerance),
+    ] {
+        if !(v > 0.0 && v.is_finite()) {
+            return err(format!("{name} must be positive and finite (got {v})"));
+        }
+    }
+    if let Some(k) = input
+        .points
+        .iter()
+        .position(|p| p.iter().any(|v| !v.is_finite()))
+    {
+        return err(format!("point {k} has a non-finite coordinate"));
+    }
+    if !(input.ndm == 2 || input.ndm == 3) {
+        return err(format!("ndm must be 2 or 3 (got {})", input.ndm));
+    }
+    if !input.n.is_finite() || !input.size.is_finite() {
+        return err("n and size must be finite".into());
+    }
+    let n = input.points.len() as u32;
+    for (k, s) in input.shells.iter().enumerate() {
+        if !(s.len() == 3 || s.len() == 4) || s.iter().any(|&i| i >= n) {
+            return err(format!("shell {k} needs 3 or 4 existing corners"));
+        }
+    }
+    for (k, s) in input.others.iter().enumerate() {
+        if s.len() < 3 || s.iter().any(|&i| i >= n) {
+            return err(format!(
+                "other shell {k} needs at least three existing corners"
+            ));
+        }
+    }
+    for (k, m) in input.members.iter().enumerate() {
+        if m[0] >= n || m[1] >= n {
+            return err(format!("member {k} refers to a point that does not exist"));
+        }
+    }
+    Ok(shells::subdivide(input))
 }

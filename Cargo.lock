@@ -134,6 +134,7 @@ checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
 name = "carapace-areamesh"
 version = "0.1.2"
 dependencies = [
+ "carapace-mesh2d",
  "serde",
  "serde_json",
  "tsify",
@@ -160,6 +161,7 @@ name = "carapace-core"
 version = "0.1.2"
 dependencies = [
  "arrayvec",
+ "carapace-areamesh",
  "faer",
  "nalgebra",
  "rayon",

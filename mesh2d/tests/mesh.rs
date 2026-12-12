@@ -198,6 +198,41 @@ fn segment_splitting_modes() {
     }
 }
 
+/// `fixedSegments` keeps the listed segments whole (a point of the input on one still splits it) while the others
+/// refine; an empty list gives exactly the mesh without the field, and a bad index is an error.
+#[test]
+fn fixed_segments_stay_whole() {
+    let mut g = Pslg::default();
+    polygon(&mut g, &rect(0.0, 0.0, 4.0, 4.0));
+    g.points.extend([[1.0, 2.0], [3.0, 2.0], [4.0, 1.0]]);
+    g.segments.push([4, 5]);
+    let o = MeshOptions {
+        size: Some(0.4),
+        ..opts()
+    };
+    let free = run("fixed_none", &g, &o);
+    let mut f = g.clone();
+    f.fixed_segments = vec![1, 4];
+    let m = run("fixed_some", &f, &o);
+    // Segment 1 (the right side) holds the input point at (4, 1): two pieces, nothing added.
+    assert_eq!(m.segment_nodes[1].len(), 3);
+    assert_eq!(m.segment_nodes[4].len(), 2);
+    for s in [0, 2, 3] {
+        assert!(m.segment_nodes[s].len() > 5, "segment {s} should refine");
+        assert_eq!(m.segment_nodes[s].len(), free.segment_nodes[s].len());
+    }
+    assert!(free.segment_nodes[4].len() > 2);
+    let mut e = g.clone();
+    e.fixed_segments = vec![];
+    let same = run("fixed_empty", &e, &o);
+    assert_eq!((same.points, same.triangles), (free.points, free.triangles));
+    e.fixed_segments = vec![5];
+    assert!(matches!(
+        triangulate(&e, &o),
+        Err(MeshError::InvalidInput { .. })
+    ));
+}
+
 /// Six-node triangles: midside nodes shared between neighbours and listed along segments.
 #[test]
 fn tri6() {

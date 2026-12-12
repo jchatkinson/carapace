@@ -173,6 +173,9 @@ verification-page regeneration. `ShellDKGT` stays available for hand-drawn eleme
      before a project opens. Tests already use `initSync`.
    - Every PySees test, golden and the verification page must pass unchanged. That is the proof of parity. Needs a
      Carapace release (PySees bundles releases).
+   - **Done in PySees** (branch `areamesh-wasm`), waiting for this release. Checked against the old TypeScript on
+     every `withAutoMesh` call of PySees' test suite (439), the 12 extra cases and the problem cases: identical
+     nodes, elements, ids, transforms, loads, problems and pieces, map order included.
 3. **`free` and `auto`, with per-segment fixing in mesh2d.**
    - Area option `method`, default `auto`. Existing projects keep `grid` (an absent `method` reads as `grid`), so
      saved models do not change on load.
@@ -184,10 +187,38 @@ verification-page regeneration. `ShellDKGT` stays available for hand-drawn eleme
      - an FE check: a free-meshed `ASDShellT3` plate against the closed form, and against the `grid` MITC4 result
        on the same slab.
    - CalcsApp is checked because mesh2d changed, even though defaults are meant to be unchanged.
+   - **Done** (Carapace side). Area option `method` (`grid` default in the wire input, so the fixtures and existing
+     clients are unchanged; `free`; `auto`); coplanar areas use the first area's method (`methodOverridden` warning);
+     `planes[].method` reports what each plane used; a mesh2d failure is `meshFailed` for the plane's areas.
+     - mesh2d gained `Pslg::fixed_segments` (Rust only): the listed segments are kept whole, the rest refine. With
+       the list empty the output is unchanged (tested against the same input without it).
+     - `free` (`areamesh/src/free.rs`): per plane, outlines and openings, in-plane members clipped to the areas, and
+       the lines other planes meet it on (fixed) as segments; nodes in an area and member crossings as points. Areas
+       are told apart by region seeds from a first unrefined triangulation (one seed per region, the area its
+       centroid lies in, at that area's size). Shared lines: in the first pass divided equally at the smaller of
+       the two planes' sizes; in the second, the union of this plane's first-pass nodes on them and the other
+       planes' (the `grid` exchange), so `free`–`free` and `free`–`grid` lines conform. Triangles only; `shape` is
+       ignored.
+     - `auto`: `grid` when every outline and opening edge, in-plane member and meeting line runs along u or v.
+     - Tests (`areamesh/tests/free.rs`): a skew wall through a slab (`auto`: the slab `free`, the wall `grid`; and
+       both `free`), a box of `free` walls and roof, an opening turned 30°, a 24-sided opening, a skew beam, a
+       column and a node in a `free` slab, `auto` equal to `grid` on an aligned area, overridden methods. Each mesh
+       is checked for no hanging nodes, exact area coverage, winding and smallest angle > 20°; the shared line of
+       the slab and wall has the same nodes in both areas. Dropping the shared lines from `free` fails three tests.
+     - FE check (`core/tests/shells/shell_t3.rs`): a simply supported square plate (a/h = 100) at size 1/12, centre
+       deflection against Navier (0.004062 p a⁴ / D): `free` `ShellT3` −0.26 %, `grid` MITC4 −0.05 %.
+     - CalcsApp (`7452bc7`): `npm test` and `npm run verify:csfm` pass on this build and on `main`'s, and the CSFM
+       verification outputs are byte-identical between the two.
 4. **Triangles as `ASDShellT3` in PySees.** Switch the `tri` pieces of `grid` mode and all of `free`; regenerate the
    verification page; note it in the changelog.
 5. **Shell subdivision.** Port `meshShells` (bilinear patches, conforming edge counts, connect) as a second entry
    point, `subdivideShells`, with its own parity fixtures. It has fewer callers, so it comes last.
+   - **Done** (Carapace side): `subdivide_shells` (`areamesh/src/shells.rs`), wasm `subdivideShells`, CLI
+     `subdivide-shells`. 16 fixtures (`areamesh/tests/shell_fixtures/`): the 10 `meshShells` calls of PySees' tests
+     and 6 extra (a warped quad, skew quad with a triangle at odd `n`, partly shared edges to a size, `connect` with
+     skew in-plane members, a crossing column, inner nodes and a too-short member, a fold with a hanging neighbour, a
+     2D model). Nodes bit-identical, shells, chains and hanging counts exact. Node merging reproduces PySees'
+     `DrawBatch.node` (the first node in map order within the merge tolerance on each coordinate) through a grid.
 
 ## Testing across clients
 
@@ -215,6 +246,9 @@ the PR states the result.
 note that names the option and the expected effect, so either app can choose when to take it.
 
 ## Decisions to make
+
+Taken (2026-12-11): 2, `auto` for new areas in PySees (existing areas keep `grid`); 3, yes, `meshShells` moved. 1 is
+PySees' phase 4.
 
 1. **`ASDShellT3` for triangles** (phase 4): this changes the results of existing PySees models that contain
    triangles. Proposed: yes, announced.

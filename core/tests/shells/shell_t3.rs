@@ -7,7 +7,7 @@ use carapace_core::analysis::{
     Algorithm, Analysis, AnalysisBuilder, ConstraintHandler, ConvergenceTest, Integrator,
 };
 use carapace_core::model::{
-    Domain3, Element3, Element3Id, ElementLoad3, Node3, Node3Id, Shell3, ShellModifiers,
+    Domain3, Element3, Element3Id, ElementLoad3, Node3, Node3Id, Shell3, Shell4, ShellModifiers,
     ShellSection, ShellT3, ShellT3Integration,
 };
 
@@ -356,6 +356,113 @@ fn thin_plate_does_not_lock() {
     let d = 1e4 * h.powi(3) / 12.0 / (1.0 - 0.3 * 0.3);
     let navier = 0.004062 / d;
     assert!((w / navier - 1.0).abs() < 3e-3, "{w} vs {navier}");
+}
+
+/// A simply supported unit square plate (`a / h = 100`, `E = 1e4`, `nu = 0.3`) meshed by `carapace-areamesh`
+/// at size 1/12 and solved under a unit pressure lumped by tributary area: `free` (an unstructured mesh of
+/// `ShellT3`) and `grid` (`Shell4`, MITC4) both give a centre deflection within 2 % of the Navier thin-plate value
+/// `0.004062 p a^4 / D`, and within 2 % of each other.
+#[test]
+fn area_meshed_plate_free_t3_and_grid_mitc4() {
+    use carapace_areamesh::{mesh_areas, Area, AreaMeshInput, Method};
+    let h = 0.01;
+    let section = ShellSection::elastic_membrane_plate(1e4, 0.3, h, 0.0).unwrap();
+    let centre = |method: Method| {
+        let mut points = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
+        points.push([0.5, 0.5, 0.0]);
+        let out = mesh_areas(&AreaMeshInput {
+            points: points.clone(),
+            areas: vec![Area {
+                outline: vec![0, 1, 2, 3],
+                size: 1.0 / 12.0,
+                method,
+                ..Default::default()
+            }],
+            tolerance: 1e-5,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(out.problems.is_empty(), "{:?}", out.problems);
+        points.extend(&out.nodes);
+        let mut domain = Domain3::new();
+        let ids: Vec<Node3Id> = points
+            .iter()
+            .map(|&x| {
+                let mut node = Node3::new(x);
+                let edge = |v: f64| v.abs() < 1e-9 || (v - 1.0).abs() < 1e-9;
+                if edge(x[0]) || edge(x[1]) {
+                    node = node.fix(2);
+                }
+                if x == [0.0, 0.0, 0.0] {
+                    node = node.fix(0).fix(1).fix(5);
+                }
+                if x == [1.0, 0.0, 0.0] {
+                    node = node.fix(1);
+                }
+                domain.add_node(node)
+            })
+            .collect();
+        let mut load = vec![0.0; points.len()];
+        for s in &out.shells {
+            let c: Vec<usize> = s.corners.iter().map(|&c| c as usize).collect();
+            let n = c.len();
+            let area = (0..n)
+                .map(|k| {
+                    let (p, q) = (points[c[k]], points[c[(k + 1) % n]]);
+                    p[0] * q[1] - q[0] * p[1]
+                })
+                .sum::<f64>()
+                / 2.0;
+            for &k in &c {
+                load[k] += area / n as f64;
+            }
+            let element = match n {
+                3 => Element3::ShellT3(ShellT3::new(
+                    [ids[c[0]], ids[c[1]], ids[c[2]]],
+                    section.clone(),
+                )),
+                _ => Element3::Shell4(Shell4::new(
+                    [ids[c[0]], ids[c[1]], ids[c[2]], ids[c[3]]],
+                    section.clone(),
+                )),
+            };
+            domain.add_element(element);
+        }
+        for (k, &f) in load.iter().enumerate() {
+            if f != 0.0 {
+                domain.load_node(ids[k], 2, -f);
+            }
+        }
+        let shells = out
+            .shells
+            .iter()
+            .map(|s| s.corners.len())
+            .collect::<Vec<_>>();
+        assert!(shells
+            .iter()
+            .all(|&n| n == if method == Method::Free { 3 } else { 4 }));
+        let analysis = solve(domain);
+        -analysis.domain().node(ids[4]).displacement[2]
+    };
+    let navier = 0.004062 / (1e4 * h.powi(3) / 12.0 / (1.0 - 0.3 * 0.3));
+    let (free, grid) = (centre(Method::Free), centre(Method::Grid));
+    assert!(
+        (free / navier - 1.0).abs() < 0.02,
+        "free {free} vs Navier {navier}"
+    );
+    assert!(
+        (grid / navier - 1.0).abs() < 0.02,
+        "grid {grid} vs Navier {navier}"
+    );
+    assert!(
+        (free / grid - 1.0).abs() < 0.02,
+        "free {free} vs grid {grid}"
+    );
 }
 
 /// Constant-strain and constant-curvature patch test: an irregular flat mesh whose boundary nodes are held at an

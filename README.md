@@ -147,10 +147,13 @@ how to extend it are described in [`docs/architecture.md`](docs/architecture.md)
   graded size field, frontal or off-centre point placement, smoothing, `tri3`/`tri6`, node maps per input point and
   segment. wasm `triangulate` with Triangle-style field names; `carapace mesh` on the CLI
 - [x] Area meshing (`carapace-areamesh`, see [`docs/areamesh-plan.md`](docs/areamesh-plan.md)): 3D area objects
-  with openings meshed into quads and triangles on a grid per plane, conforming across planes that meet; members
-  divided at crossings, at nodes on them, to a maximum length and at the mesh nodes of areas they lie in or cross.
-  A port of PySees' auto-mesh, identical on its test models. wasm `meshAreas`; `carapace mesh-areas` on the CLI
-- [ ] Free (triangulated) area meshes; all-quad meshes; a wire-format meshed-area table
+  with openings meshed per plane, conforming across planes that meet: `grid` (quads and triangles on lines along the
+  plane's axes, a port of PySees' auto-mesh identical on its test models), `free` (triangles by `carapace-mesh2d` at
+  the area's size, any edge direction) or `auto` (`grid` where everything is aligned, else `free`); members divided at
+  crossings, at nodes on them, to a maximum length and at the mesh nodes of areas they lie in or cross. Shell
+  subdivision (`subdivide_shells`, PySees' Edit › Mesh shells, identical on its test models). wasm `meshAreas` and
+  `subdivideShells`; `carapace mesh-areas` and `carapace subdivide-shells` on the CLI
+- [ ] All-quad free area meshes; a wire-format meshed-area table
 
 **Results / persistence** — see
 [`docs/results-storage-indexeddb.md`](docs/results-storage-indexeddb.md) for
@@ -199,7 +202,8 @@ carapace/
 ├── mesh2d/          # carapace-mesh2d: 2D constrained Delaunay mesher (regions, holes, size field, tri3/tri6)
 ├── areamesh/        # carapace-areamesh: 3D area objects meshed into shells, members divided (PySees' auto-mesh)
 ├── wasm-bridge/     # carapace-wasm: the wasm-bindgen glue over carapace-input, carapace-mesh2d and carapace-areamesh
-├── cli/             # carapace-cli: the `carapace` binary (validate, run, batch, schema, expand, mesh, mesh-areas)
+├── cli/             # carapace-cli: the `carapace` binary (validate, run, batch, schema, expand, mesh, mesh-areas,
+│                    #   subdivide-shells)
 ├── py/              # carapace-fe: Python package (PyO3), OpenSeesPy-style commands (its own Cargo workspace)
 └── docs/
     ├── architecture.md             # domain model, element interface, how to extend

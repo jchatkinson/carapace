@@ -197,6 +197,7 @@ fn read_input(input: &JsValue) -> Result<Pslg, JsValue> {
         point_markers: i32s("pointmarkerlist")?,
         segments,
         segment_markers: i32s("segmentmarkerlist")?,
+        fixed_segments: Vec::new(),
         holes,
         regions,
     })
