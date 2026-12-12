@@ -34,6 +34,10 @@ pub struct Pslg {
     /// Optional markers, one per segment.
     #[serde(default)]
     pub segment_markers: Vec<i32>,
+    /// Segments kept whole whatever `segment_splitting` says (Triangle's `YY` for these only): points of the input
+    /// on them still split them, refinement adds none. Empty by default.
+    #[serde(default)]
+    pub fixed_segments: Vec<u32>,
     /// Hole seed points: the area around each, bounded by segments, is not meshed.
     #[serde(default)]
     pub holes: Vec<[f64; 2]>,
@@ -297,6 +301,15 @@ fn validate(pslg: &Pslg, opts: &MeshOptions) -> Result<(), MeshError> {
     let n = pslg.points.len() as u32;
     if let Some(i) = pslg.segments.iter().position(|s| s[0] >= n || s[1] >= n) {
         return Err(invalid(format!("segment {i} refers to a missing point")));
+    }
+    if let Some(&s) = pslg
+        .fixed_segments
+        .iter()
+        .find(|&&s| s >= pslg.segments.len() as u32)
+    {
+        return Err(invalid(format!(
+            "fixedSegments refers to segment {s}, which does not exist"
+        )));
     }
     if !pslg.point_markers.is_empty() && pslg.point_markers.len() != pslg.points.len() {
         return Err(invalid("pointMarkers must have one entry per point"));

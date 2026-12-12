@@ -12,6 +12,7 @@ name = "carapace_areamesh"
 tsify = ["dep:tsify", "dep:wasm-bindgen"]
 
 [dependencies]
+carapace-mesh2d = { path = "../mesh2d" }
 serde = { version = "1", features = ["derive"] }
 tsify = { version = "0.5.8", default-features = false, features = ["js"], optional = true }
 wasm-bindgen = { version = "0.2", optional = true }

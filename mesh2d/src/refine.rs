@@ -65,6 +65,8 @@ pub struct Mesher<'a> {
     pub regions: Vec<RegionProps>,
     pub pieces: Vec<[u32; 2]>,
     pub piece_parent: Vec<u32>,
+    /// Pieces of `Pslg::fixed_segments`, never split.
+    fixed: Vec<bool>,
     vpieces: Vec<Vec<u32>>,
     sources: Vec<Source>,
     pub has_size: bool,
@@ -165,6 +167,13 @@ impl<'a> Mesher<'a> {
             regions,
             pieces: pre.pieces.clone(),
             piece_parent: pre.piece_parent.clone(),
+            fixed: {
+                let mut f = vec![false; pslg.segments.len()];
+                for &s in &pslg.fixed_segments {
+                    f[s as usize] = true;
+                }
+                pre.piece_parent.iter().map(|&s| f[s as usize]).collect()
+            },
             vpieces,
             sources: Vec::new(),
             has_size: false,
@@ -444,7 +453,7 @@ impl<'a> Mesher<'a> {
         // Below this length (relative to the domain) a split only chases rounding error, as in cascades near very
         // sharp input corners; such a segment is treated as fixed and the triangle left as it is.
         let (u, w) = self.t.edge(t, i);
-        if self.t.dist2(u, w) < self.min_len2 {
+        if self.t.dist2(u, w) < self.min_len2 || self.fixed[self.t.c[t as usize][i] as usize] {
             return false;
         }
         match self.opts.segment_splitting {

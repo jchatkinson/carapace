@@ -99,8 +99,10 @@ Workspace crate `mesh2d/` (`carapace-mesh2d`): plain Rust, no wasm dependency, n
 
 `triangulate(&Pslg, &MeshOptions) -> Result<Mesh, MeshError>` (`mesh2d/src/lib.rs` has the doc comments):
 
-- `Pslg`: `points`, `pointMarkers`, `segments` (index pairs), `segmentMarkers`, `holes` (seeds), `regions`
-  (`seed`, `attribute`, `size`, `maxArea`).
+- `Pslg`: `points`, `pointMarkers`, `segments` (index pairs), `segmentMarkers`, `fixedSegments` (segments kept
+  whole whatever `segmentSplitting` says, as `YY` for those only; input points on one still split it; Rust only, for
+  `carapace-areamesh`'s shared lines, not in the JavaScript API), `holes` (seeds), `regions` (`seed`, `attribute`,
+  `size`, `maxArea`).
 - `MeshOptions` (defaults in brackets): `minAngle` [28, at most 34], `size`, `maxArea`, `sources` (point or segment
   with a size), `gradation` [0.3: `h(x) ≤ h_s + 0.3·distance`], `segmentSplitting` [`split` | `keepBoundary` (`Y`) |
   `keepAll` (`YY`)], `fixedEncroachment` [`near` | `reject`: Triangle's rule for points encroaching a segment that

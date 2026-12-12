@@ -12,10 +12,11 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::free;
 use crate::geom::*;
 use crate::{
-    AreaMeshInput, AreaMeshOutput, FramePieces, MemberSplitChain, Plane, Problem, Severity, Shape,
-    Shell,
+    AreaMeshInput, AreaMeshOutput, FramePieces, MemberSplitChain, Method, Plane, Problem, Severity,
+    Shape, Shell,
 };
 
 const QUAD_MIN: f64 = 0.25;
@@ -110,38 +111,39 @@ impl Store {
 }
 
 /// A member after frame division: input member `member`, its piece `piece`, from node `a` to `b`.
-struct Piece {
-    member: usize,
-    piece: usize,
-    a: usize,
-    b: usize,
+pub(crate) struct Piece {
+    pub member: usize,
+    pub piece: usize,
+    pub a: usize,
+    pub b: usize,
 }
 
-struct Geo {
-    area: usize,
-    outline: Vec<V3>,
-    holes: Vec<Vec<V3>>,
-    n: V3,
-    size: f64,
-    quads: bool,
-    angle: f64,
+pub(crate) struct Geo {
+    pub area: usize,
+    pub outline: Vec<V3>,
+    pub holes: Vec<Vec<V3>>,
+    pub n: V3,
+    pub size: f64,
+    pub quads: bool,
+    pub angle: f64,
+    pub method: Method,
 }
 
-struct Pl {
-    n: V3,
-    d: f64,
-    o: V3,
-    u: V3,
-    v: V3,
-    areas: Vec<usize>,
+pub(crate) struct Pl {
+    pub n: V3,
+    pub d: f64,
+    pub o: V3,
+    pub u: V3,
+    pub v: V3,
+    pub areas: Vec<usize>,
 }
 
 impl Pl {
-    fn to2(&self, x: V3) -> P2 {
+    pub fn to2(&self, x: V3) -> P2 {
         let r = sub(x, self.o);
         [dot(r, self.u), dot(r, self.v)]
     }
-    fn to3(&self, q: P2) -> V3 {
+    pub fn to3(&self, q: P2) -> V3 {
         add(
             add(self.o, scale(self.u, q[0])),
             add(
@@ -162,7 +164,7 @@ pub fn mesh(input: &AreaMeshInput) -> AreaMeshOutput {
     out
 }
 
-fn sort_by_key_f64<T>(v: &mut [T], key: impl Fn(&T) -> f64) {
+pub(crate) fn sort_by_key_f64<T>(v: &mut [T], key: impl Fn(&T) -> f64) {
     v.sort_by(|a, b| {
         key(a)
             .partial_cmp(&key(b))
@@ -380,6 +382,7 @@ fn mesh_areas(input: &AreaMeshInput, base: &[V3], members: &[Piece], tol: f64) -
             size: a.size,
             quads: a.shape == Shape::Quad,
             angle: a.angle,
+            method: a.method,
         });
     }
 
@@ -401,6 +404,14 @@ fn mesh_areas(input: &AreaMeshInput, base: &[V3], members: &[Piece], tol: f64) -
                     angle: first.angle,
                 });
             }
+            if g.method != first.method {
+                problems.push(Problem::MethodOverridden {
+                    severity: Severity::Warning,
+                    area: g.area as u32,
+                    plane: first.area as u32,
+                    method: first.method,
+                });
+            }
             p.areas.push(gi);
         } else {
             let (u, v) = plane_axes(n, g.angle);
@@ -417,16 +428,36 @@ fn mesh_areas(input: &AreaMeshInput, base: &[V3], members: &[Piece], tol: f64) -
 
     // Points other planes put on a shared line, per plane (2D). Two passes settle it: the second only adds the
     // first's points.
-    let meets: Vec<Vec<[V3; 2]>> = (0..planes.len())
+    let meets: Vec<Vec<([V3; 2], usize)>> = (0..planes.len())
         .map(|i| meeting_lines(&planes, &geos, i, tol))
         .collect();
+    let methods: Vec<Method> = (0..planes.len())
+        .map(|i| match geos[planes[i].areas[0]].method {
+            Method::Auto if aligned(&planes[i], &geos, base, members, &meets[i], tol) => {
+                Method::Grid
+            }
+            Method::Auto => Method::Free,
+            m => m,
+        })
+        .collect();
+    let ctx = Ctx {
+        input,
+        base,
+        members,
+        planes: &planes,
+        geos: &geos,
+        meets: &meets,
+        methods: &methods,
+        tol,
+    };
     let mut extra: Vec<Vec<P2>> = vec![Vec::new(); planes.len()];
-    let mut pass = mesh_planes(input, base, members, &planes, &geos, &extra, &meets, tol);
+    let mut pass = mesh_planes(&ctx, &extra, None);
     if planes.len() > 1 {
         let before: Vec<usize> = extra.iter().map(Vec::len).collect();
         extra = shared_line_points(&planes, &geos, &pass.plane_nodes, tol);
         if extra.iter().zip(&before).any(|(e, &b)| e.len() != b) {
-            pass = mesh_planes(input, base, members, &planes, &geos, &extra, &meets, tol);
+            let first = std::mem::take(&mut pass.plane_nodes);
+            pass = mesh_planes(&ctx, &extra, Some(&first));
         }
     }
     problems.extend(pass.problems);
@@ -438,13 +469,15 @@ fn mesh_areas(input: &AreaMeshInput, base: &[V3], members: &[Piece], tol: f64) -
         splits: pass.splits,
         planes: planes
             .iter()
-            .map(|p| Plane {
+            .zip(&methods)
+            .map(|(p, &method)| Plane {
                 normal: p.n,
                 offset: p.d,
                 origin: p.o,
                 u: p.u,
                 v: p.v,
                 areas: p.areas.iter().map(|&g| geos[g].area as u32).collect(),
+                method,
             })
             .collect(),
         problems,
@@ -453,7 +486,7 @@ fn mesh_areas(input: &AreaMeshInput, base: &[V3], members: &[Piece], tol: f64) -
 
 /// Where other planes' areas meet plane `i`: their outline edges lying in it, and the chords where an area passes
 /// through it. The mesh of plane `i` follows them, so the shared line has nodes on both sides.
-fn meeting_lines(planes: &[Pl], geos: &[Geo], i: usize, tol: f64) -> Vec<[V3; 2]> {
+fn meeting_lines(planes: &[Pl], geos: &[Geo], i: usize, tol: f64) -> Vec<([V3; 2], usize)> {
     let p = &planes[i];
     let mut out = Vec::new();
     for (j, q) in planes.iter().enumerate() {
@@ -471,7 +504,7 @@ fn meeting_lines(planes: &[Pl], geos: &[Geo], i: usize, tol: f64) -> Vec<[V3; 2]
                 let m = (k + 1) % n;
                 let (a, b) = (pts[k], pts[m]);
                 if on[k] && on[m] {
-                    out.push([a, b]);
+                    out.push(([a, b], j));
                 }
                 // A corner on the plane between corners on either side, or an edge crossing it.
                 if on[k] {
@@ -485,7 +518,7 @@ fn meeting_lines(planes: &[Pl], geos: &[Geo], i: usize, tol: f64) -> Vec<[V3; 2]
             }
             sort_by_key_f64(&mut chord, |&x| dot(x, dir));
             for k in (0..chord.len().saturating_sub(1)).step_by(2) {
-                out.push([chord[k], chord[k + 1]]);
+                out.push(([chord[k], chord[k + 1]], j));
             }
         }
     }
@@ -561,7 +594,7 @@ fn subdivide(lines: &[f64], size_at: impl Fn(f64, f64) -> f64) -> Vec<f64> {
 }
 
 /// Where segments a–b and c–d cross (parameters strictly inside a–b), or None.
-fn crossing(a: P2, b: P2, c: P2, d: P2) -> Option<P2> {
+pub(crate) fn crossing(a: P2, b: P2, c: P2, d: P2) -> Option<P2> {
     let r = [b[0] - a[0], b[1] - a[1]];
     let s = [d[0] - c[0], d[1] - c[1]];
     let den = r[0] * s[1] - r[1] * s[0];
@@ -691,17 +724,66 @@ struct Pass {
     problems: Vec<Problem>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn mesh_planes(
-    input: &AreaMeshInput,
+/// What both passes over the planes share.
+struct Ctx<'a> {
+    input: &'a AreaMeshInput,
+    base: &'a [V3],
+    members: &'a [Piece],
+    planes: &'a [Pl],
+    geos: &'a [Geo],
+    meets: &'a [Vec<([V3; 2], usize)>],
+    /// Per plane, `grid` or `free`.
+    methods: &'a [Method],
+    tol: f64,
+}
+
+/// `auto`: whether every outline and opening edge, member in the plane over an area and line where another plane
+/// meets it runs along u or v.
+fn aligned(
+    p: &Pl,
+    geos: &[Geo],
     base: &[V3],
     members: &[Piece],
-    planes: &[Pl],
-    geos: &[Geo],
-    extra: &[Vec<P2>],
-    meets: &[Vec<[V3; 2]>],
+    meets: &[([V3; 2], usize)],
     tol: f64,
-) -> Pass {
+) -> bool {
+    let along = |a: V3, b: V3| {
+        let (a, b) = (p.to2(a), p.to2(b));
+        (b[0] - a[0]).abs() <= tol || (b[1] - a[1]).abs() <= tol
+    };
+    let loops = p
+        .areas
+        .iter()
+        .flat_map(|&g| std::iter::once(&geos[g].outline).chain(&geos[g].holes));
+    let outlines: Vec<Vec<P2>> = p
+        .areas
+        .iter()
+        .map(|&g| geos[g].outline.iter().map(|&x| p.to2(x)).collect())
+        .collect();
+    let near = |x: V3| outlines.iter().any(|o| in_polygon(p.to2(x), o, tol));
+    loops
+        .into_iter()
+        .all(|l| (0..l.len()).all(|i| along(l[i], l[(i + 1) % l.len()])))
+        && meets.iter().all(|&([a, b], _)| along(a, b))
+        && members.iter().all(|e| {
+            let (a, b) = (base[e.a], base[e.b]);
+            let in_plane = (dot(p.n, a) - p.d).abs() <= tol && (dot(p.n, b) - p.d).abs() <= tol;
+            !in_plane || along(a, b) || !(near(a) || near(b) || near(scale(add(a, b), 0.5)))
+        })
+}
+
+fn mesh_planes(c: &Ctx, extra: &[Vec<P2>], prev: Option<&[Vec<V3>]>) -> Pass {
+    let (input, base, members, planes, geos, meets, tol) =
+        (c.input, c.base, c.members, c.planes, c.geos, c.meets, c.tol);
+    let sizes: Vec<f64> = planes
+        .iter()
+        .map(|p| {
+            p.areas
+                .iter()
+                .map(|&g| geos[g].size)
+                .fold(f64::INFINITY, f64::min)
+        })
+        .collect();
     let mut problems = Vec::new();
     let mut store = Store::new(base, tol);
     let mut shells: Vec<Shell> = Vec::new();
@@ -732,44 +814,106 @@ fn mesh_planes(
                 }
             })
             .collect();
-        let in_any = |q: P2| polys.iter().any(|poly| in_polygon(q, &poly.outline, tol));
-        let (mut us, mut vs, mut cuts): (Vec<f64>, Vec<f64>, Vec<[P2; 2]>) =
-            (Vec::new(), Vec::new(), Vec::new());
-        let hard = |q: P2, us: &mut Vec<f64>, vs: &mut Vec<f64>| {
-            us.push(q[0]);
-            vs.push(q[1]);
-        };
-        for poly in &polys {
-            for &q in poly.outline.iter().chain(poly.holes.iter().flatten()) {
-                hard(q, &mut us, &mut vs);
+        let mut used: Vec<usize> = Vec::new();
+        let mut used_set: HashSet<usize> = HashSet::new();
+        let mut in_plane: Vec<usize> = Vec::new();
+        let mut crossing_members: Vec<(usize, P2)> = Vec::new();
+        if c.methods[pi] == Method::Free {
+            let m = free::mesh_plane(&free::Plane {
+                p,
+                pi,
+                geos,
+                base,
+                members,
+                meets: &meets[pi],
+                sizes: &sizes,
+                extra: &extra[pi],
+                prev: prev.map(|v| v[pi].as_slice()),
+                tol,
+            });
+            (in_plane, crossing_members) = (m.in_plane, m.crossing);
+            match m.tris {
+                Err(e) => problems.extend(p.areas.iter().map(|&g| Problem::MeshFailed {
+                    severity: Severity::Error,
+                    area: geos[g].area as u32,
+                    reason: e.to_string(),
+                })),
+                Ok(tris) => {
+                    let mut made = vec![0usize; polys.len()];
+                    for (a, corners) in tris {
+                        let g = polys[a].g;
+                        let mut ids: Vec<usize> =
+                            corners.iter().map(|&q| store.node_at(p.to3(q))).collect();
+                        if ids[0] == ids[1] || ids[1] == ids[2] || ids[0] == ids[2] {
+                            continue;
+                        }
+                        if dot(g.n, p.n) < 0.0 {
+                            ids.reverse();
+                        }
+                        for &n in &ids {
+                            if used_set.insert(n) {
+                                used.push(n);
+                            }
+                        }
+                        shells.push(Shell {
+                            area: g.area as u32,
+                            corners: ids.iter().map(|&n| n as u32).collect(),
+                        });
+                        made[a] += 1;
+                    }
+                    for (a, poly) in polys.iter().enumerate() {
+                        if made[a] == 0 {
+                            problems.push(Problem::NoShells {
+                                severity: Severity::Error,
+                                area: poly.g.area as u32,
+                            });
+                        }
+                    }
+                }
             }
-        }
-        for &x in base {
-            if (dot(p.n, x) - p.d).abs() <= tol {
-                let q = p.to2(x);
-                if in_any(q) {
+        } else {
+            let in_any = |q: P2| polys.iter().any(|poly| in_polygon(q, &poly.outline, tol));
+            let (mut us, mut vs, mut cuts): (Vec<f64>, Vec<f64>, Vec<[P2; 2]>) =
+                (Vec::new(), Vec::new(), Vec::new());
+            let hard = |q: P2, us: &mut Vec<f64>, vs: &mut Vec<f64>| {
+                us.push(q[0]);
+                vs.push(q[1]);
+            };
+            for poly in &polys {
+                for &q in poly.outline.iter().chain(poly.holes.iter().flatten()) {
                     hard(q, &mut us, &mut vs);
                 }
             }
-        }
-        let loop_edges = |l: &[P2]| {
-            (0..l.len())
-                .map(|i| [l[i], l[(i + 1) % l.len()]])
-                .collect::<Vec<_>>()
-        };
-        let edges: Vec<[P2; 2]> = polys
-            .iter()
-            .flat_map(|poly| {
-                std::iter::once(&poly.outline)
-                    .chain(&poly.holes)
-                    .flat_map(|l| loop_edges(l))
-            })
-            .collect();
-        // A line the mesh must follow (a member in the plane, where another plane's area meets this one): a u or v
-        // line when aligned, else a cut, with where it crosses an outline and its ends inside an area as points.
-        // False when it misses every area.
-        let follow =
-            |a: P2, b: P2, us: &mut Vec<f64>, vs: &mut Vec<f64>, cuts: &mut Vec<[P2; 2]>| -> bool {
+            for &x in base {
+                if (dot(p.n, x) - p.d).abs() <= tol {
+                    let q = p.to2(x);
+                    if in_any(q) {
+                        hard(q, &mut us, &mut vs);
+                    }
+                }
+            }
+            let loop_edges = |l: &[P2]| {
+                (0..l.len())
+                    .map(|i| [l[i], l[(i + 1) % l.len()]])
+                    .collect::<Vec<_>>()
+            };
+            let edges: Vec<[P2; 2]> = polys
+                .iter()
+                .flat_map(|poly| {
+                    std::iter::once(&poly.outline)
+                        .chain(&poly.holes)
+                        .flat_map(|l| loop_edges(l))
+                })
+                .collect();
+            // A line the mesh must follow (a member in the plane, where another plane's area meets this one): a u or v
+            // line when aligned, else a cut, with where it crosses an outline and its ends inside an area as points.
+            // False when it misses every area.
+            let follow = |a: P2,
+                          b: P2,
+                          us: &mut Vec<f64>,
+                          vs: &mut Vec<f64>,
+                          cuts: &mut Vec<[P2; 2]>|
+             -> bool {
                 let xs: Vec<P2> = edges
                     .iter()
                     .filter_map(|&[c, d]| crossing(a, b, c, d))
@@ -804,195 +948,192 @@ fn mesh_planes(
                 }
                 true
             };
-        for &[a, b] in &meets[pi] {
-            follow(p.to2(a), p.to2(b), &mut us, &mut vs, &mut cuts);
-        }
-        let mut in_plane: Vec<usize> = Vec::new();
-        let mut crossing_members: Vec<(usize, P2)> = Vec::new();
-        for (k, e) in members.iter().enumerate() {
-            let (a, b) = (base[e.a], base[e.b]);
-            let (sa, sb) = (dot(p.n, a) - p.d, dot(p.n, b) - p.d);
-            if sa.abs() <= tol && sb.abs() <= tol {
-                if follow(p.to2(a), p.to2(b), &mut us, &mut vs, &mut cuts) {
-                    in_plane.push(k);
-                }
-            } else if (sa > tol && sb < -tol) || (sa < -tol && sb > tol) {
-                let q = p.to2(add(a, scale(sub(b, a), sa / (sa - sb))));
-                if in_any(q) {
-                    hard(q, &mut us, &mut vs);
-                    crossing_members.push((k, q));
-                }
+            for &([a, b], _) in &meets[pi] {
+                follow(p.to2(a), p.to2(b), &mut us, &mut vs, &mut cuts);
             }
-        }
-        let size_along = |k: usize| {
-            let polys = &polys;
-            move |lo: f64, hi: f64| {
-                polys
-                    .iter()
-                    .filter(|poly| {
-                        let mn = poly
-                            .outline
-                            .iter()
-                            .map(|q| q[k])
-                            .fold(f64::INFINITY, f64::min);
-                        let mx = poly
-                            .outline
-                            .iter()
-                            .map(|q| q[k])
-                            .fold(f64::NEG_INFINITY, f64::max);
-                        mn < hi - tol && mx > lo + tol
-                    })
-                    .map(|poly| poly.g.size)
-                    .fold(f64::INFINITY, f64::min)
-            }
-        };
-        // Another plane's points on a shared line add lines after the division, so the division (and this plane's
-        // other points on that line) stay as in the first pass: both planes then have the union of their points.
-        let mut uu = subdivide(&distinct(&us, tol), size_along(0));
-        uu.extend(extra[pi].iter().map(|q| q[0]));
-        let uu = distinct(&uu, tol);
-        let mut vv = subdivide(&distinct(&vs, tol), size_along(1));
-        vv.extend(extra[pi].iter().map(|q| q[1]));
-        let vv = distinct(&vv, tol);
-        let mut used: Vec<usize> = Vec::new();
-        let mut used_set: HashSet<usize> = HashSet::new();
-
-        for poly in &polys {
-            let g = poly.g;
-            let flip = dot(g.n, p.n) < 0.0;
-            let pe: Vec<[P2; 2]> = std::iter::once(&poly.outline)
-                .chain(&poly.holes)
-                .flat_map(|l| loop_edges(l))
-                .collect();
-            let umin = poly
-                .outline
-                .iter()
-                .map(|q| q[0])
-                .fold(f64::INFINITY, f64::min);
-            let umax = poly
-                .outline
-                .iter()
-                .map(|q| q[0])
-                .fold(f64::NEG_INFINITY, f64::max);
-            let mut made = 0usize;
-            let mut put = |corners: Vec<P2>, store: &mut Store| {
-                let mut ids: Vec<usize> =
-                    corners.iter().map(|&q| store.node_at(p.to3(q))).collect();
-                let distinct_ids: HashSet<usize> = ids.iter().copied().collect();
-                if distinct_ids.len() != ids.len() {
-                    return;
-                }
-                if flip {
-                    ids.reverse();
-                }
-                for &n in &ids {
-                    if used_set.insert(n) {
-                        used.push(n);
+            for (k, e) in members.iter().enumerate() {
+                let (a, b) = (base[e.a], base[e.b]);
+                let (sa, sb) = (dot(p.n, a) - p.d, dot(p.n, b) - p.d);
+                if sa.abs() <= tol && sb.abs() <= tol {
+                    if follow(p.to2(a), p.to2(b), &mut us, &mut vs, &mut cuts) {
+                        in_plane.push(k);
+                    }
+                } else if (sa > tol && sb < -tol) || (sa < -tol && sb > tol) {
+                    let q = p.to2(add(a, scale(sub(b, a), sa / (sa - sb))));
+                    if in_any(q) {
+                        hard(q, &mut us, &mut vs);
+                        crossing_members.push((k, q));
                     }
                 }
-                shells.push(Shell {
-                    area: g.area as u32,
-                    corners: ids.iter().map(|&n| n as u32).collect(),
-                });
-                made += 1;
-            };
-            'strips: for w in uu.windows(2) {
-                let (u0, u1) = (w[0], w[1]);
-                if u1 <= umin + tol || u0 >= umax - tol {
-                    continue;
-                }
-                let span = |seg: &[P2; 2]| -> Option<Span> {
-                    let [a, b] = if seg[0][0] <= seg[1][0] {
-                        *seg
-                    } else {
-                        [seg[1], seg[0]]
-                    };
-                    if b[0] - a[0] <= tol || a[0] > u0 + tol || b[0] < u1 - tol {
-                        return None;
-                    }
-                    let f = |u: f64| a[1] + ((u - a[0]) / (b[0] - a[0])) * (b[1] - a[1]);
-                    let (l, r) = (f(u0), f(u1));
-                    Some(Span {
-                        l,
-                        r,
-                        m: (l + r) / 2.0,
-                    })
-                };
-                let mut sides: Vec<Span> = pe.iter().filter_map(span).collect();
-                sort_by_key_f64(&mut sides, |s| s.m);
-                if sides.len() % 2 == 1 {
-                    problems.push(Problem::SelfIntersecting {
-                        severity: Severity::Error,
-                        area: g.area as u32,
-                        u: (u0 + u1) / 2.0,
-                    });
-                    break 'strips;
-                }
-                let splitters: Vec<Span> = cuts.iter().filter_map(span).collect();
-                for k in (0..sides.len()).step_by(2) {
-                    let (lo, hi) = (sides[k], sides[k + 1]);
-                    let mut inner: Vec<Span> = splitters
+            }
+            let size_along = |k: usize| {
+                let polys = &polys;
+                move |lo: f64, hi: f64| {
+                    polys
                         .iter()
-                        .copied()
-                        .filter(|s| s.m > lo.m + tol && s.m < hi.m - tol)
-                        .collect();
-                    sort_by_key_f64(&mut inner, |s| s.m);
-                    let mut bounds = vec![lo];
-                    bounds.extend(inner);
-                    bounds.push(hi);
-                    for bw in bounds.windows(2) {
-                        let (l, h) = (bw[0], bw[1]);
-                        let band = [[u0, l.l], [u1, l.r], [u1, h.r], [u0, h.l]];
-                        let (vlo, vhi) = (l.l.min(l.r), h.l.max(h.r));
-                        for vw in vv.windows(2) {
-                            if vw[1] <= vlo + tol || vw[0] >= vhi - tol {
-                                continue;
-                            }
-                            let clipped = clip_v(&band, vw[0], vw[1]);
-                            let piece: Vec<P2> = (0..clipped.len())
-                                .filter(|&m| {
-                                    let (q, r) = (clipped[m], clipped[(m + 1) % clipped.len()]);
-                                    hypot2(q[0] - r[0], q[1] - r[1]) > tol
-                                })
-                                .map(|m| clipped[m])
-                                .collect();
-                            if piece.len() < 3 {
-                                continue;
-                            }
-                            let mut area2 = 0.0;
-                            for m in 0..piece.len() {
-                                let (a, c) = (piece[m], piece[(m + 1) % piece.len()]);
-                                area2 += a[0] * c[1] - c[0] * a[1];
-                            }
-                            if area2 <= tol * (u1 - u0) {
-                                continue;
-                            }
-                            let all: Vec<usize> = (0..piece.len()).collect();
-                            let parts = if piece.len() == 3
-                                || (piece.len() == 4 && g.quads && quality(&piece) >= QUAD_MIN)
-                            {
-                                vec![all]
-                            } else {
-                                decompose(&all, &piece, g.quads).parts
-                            };
-                            for part in parts {
-                                if !g.quads && part.len() == 4 {
-                                    for t in decompose(&part, &piece, false).parts {
-                                        put(t.iter().map(|&m| piece[m]).collect(), &mut store);
-                                    }
+                        .filter(|poly| {
+                            let mn = poly
+                                .outline
+                                .iter()
+                                .map(|q| q[k])
+                                .fold(f64::INFINITY, f64::min);
+                            let mx = poly
+                                .outline
+                                .iter()
+                                .map(|q| q[k])
+                                .fold(f64::NEG_INFINITY, f64::max);
+                            mn < hi - tol && mx > lo + tol
+                        })
+                        .map(|poly| poly.g.size)
+                        .fold(f64::INFINITY, f64::min)
+                }
+            };
+            // Another plane's points on a shared line add lines after the division, so the division (and this plane's
+            // other points on that line) stay as in the first pass: both planes then have the union of their points.
+            let mut uu = subdivide(&distinct(&us, tol), size_along(0));
+            uu.extend(extra[pi].iter().map(|q| q[0]));
+            let uu = distinct(&uu, tol);
+            let mut vv = subdivide(&distinct(&vs, tol), size_along(1));
+            vv.extend(extra[pi].iter().map(|q| q[1]));
+            let vv = distinct(&vv, tol);
+
+            for poly in &polys {
+                let g = poly.g;
+                let flip = dot(g.n, p.n) < 0.0;
+                let pe: Vec<[P2; 2]> = std::iter::once(&poly.outline)
+                    .chain(&poly.holes)
+                    .flat_map(|l| loop_edges(l))
+                    .collect();
+                let umin = poly
+                    .outline
+                    .iter()
+                    .map(|q| q[0])
+                    .fold(f64::INFINITY, f64::min);
+                let umax = poly
+                    .outline
+                    .iter()
+                    .map(|q| q[0])
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let mut made = 0usize;
+                let mut put = |corners: Vec<P2>, store: &mut Store| {
+                    let mut ids: Vec<usize> =
+                        corners.iter().map(|&q| store.node_at(p.to3(q))).collect();
+                    let distinct_ids: HashSet<usize> = ids.iter().copied().collect();
+                    if distinct_ids.len() != ids.len() {
+                        return;
+                    }
+                    if flip {
+                        ids.reverse();
+                    }
+                    for &n in &ids {
+                        if used_set.insert(n) {
+                            used.push(n);
+                        }
+                    }
+                    shells.push(Shell {
+                        area: g.area as u32,
+                        corners: ids.iter().map(|&n| n as u32).collect(),
+                    });
+                    made += 1;
+                };
+                'strips: for w in uu.windows(2) {
+                    let (u0, u1) = (w[0], w[1]);
+                    if u1 <= umin + tol || u0 >= umax - tol {
+                        continue;
+                    }
+                    let span = |seg: &[P2; 2]| -> Option<Span> {
+                        let [a, b] = if seg[0][0] <= seg[1][0] {
+                            *seg
+                        } else {
+                            [seg[1], seg[0]]
+                        };
+                        if b[0] - a[0] <= tol || a[0] > u0 + tol || b[0] < u1 - tol {
+                            return None;
+                        }
+                        let f = |u: f64| a[1] + ((u - a[0]) / (b[0] - a[0])) * (b[1] - a[1]);
+                        let (l, r) = (f(u0), f(u1));
+                        Some(Span {
+                            l,
+                            r,
+                            m: (l + r) / 2.0,
+                        })
+                    };
+                    let mut sides: Vec<Span> = pe.iter().filter_map(span).collect();
+                    sort_by_key_f64(&mut sides, |s| s.m);
+                    if sides.len() % 2 == 1 {
+                        problems.push(Problem::SelfIntersecting {
+                            severity: Severity::Error,
+                            area: g.area as u32,
+                            u: (u0 + u1) / 2.0,
+                        });
+                        break 'strips;
+                    }
+                    let splitters: Vec<Span> = cuts.iter().filter_map(span).collect();
+                    for k in (0..sides.len()).step_by(2) {
+                        let (lo, hi) = (sides[k], sides[k + 1]);
+                        let mut inner: Vec<Span> = splitters
+                            .iter()
+                            .copied()
+                            .filter(|s| s.m > lo.m + tol && s.m < hi.m - tol)
+                            .collect();
+                        sort_by_key_f64(&mut inner, |s| s.m);
+                        let mut bounds = vec![lo];
+                        bounds.extend(inner);
+                        bounds.push(hi);
+                        for bw in bounds.windows(2) {
+                            let (l, h) = (bw[0], bw[1]);
+                            let band = [[u0, l.l], [u1, l.r], [u1, h.r], [u0, h.l]];
+                            let (vlo, vhi) = (l.l.min(l.r), h.l.max(h.r));
+                            for vw in vv.windows(2) {
+                                if vw[1] <= vlo + tol || vw[0] >= vhi - tol {
+                                    continue;
+                                }
+                                let clipped = clip_v(&band, vw[0], vw[1]);
+                                let piece: Vec<P2> = (0..clipped.len())
+                                    .filter(|&m| {
+                                        let (q, r) = (clipped[m], clipped[(m + 1) % clipped.len()]);
+                                        hypot2(q[0] - r[0], q[1] - r[1]) > tol
+                                    })
+                                    .map(|m| clipped[m])
+                                    .collect();
+                                if piece.len() < 3 {
+                                    continue;
+                                }
+                                let mut area2 = 0.0;
+                                for m in 0..piece.len() {
+                                    let (a, c) = (piece[m], piece[(m + 1) % piece.len()]);
+                                    area2 += a[0] * c[1] - c[0] * a[1];
+                                }
+                                if area2 <= tol * (u1 - u0) {
+                                    continue;
+                                }
+                                let all: Vec<usize> = (0..piece.len()).collect();
+                                let parts = if piece.len() == 3
+                                    || (piece.len() == 4 && g.quads && quality(&piece) >= QUAD_MIN)
+                                {
+                                    vec![all]
                                 } else {
-                                    put(part.iter().map(|&m| piece[m]).collect(), &mut store);
+                                    decompose(&all, &piece, g.quads).parts
+                                };
+                                for part in parts {
+                                    if !g.quads && part.len() == 4 {
+                                        for t in decompose(&part, &piece, false).parts {
+                                            put(t.iter().map(|&m| piece[m]).collect(), &mut store);
+                                        }
+                                    } else {
+                                        put(part.iter().map(|&m| piece[m]).collect(), &mut store);
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-            if made == 0 {
-                problems.push(Problem::NoShells {
-                    severity: Severity::Error,
-                    area: g.area as u32,
-                });
+                if made == 0 {
+                    problems.push(Problem::NoShells {
+                        severity: Severity::Error,
+                        area: g.area as u32,
+                    });
+                }
             }
         }
         plane_nodes.push(used.iter().map(|&id| store.coords[id]).collect());

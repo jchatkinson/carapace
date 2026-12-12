@@ -113,6 +113,18 @@ enum Command {
         #[arg(long)]
         pretty: bool,
     },
+    /// Re-mesh shells (`ShellMeshInput`, see carapace-areamesh); print `{ "ok": true, "mesh": ShellMeshOutput }`
+    /// or `{ "ok": false, "errors" }`.
+    SubdivideShells {
+        /// Input file, or `-` for stdin.
+        input: PathBuf,
+        /// Write the JSON here instead of stdout.
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Pretty-print the JSON.
+        #[arg(long)]
+        pretty: bool,
+    },
 }
 
 #[derive(serde::Deserialize)]
@@ -129,12 +141,52 @@ enum Up {
     Z,
 }
 
+/// `mesh-areas` and `subdivide-shells`: JSON in, `{ "ok": true, "mesh" }` or `{ "ok": false, "errors" }` out.
+fn geometry<I: serde::de::DeserializeOwned, O: Serialize, E: std::fmt::Display>(
+    input: &PathBuf,
+    out: Option<&PathBuf>,
+    pretty: bool,
+    run: fn(&I) -> Result<O, E>,
+) -> std::io::Result<bool> {
+    let fail = |diagnostic: Diagnostic| -> std::io::Result<bool> {
+        emit(
+            &serde_json::json!({ "ok": false, "errors": [diagnostic] }),
+            pretty,
+            None,
+        )?;
+        Ok(false)
+    };
+    let value = match parse_json(&read_source(input)?) {
+        Ok(value) => value,
+        Err(diagnostic) => return fail(diagnostic),
+    };
+    let request: I = match serde_path_to_error::deserialize(value) {
+        Ok(request) => request,
+        Err(e) => return fail(parse_diagnostic(&e)),
+    };
+    match run(&request) {
+        Ok(mesh) => {
+            emit(
+                &serde_json::json!({ "ok": true, "mesh": mesh }),
+                pretty,
+                out,
+            )?;
+            Ok(true)
+        }
+        Err(error) => fail(Diagnostic {
+            stage: "input",
+            path: None,
+            detail: serde_json::Value::String(error.to_string()),
+        }),
+    }
+}
+
 /// A problem with the input, in the shape agents can act on: where it is and what it is.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Diagnostic {
-    /// `parse` (not valid JSON or does not match the schema), `decode` (a model error) or `input` (`mesh-areas`:
-    /// input it cannot mesh at all, such as an index past the points).
+    /// `parse` (not valid JSON or does not match the schema), `decode` (a model error) or `input` (`mesh-areas`,
+    /// `subdivide-shells`: input it cannot mesh at all, such as an index past the points).
     stage: &'static str,
     /// JSON path of the offending value (`parse` only).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -238,39 +290,14 @@ fn execute(cli: Cli) -> std::io::Result<bool> {
             }
         }
         Command::MeshAreas { input, out, pretty } => {
-            let fail = |diagnostic: Diagnostic| -> std::io::Result<bool> {
-                emit(
-                    &serde_json::json!({ "ok": false, "errors": [diagnostic] }),
-                    pretty,
-                    None,
-                )?;
-                Ok(false)
-            };
-            let value = match parse_json(&read_source(&input)?) {
-                Ok(value) => value,
-                Err(diagnostic) => return fail(diagnostic),
-            };
-            let request: carapace_areamesh::AreaMeshInput =
-                match serde_path_to_error::deserialize(value) {
-                    Ok(request) => request,
-                    Err(e) => return fail(parse_diagnostic(&e)),
-                };
-            match carapace_areamesh::mesh_areas(&request) {
-                Ok(mesh) => {
-                    emit(
-                        &serde_json::json!({ "ok": true, "mesh": mesh }),
-                        pretty,
-                        out.as_ref(),
-                    )?;
-                    Ok(true)
-                }
-                Err(error) => fail(Diagnostic {
-                    stage: "input",
-                    path: None,
-                    detail: serde_json::Value::String(error.to_string()),
-                }),
-            }
+            geometry(&input, out.as_ref(), pretty, carapace_areamesh::mesh_areas)
         }
+        Command::SubdivideShells { input, out, pretty } => geometry(
+            &input,
+            out.as_ref(),
+            pretty,
+            carapace_areamesh::subdivide_shells,
+        ),
         Command::Schema { building } => {
             if building {
                 emit(&schemars::schema_for!(BuildingSpec), true, None)?;

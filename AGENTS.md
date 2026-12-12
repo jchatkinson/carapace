@@ -19,16 +19,17 @@ Cargo workspace of six crates (plus `py/`):
 - `mesh2d/` (`carapace-mesh2d`): the 2D mesher (constrained Delaunay triangulation, refinement to a minimum angle
   and a size field, regions and holes, node maps). Plain Rust, independent of `carapace-core`. Plan, measurements and
   open items: `docs/mesh2d-plan.md`. Tests in `mesh2d/tests/`, benchmark in `mesh2d/examples/bench.rs`.
-- `areamesh/` (`carapace-areamesh`): meshing of 3D area objects into shells and division of members (`mesh_areas`),
-  taking over PySees' `autoMesh.ts`. Pure geometry in indices; no `carapace-core` dependency. Its `grid` method is
-  a port kept identical to the TypeScript: `areamesh/tests/fixtures/` were exported from PySees
+- `areamesh/` (`carapace-areamesh`): meshing of 3D area objects into shells and division of members (`mesh_areas`,
+  methods `grid`, `free` by mesh2d, `auto`), and re-meshing of shells (`subdivide_shells`). Pure geometry in indices;
+  no `carapace-core` dependency. `grid` and `subdivide_shells` are ports of PySees' `autoMesh.ts` and `meshShells.ts`
+  kept identical to them: `areamesh/tests/fixtures/` and `tests/shell_fixtures/` were exported from PySees
   (`areamesh/tests/export/README.md`). Plan: `docs/areamesh-plan.md`.
 - `wasm-bridge/` (`carapace-wasm`): only the wasm-bindgen boundary (`boundary.rs`) over `carapace-input` and
-  `mesh.rs` (`triangulate`, Triangle-style field names) over `carapace-mesh2d`, `areamesh.rs` (`meshAreas`) over
+  `mesh.rs` (`triangulate`, Triangle-style field names) over `carapace-mesh2d`, `areamesh.rs` (`meshAreas`, `subdivideShells`) over
   `carapace-areamesh`, plus the TypeScript smoke tests in
   `wasm-bridge/tests/`. Plan for native frontends:
   `docs/native-api-plan.md`.
-- `cli/` (`carapace-cli`): the `carapace` binary (`validate`, `run`, `schema`, `expand`, `mesh`, `mesh-areas`; JSON in, JSON out). See
+- `cli/` (`carapace-cli`): the `carapace` binary (`validate`, `run`, `schema`, `expand`, `mesh`, `mesh-areas`, `subdivide-shells`; JSON in, JSON out). See
   `docs/native-api.md`. Example models in `examples/models/`.
 - `py/` (`carapace-fe`): the Python package (PyO3 + maturin, its own Cargo workspace, excluded from `cargo test`). Its API follows OpenSeesPy; every deviation is listed in `docs/python-api.md` and must stay listed.
   Tests: `cd py && maturin develop && pytest tests`.

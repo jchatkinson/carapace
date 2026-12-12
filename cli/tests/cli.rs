@@ -305,3 +305,57 @@ fn mesh_areas_meshes_and_reports_errors() {
     assert_eq!(json["errors"][0]["stage"], "parse");
     assert_eq!(json["errors"][0]["path"], "areas[0]");
 }
+
+/// `subdivide-shells` divides a 4 x 2 quad 2 x 2 into four quads on five new nodes, each corner a valid point; a
+/// shell with five corners is an `input` error and a missing `mode` a `parse` error, both exit 1.
+#[test]
+fn subdivide_shells_meshes_and_reports_errors() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let write = |name: &str, json: serde_json::Value| {
+        let path = dir.join(name);
+        std::fs::write(&path, json.to_string()).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let request = |shell: Vec<u32>| {
+        serde_json::json!({
+            "points": [[0, 0, 0], [4, 0, 0], [4, 2, 0], [0, 2, 0]],
+            "shells": [shell],
+            "mode": "divide", "n": 2, "shape": "quad",
+            "tolerance": 4e-5, "mergeTolerance": 4e-6,
+        })
+    };
+    let (output, json) = run(&[
+        "subdivide-shells",
+        &write("subdivide_quad.json", request(vec![0, 1, 2, 3])),
+    ]);
+    assert!(output.status.success(), "{json}");
+    let mesh = &json["mesh"];
+    assert_eq!(mesh["nodes"].as_array().unwrap().len(), 5);
+    let elements = mesh["elements"].as_array().unwrap();
+    assert_eq!(elements.len(), 4);
+    for e in elements {
+        assert_eq!(e["shell"], 0);
+        assert!(e["corners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c.as_u64().unwrap() < 9));
+    }
+    assert_eq!(mesh["hanging"], 0);
+
+    let (output, json) = run(&[
+        "subdivide-shells",
+        &write("subdivide_bad.json", request(vec![0, 1, 2, 3, 0])),
+    ]);
+    assert!(!output.status.success());
+    assert_eq!(json["errors"][0]["stage"], "input");
+
+    let mut missing = request(vec![0, 1, 2, 3]);
+    missing.as_object_mut().unwrap().remove("mode");
+    let (output, json) = run(&[
+        "subdivide-shells",
+        &write("subdivide_missing.json", missing),
+    ]);
+    assert!(!output.status.success());
+    assert_eq!(json["errors"][0]["stage"], "parse");
+}
