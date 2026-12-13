@@ -480,3 +480,38 @@ fn errors() {
     ];
     assert!(msg(JoistFloor::new(base(), vec![one, crooked], vec![])).contains("straight"));
 }
+
+/// The takedown before a run: per support line and node on rigid supports, the reactions of the two unequal continuous spans; a
+/// support split into two lines meeting at a shared node gives each line its own half, the shared node counted on both.
+#[test]
+fn takedown_by_line() {
+    let coords = [
+        [0., 0., 0.],
+        [0., 1., 0.],
+        [4., 0., 0.],
+        [4., 0.5, 0.],
+        [4., 1., 0.],
+        [6., 0., 0.],
+        [6., 1., 0.],
+    ];
+    let l = layout(
+        &rect(6., 1.),
+        0.5,
+        JoistContinuity::Continuous,
+        FloorJoists::Elements,
+    );
+    let t =
+        JoistFloor::takedown(l.clone(), &coords, &[vec![0, 1], vec![2, 3, 4], vec![5, 6]]).unwrap();
+    for (line, want) in t.iter().zip([1.625, 4.125, 0.25]) {
+        close(line.iter().sum(), want, 6., "line total");
+    }
+    let t = JoistFloor::takedown(
+        l,
+        &coords,
+        &[vec![0, 1], vec![2, 3], vec![3, 4], vec![5, 6]],
+    )
+    .unwrap();
+    close(t[1].iter().sum(), 4.125 / 2., 6., "lower half");
+    close(t[2].iter().sum(), 4.125 / 2., 6., "upper half");
+    close(t.iter().flatten().sum(), 6., 6., "total");
+}

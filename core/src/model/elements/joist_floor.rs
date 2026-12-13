@@ -380,6 +380,52 @@ impl JoistFloor<Node3Id> {
             .collect::<Result<Vec<_>, _>>()?;
         Self::new(layout, lines, standing).map(|_| ())
     }
+
+    /// The floor's load on rigid supports per unit pressure, by support line: for each line of `supports` (indices into `coords`), the
+    /// downward force at each of its nodes. A node on several lines counts on each as its own, so every line's share is its own; the
+    /// joists are solved as in Static (standing nodes and stiffness don't matter on rigid supports). A takedown before a run.
+    pub fn takedown(
+        layout: JoistFloorLayout,
+        coords: &[[f64; 3]],
+        supports: &[Vec<u32>],
+    ) -> Result<Vec<Vec<f64>>, JoistFloorError> {
+        let mut keys = std::collections::HashMap::new();
+        let lines = supports
+            .iter()
+            .enumerate()
+            .map(|(li, l)| {
+                l.iter()
+                    .enumerate()
+                    .map(|(k, &i)| {
+                        let c = coords.get(i as usize).ok_or_else(|| {
+                            JoistFloorError(format!("node {i} is past the coordinates"))
+                        })?;
+                        let node = Node3Id::from(slotmap::KeyData::from_ffi(
+                            (1u64 << 32) | (2 * keys.len() as u64 + 1),
+                        ));
+                        keys.insert(node, (li, k));
+                        Ok(FloorNode { node, coords: *c })
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect::<Result<Vec<Vec<_>>, _>>()?;
+        let floor = Self::new(
+            JoistFloorLayout {
+                joists: FloorJoists::Static,
+                ..layout
+            },
+            lines,
+            Vec::new(),
+        )?;
+        let mut out: Vec<Vec<f64>> = supports.iter().map(|l| vec![0.; l.len()]).collect();
+        for c in &floor.chains {
+            for (a, v) in c.f.iter().enumerate() {
+                let (li, k) = keys[&floor.nodes[c.ext[a]]];
+                out[li][k] -= v;
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// Beam stiffness and downward-load equivalent (per unit `q`) in `[w, θ]` per end, `w` up.

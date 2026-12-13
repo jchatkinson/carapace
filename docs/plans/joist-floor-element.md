@@ -62,7 +62,7 @@ positive, summed over patterns × factors).
 reactions, max/min moment, max shear and max deflection. `local_force` is the force the element applies to each exterior node's
 vertical slot (`K u − p F`, upward positive). Wire: bulk recorder `quantity: "joists"` on `elementKind: "joistFloor"`,
 the joist count then per joist piece `[t, maxM, minM, maxV, maxW]`. Helpers for clients: `joist_lines` (wasm `joistLines`)
-and `JoistFloor::check` (wasm `checkJoistFloor`), so a client places standing nodes and reports problems before a run.
+`JoistFloor::check` (wasm `checkJoistFloor`) and `JoistFloor::takedown` (wasm `joistFloorTakedown`: each support line's share on rigid supports), so a client places standing nodes, reports problems and shows a takedown before a run.
 
 ## Not in this phase
 

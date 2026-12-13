@@ -74,3 +74,19 @@ fn invalid(kind: &str, reason: String) -> JsValue {
     })
     .unwrap_or_else(|_| JsValue::from_str(&reason))
 }
+
+/// A joist floor's load on rigid supports per unit pressure, by support line and node (see `JoistFloorCheck::takedown`); the floor's
+/// `standing` and `joists` are ignored. Errors as `checkJoistFloor` reports them.
+#[wasm_bindgen(js_name = joistFloorTakedown)]
+pub fn joist_floor_takedown(
+    input: Ts<carapace_input::input_v1::tables::JoistFloorCheck>,
+) -> Result<Ts<carapace_input::input_v1::tables::JoistTakedown>, JsValue> {
+    let invalid = |reason| invalid("invalidJoistFloor", reason);
+    let input: carapace_input::input_v1::tables::JoistFloorCheck = input
+        .to_rust()
+        .map_err(|e| invalid(format!("malformed JoistFloorCheck: {e}")))?;
+    let lines = input.takedown().map_err(invalid)?;
+    carapace_input::input_v1::tables::JoistTakedown { lines }
+        .into_ts()
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+}

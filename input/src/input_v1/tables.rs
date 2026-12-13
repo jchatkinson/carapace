@@ -849,6 +849,22 @@ impl JoistFloorCheck {
         carapace_core::model::JoistFloor::check(f.layout(), &self.coords, &f.supports, &f.standing)
             .map_err(|e| e.0)
     }
+    /// Each support line's share of the floor's load on rigid supports, per unit pressure (`JoistFloor::takedown`): the downward force
+    /// at each node of each `supports` line.
+    pub fn takedown(&self) -> Result<Vec<Vec<f64>>, String> {
+        let f = &self.floor;
+        carapace_core::model::JoistFloor::takedown(f.layout(), &self.coords, &f.supports)
+            .map_err(|e| e.0)
+    }
+}
+
+/// [`JoistFloorCheck::takedown`] for the wasm boundary: per support line, per node.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct JoistTakedown {
+    pub lines: Vec<Vec<f64>>,
 }
 
 impl JoistFloorSpec {
