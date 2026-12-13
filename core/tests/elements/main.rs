@@ -7,6 +7,7 @@ mod floor_transfer;
 mod floor_zone;
 mod force_beam;
 mod force_beam_loads;
+mod joist_floor;
 mod local_force;
 mod multi_node;
 mod releases_offsets;

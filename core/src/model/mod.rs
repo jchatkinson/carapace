@@ -16,18 +16,20 @@ mod transform;
 pub(crate) use domain::multiply_triplets;
 pub use domain::{Domain, Domain3};
 pub use elements::{
-    two_node_dofs, ChordDistribution, Diaphragm, DiaphragmBayResponse, DiaphragmLayout,
-    DiaphragmResponse, DispBeamColumn, DispBeamColumn3, DofMask, DofRef, ElasticBeamColumn,
-    ElasticBeamColumn3, Element, Element3, Element3Id, ElementForce, ElementId, ElementOps,
-    EmbeddedBar, EmbeddedBarHost, FloorZone, ForceBeamColumn, ForceBeamColumn3, Friction,
-    Friction3, GaussResponse, JointOffsets, NodeList, NodeView, Orientation, OrientationError,
-    Quad4, Quad4Formulation, ShearDeformation, Shell3, Shell4, ShellResponse, ShellT3,
-    ShellT3Integration, SpatialElementMatrix, SpatialElementVector, StudWall, StudWallError,
-    StudWallLayout, StudWallResponse, TangentSink, Tri3, Truss, Truss3, VectorSink,
-    WallAxialResponse, WallBaseResponse, WallBearing, WallChord, WallChordResponse, WallFloorBay,
-    WallHeaderResponse, WallHoldDownResponse, WallLoad, WallMemberResponse, WallOpening,
-    WallPierResponse, WallShearLaw, WallSheathing, WallStation, WallStud, ZeroLength, ZeroLength3,
-    ZeroLengthSection, ZeroLengthSection3, MAX_ELEMENT_NODES, STAGED_SCALE,
+    joist_lines, two_node_dofs, ChordDistribution, Diaphragm, DiaphragmBayResponse,
+    DiaphragmLayout, DiaphragmResponse, DispBeamColumn, DispBeamColumn3, DofMask, DofRef,
+    ElasticBeamColumn, ElasticBeamColumn3, Element, Element3, Element3Id, ElementForce, ElementId,
+    ElementOps, EmbeddedBar, EmbeddedBarHost, FloorJoists, FloorNode, FloorZone, ForceBeamColumn,
+    ForceBeamColumn3, Friction, Friction3, GaussResponse, JointOffsets, JoistContinuity,
+    JoistFloor, JoistFloorError, JoistFloorLayout, JoistFloorResponse, JoistLine, JoistResponse,
+    JoistStation, NodeList, NodeView, Orientation, OrientationError, Quad4, Quad4Formulation,
+    ShearDeformation, Shell3, Shell4, ShellResponse, ShellT3, ShellT3Integration,
+    SpatialElementMatrix, SpatialElementVector, StudWall, StudWallError, StudWallLayout,
+    StudWallResponse, TangentSink, Tri3, Truss, Truss3, VectorSink, WallAxialResponse,
+    WallBaseResponse, WallBearing, WallChord, WallChordResponse, WallFloorBay, WallHeaderResponse,
+    WallHoldDownResponse, WallLoad, WallMemberResponse, WallOpening, WallPierResponse,
+    WallShearLaw, WallSheathing, WallStation, WallStud, ZeroLength, ZeroLength3, ZeroLengthSection,
+    ZeroLengthSection3, MAX_ELEMENT_NODES, STAGED_SCALE,
 };
 pub use error::ModelError;
 pub use fiber_section::{Fiber, Fiber3, FiberSection, FiberSection3};

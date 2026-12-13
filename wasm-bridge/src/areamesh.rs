@@ -31,6 +31,37 @@ pub fn subdivide_shells(input: Ts<ShellMeshInput>) -> Result<Ts<ShellMeshOutput>
     out.into_ts().map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
+/// A joist floor's joist lines (see `JoistFloorSpec::joist_lines`), for placing walls that stand on it; an invalid floor
+/// throws `{ kind: "invalidJoistFloor", reason }`.
+#[wasm_bindgen(js_name = joistLines)]
+pub fn joist_lines(
+    spec: Ts<carapace_input::input_v1::tables::JoistFloorSpec>,
+) -> Result<Ts<carapace_input::input_v1::tables::JoistLinesSpec>, JsValue> {
+    let invalid = |reason| invalid("invalidJoistFloor", reason);
+    let spec: carapace_input::input_v1::tables::JoistFloorSpec = spec
+        .to_rust()
+        .map_err(|e| invalid(format!("malformed JoistFloorSpec: {e}")))?;
+    let lines = spec.joist_lines().map_err(invalid)?;
+    carapace_input::input_v1::tables::JoistLinesSpec { lines }
+        .into_ts()
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Checks a joist floor as decoding would (see `JoistFloorCheck::check`): `undefined` when it builds, else the reason.
+#[wasm_bindgen(js_name = checkJoistFloor)]
+pub fn check_joist_floor(
+    input: Ts<carapace_input::input_v1::tables::JoistFloorCheck>,
+) -> Result<Option<String>, JsValue> {
+    let input: carapace_input::input_v1::tables::JoistFloorCheck =
+        input.to_rust().map_err(|e| {
+            invalid(
+                "invalidJoistFloor",
+                format!("malformed JoistFloorCheck: {e}"),
+            )
+        })?;
+    Ok(input.check().err())
+}
+
 fn invalid(kind: &str, reason: String) -> JsValue {
     #[derive(serde::Serialize)]
     struct Detail<'a> {

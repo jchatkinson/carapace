@@ -1080,6 +1080,7 @@
     }
   ],
   "diaphragms": [],
+  "joistFloors": [],
   "floorLoads": [],
   "rigidDiaphragms": {
     "retained": [

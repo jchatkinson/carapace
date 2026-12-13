@@ -275,6 +275,15 @@ pub trait ElementOps<const NDIM: usize, const NDOF: usize, NId: NodeKey>: Send +
         None
     }
 
+    /// A joist floor's response under its effective (pattern-summed) load.
+    fn joist_floor_response(
+        &self,
+        _nodes: &NodeView<'_, NDIM, NDOF, NId>,
+        _load: Option<&Self::Load>,
+    ) -> Option<super::JoistFloorResponse> {
+        None
+    }
+
     /// The node DOF slots this element stiffens (the same for each node).
     /// Must cover every slot on which `assemble_tangent` can produce a
     /// nonzero stiffness or resistance: a slot outside the mask that no

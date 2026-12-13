@@ -789,6 +789,117 @@ pub struct DiaphragmSpec {
     pub layout: DiaphragmLayoutSpec,
 }
 
+/// A one-way joist floor (`core::JoistFloor`, 3D): a plan outline framed by joists at `angle` (degrees from the first plan
+/// axis) and `spacing`, bearing on `supports` (each a list of node rows in order along a straight line at `level`) and, with
+/// `joists: elements`, carrying the `standing` nodes (each on a joist line). `up` is the vertical axis (0, 1, 2); the plan
+/// axes are the next two, cyclically. Loads: `floorPressure` element loads (force per area, downward positive).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct JoistFloorSpec {
+    pub up: u8,
+    pub outline: Vec<[f64; 2]>,
+    pub level: f64,
+    pub angle: f64,
+    pub spacing: f64,
+    /// Joist EI per joist; required for `elements`, optional (deflections only) for `static`.
+    pub ei: f64,
+    pub continuity: FloorContinuitySpec,
+    pub joists: FloorJoistsSpec,
+    pub supports: Vec<Vec<u32>>,
+    #[serde(default)]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub standing: Vec<u32>,
+}
+
+/// A joist line of a floor (`joist_lines`): its offset `t` across the joists and its pieces' end points in plan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct JoistLineSpec {
+    pub t: f64,
+    pub pieces: Vec<[[f64; 2]; 2]>,
+}
+
+/// `JoistFloorSpec::joist_lines`' result as one object (for wasm).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct JoistLinesSpec {
+    pub lines: Vec<JoistLineSpec>,
+}
+
+/// A joist floor to check before a run (`JoistFloorSpec::check`): the row, with `supports` and `standing` indexing `coords`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct JoistFloorCheck {
+    pub floor: JoistFloorSpec,
+    pub coords: Vec<[f64; 3]>,
+}
+
+impl JoistFloorCheck {
+    /// Builds the element as decoding would, with `coords` for the node rows: `Err` with the reason a decode would give.
+    pub fn check(&self) -> Result<(), String> {
+        let f = &self.floor;
+        carapace_core::model::JoistFloor::check(f.layout(), &self.coords, &f.supports, &f.standing)
+            .map_err(|e| e.0)
+    }
+}
+
+impl JoistFloorSpec {
+    pub fn layout(&self) -> carapace_core::model::JoistFloorLayout {
+        carapace_core::model::JoistFloorLayout {
+            up: self.up as usize,
+            outline: self.outline.clone(),
+            level: self.level,
+            angle: self.angle,
+            spacing: self.spacing,
+            ei: self.ei,
+            continuity: self.continuity.to_core_joists(),
+            joists: match self.joists {
+                FloorJoistsSpec::Static => carapace_core::model::FloorJoists::Static,
+                FloorJoistsSpec::Elements => carapace_core::model::FloorJoists::Elements,
+            },
+        }
+    }
+    /// The floor's joist lines, as the element lays them out (supports and standing nodes are not needed). Place walls
+    /// standing on the floor, and split beams it bears on, at these lines.
+    pub fn joist_lines(&self) -> Result<Vec<JoistLineSpec>, String> {
+        let layout = carapace_core::model::JoistFloorLayout {
+            ei: self.ei.max(0.),
+            joists: carapace_core::model::FloorJoists::Static,
+            ..self.layout()
+        };
+        carapace_core::model::joist_lines(&layout)
+            .map(|lines| {
+                lines
+                    .into_iter()
+                    .map(|l| JoistLineSpec {
+                        t: l.t,
+                        pieces: l.pieces,
+                    })
+                    .collect()
+            })
+            .map_err(|e| e.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum FloorJoistsSpec {
+    /// Supports treated as rigid: reactions as loads, no stiffness.
+    Static,
+    /// The joists' condensed stiffness joins the model.
+    Elements,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -878,10 +989,11 @@ pub enum ElementKind {
     EmbeddedBar,
     StudWall,
     Diaphragm,
+    JoistFloor,
 }
 
 impl ElementKind {
-    pub const ALL: [ElementKind; 17] = [
+    pub const ALL: [ElementKind; 18] = [
         ElementKind::Truss,
         ElementKind::ElasticBeamColumn2d,
         ElementKind::ElasticBeamColumn3d,
@@ -899,6 +1011,7 @@ impl ElementKind {
         ElementKind::EmbeddedBar,
         ElementKind::StudWall,
         ElementKind::Diaphragm,
+        ElementKind::JoistFloor,
     ];
 
     /// The kind's table name as `DecodeError`s report it (snake_case).
@@ -921,6 +1034,7 @@ impl ElementKind {
             ElementKind::EmbeddedBar => "embedded_bars",
             ElementKind::StudWall => "stud_walls",
             ElementKind::Diaphragm => "diaphragms",
+            ElementKind::JoistFloor => "joist_floors",
         }
     }
 
@@ -942,7 +1056,7 @@ impl ElementKind {
             | ElementKind::ShellT3
             | ElementKind::Shell4 => Some(3),
             ElementKind::StudWall => None,
-            ElementKind::Diaphragm => Some(3),
+            ElementKind::Diaphragm | ElementKind::JoistFloor => Some(3),
         }
     }
 
@@ -1044,6 +1158,8 @@ pub enum ElementLoadSpec {
     /// pattern on one wall form one load case of that wall, scaled by the pattern's factor; they must share a
     /// `stage`.
     WallLoad { load: WallLoadSpec },
+    /// A floor load on a joist floor: force per plan area, downward positive (`joistFloors` rows only).
+    FloorPressure { pressure: f64 },
 }
 
 /// Identity multi-point constraints (`core::Domain::equal_dof`'s doc

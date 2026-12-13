@@ -615,6 +615,10 @@ pub enum BulkQuantity {
     /// full-height stud, jack and cripple in that order (a jack's or cripple's `bottom` and `top` are its one force).
     /// `3 + 3 · members` components; every row must have as many members (record one wall per recorder otherwise).
     MemberForce,
+    /// `elements` with `elementKind: joistFloor` only: the joist count, then one `[t, maxMoment, minMoment, maxShear,
+    /// maxDeflection]` per joist piece (`JoistFloorResponse`; moments sagging positive, deflection downward relative to the
+    /// supports). `1 + 5 · joists` components; record one floor per recorder unless they have as many joists.
+    Joists,
 }
 
 /// What a [`RecorderSpec::EmbeddedBar`] reads.

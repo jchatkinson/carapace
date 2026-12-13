@@ -246,6 +246,12 @@ impl WallLoadSpec {
 }
 
 impl FloorContinuitySpec {
+    pub fn to_core_joists(self) -> carapace_core::model::JoistContinuity {
+        match self {
+            Self::Simple => carapace_core::model::JoistContinuity::Simple,
+            Self::Continuous => carapace_core::model::JoistContinuity::Continuous,
+        }
+    }
     pub fn to_core(self) -> FloorContinuity {
         match self {
             Self::Simple => FloorContinuity::Simple,

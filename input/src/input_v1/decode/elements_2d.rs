@@ -37,6 +37,7 @@ const NDM: u8 = 2;
 pub(super) fn decode(input: CarapaceInputV1) -> Result<Session2, DecodeError> {
     reject_tables(&[
         ("diaphragms", input.diaphragms.is_empty()),
+        ("joist_floors", input.joist_floors.is_empty()),
         (
             "elastic_beam_columns_3d",
             input.elastic_beam_columns_3d.node_i.is_empty(),
@@ -273,7 +274,8 @@ pub(super) fn decode(input: CarapaceInputV1) -> Result<Session2, DecodeError> {
                 }
                 ElementLoadSpec::ShellPressure { .. }
                 | ElementLoadSpec::ShellBody { .. }
-                | ElementLoadSpec::WallLoad { .. } => return None,
+                | ElementLoadSpec::WallLoad { .. }
+                | ElementLoadSpec::FloorPressure { .. } => return None,
             })
         },
         |case| ElementLoad {

@@ -348,6 +348,18 @@ where
         self.elements.get(id)?.diaphragm_response(&self.node_view())
     }
 
+    /// A joist floor's per-joist response, with every pattern's floor pressure on it at `pseudo_time` (`None` for other kinds).
+    pub fn element_joist_floor_response(
+        &self,
+        id: E::Id,
+        pseudo_time: f64,
+    ) -> Option<crate::model::JoistFloorResponse> {
+        let element = self.elements.get(id)?;
+        let active = active_element_patterns(self.load_patterns.values(), pseudo_time);
+        let load = effective_element_load(&active, id);
+        element.joist_floor_response(&self.node_view(), load.as_ref())
+    }
+
     /// Component `component` of the load `id` carries at `pseudo_time` — every
     /// pattern's load on it, scaled by that pattern's factor (frozen patterns
     /// at their frozen value), summed; `0.0` for an unloaded element. Local

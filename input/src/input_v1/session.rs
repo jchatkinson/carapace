@@ -366,6 +366,25 @@ fn append_bulk_values<const NDIM: usize, const NDOF: usize, NId, E>(
                 }
             }
         }
+        BulkSource::Joists => {
+            for &element in &bulk.elements {
+                match domain.element_joist_floor_response(element, progress) {
+                    Some(r) if 1 + 5 * r.joists.len() == bulk.components as usize => {
+                        out.push(r.joists.len() as f64);
+                        for j in &r.joists {
+                            out.extend([
+                                j.t,
+                                j.max_moment,
+                                j.min_moment,
+                                j.max_shear,
+                                j.max_deflection,
+                            ]);
+                        }
+                    }
+                    _ => nan_frame(out),
+                }
+            }
+        }
         BulkSource::Load => {
             for &element in &bulk.elements {
                 for component in 0..bulk.components as usize {
@@ -811,6 +830,8 @@ pub(super) enum BulkSource {
     Load,
     /// Stud-wall framing members (`BulkQuantity::MemberForce`).
     WallMembers,
+    /// Joist floor joists (`BulkQuantity::Joists`).
+    Joists,
 }
 
 impl<NId, EId> ResolvedBulk<NId, EId> {

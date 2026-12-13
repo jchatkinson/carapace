@@ -3,9 +3,9 @@
 
 use carapace_core::model::{
     Axis3, Diaphragm, DiaphragmLayout, DispBeamColumn3, Domain3, ElasticBeamColumn3, Element3,
-    Element3Id, ElementLoad3, Fiber3, FiberSection3, ForceBeamColumn3, Friction3, GeomTransf3,
-    Material, Node3Id, Shell3, Shell4, ShellModifiers, ShellSection, ShellT3, ShellT3Integration,
-    StudWall, Truss3, WallLoad, ZeroLength3, ZeroLengthSection3,
+    Element3Id, ElementLoad3, Fiber3, FiberSection3, FloorNode, ForceBeamColumn3, Friction3,
+    GeomTransf3, JoistFloor, Material, Node3Id, Shell3, Shell4, ShellModifiers, ShellSection,
+    ShellT3, ShellT3Integration, StudWall, Truss3, WallLoad, ZeroLength3, ZeroLengthSection3,
 };
 
 use super::shared::{
@@ -234,6 +234,10 @@ pub(super) fn decode(input: CarapaceInputV1) -> Result<Session3, DecodeError> {
         ElementKind::Diaphragm,
         decode_diaphragms(&mut domain, &input.diaphragms, &node_at)?,
     );
+    elements.set(
+        ElementKind::JoistFloor,
+        decode_joist_floors(&mut domain, &input.joist_floors, &input.nodes, &node_at)?,
+    );
 
     drop(node_at); // the opaque closure type keeps `node_ids` borrowed until dropped
     finish(
@@ -250,6 +254,7 @@ pub(super) fn decode(input: CarapaceInputV1) -> Result<Session3, DecodeError> {
             }
             ElementLoadSpec::ShellPressure { pressure } => Some(ElementLoad3::pressure(pressure)),
             ElementLoadSpec::ShellBody { bx, by, bz } => Some(ElementLoad3::body(bx, by, bz)),
+            ElementLoadSpec::FloorPressure { pressure } => Some(ElementLoad3::pressure(pressure)),
             _ => None,
         },
         |case| ElementLoad3 {
@@ -308,6 +313,51 @@ fn decode_diaphragms(
             reason,
         })?;
         out.push(d.add_element(Element3::Diaphragm(e)));
+    }
+    Ok(out)
+}
+
+fn decode_joist_floors(
+    d: &mut Domain3,
+    t: &[crate::input_v1::tables::JoistFloorSpec],
+    node_table: &NodeTable,
+    node: &impl Fn(u32, &'static str) -> Result<Node3Id, DecodeError>,
+) -> Result<Vec<Element3Id>, DecodeError> {
+    let mut out = Vec::with_capacity(t.len());
+    for (i, r) in t.iter().enumerate() {
+        let floor_node = |x: u32| -> Result<FloorNode<Node3Id>, DecodeError> {
+            let id = node(x, "joist_floors")?;
+            let k = 3 * x as usize;
+            let coords = [
+                node_table.coords[k],
+                node_table.coords[k + 1],
+                node_table.coords[k + 2],
+            ];
+            Ok(FloorNode { node: id, coords })
+        };
+        let supports = r
+            .supports
+            .iter()
+            .map(|line| {
+                line.iter()
+                    .map(|&x| floor_node(x))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let standing = r
+            .standing
+            .iter()
+            .map(|&x| floor_node(x))
+            .collect::<Result<Vec<_>, _>>()?;
+        let layout = r.layout();
+        let e = JoistFloor::new(layout, supports, standing).map_err(|e| {
+            DecodeError::InvalidMacroElement {
+                table: "joist_floors",
+                row: i as u32,
+                reason: e.0,
+            }
+        })?;
+        out.push(d.add_element(Element3::JoistFloor(e)));
     }
     Ok(out)
 }

@@ -158,6 +158,9 @@ pub struct CarapaceInputV1 {
     pub diaphragms: Vec<DiaphragmSpec>,
     #[serde(default)]
     #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub joist_floors: Vec<tables::JoistFloorSpec>,
+    #[serde(default)]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
     pub floor_loads: Vec<tables::FloorTransferSpec>,
     #[serde(default)]
     #[cfg_attr(feature = "tsify", tsify(optional))]
