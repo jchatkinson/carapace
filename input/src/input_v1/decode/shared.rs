@@ -951,6 +951,7 @@ where
                 kind.is_shell()
             }
             ElementLoadSpec::WallLoad { .. } => matches!(kind, ElementKind::StudWall),
+            ElementLoadSpec::FloorPressure { .. } => matches!(kind, ElementKind::JoistFloor),
         };
         if !carried {
             return Err(DecodeError::UnsupportedElementLoad {
@@ -1230,6 +1231,38 @@ where
                         return Err(not_applicable(
                             "elementKind names the table of table: elements, and only of it",
                         ));
+                    }
+                    if quantity == BulkQuantity::Joists {
+                        if table != BulkTable::Elements || element_kind != Some(ElementKind::JoistFloor) {
+                            return Err(not_applicable(
+                                "joists belongs to the elements table of joist floors, and only to it",
+                            ));
+                        }
+                        let ids = pick_rows(elements.all(ElementKind::JoistFloor, ndm)?, rows)
+                            .ok_or(not_applicable("a row is past the end of the table"))?;
+                        let width = |id| domain.element_joist_floor_response(id, 0.).map(|r| crate::input_v1::session::joist_columns(&r));
+                        let Some(&first) = ids.first() else {
+                            return Err(not_applicable("the table is empty"));
+                        };
+                        let components = width(first).ok_or(not_applicable("joists needs a joist floor"))?;
+                        if ids.iter().any(|&id| width(id) != Some(components)) {
+                            return Err(not_applicable(
+                                "joists rows must have as many joist segments (record one floor per recorder)",
+                            ));
+                        }
+                        bulks.push(ResolvedBulk {
+                            recorder_index: index,
+                            elements: ids,
+                            nodes: Vec::new(),
+                            points: 1,
+                            components: components as u32,
+                            quantity,
+                            source: BulkSource::Joists,
+                            emitted: 0,
+                        });
+                        return Ok(ResolvedRecorder::Bulk {
+                            bulk: bulks.len() as u32 - 1,
+                        });
                     }
                     if quantity == BulkQuantity::MemberForce {
                         if table != BulkTable::Elements || element_kind != Some(ElementKind::StudWall) {

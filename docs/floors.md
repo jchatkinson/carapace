@@ -46,6 +46,11 @@ bay's `gamma` and shear flow `q` (zero over an opening) and the rim force per ba
 
 ## 2. Gravity: one-way joist transfer
 
+For a whole floor of any plan shape, at any joist angle, bearing on walls and beams (and, with stiffness, carrying walls
+that stand on the joists), use the `JoistFloor` element (`joistFloors` rows; plan in
+[plans/joist-floor-element.md](plans/joist-floor-element.md), tests in `core/tests/elements/joist_floor.rs`). The
+`transfer_floor` statics below remain for rectangular floors on square walls (`floorLoads`, the building expansion).
+
 `model::transfer_floor` sends one-way joist-floor gravity loads to bearing lines using hand-calculation
 reactions. It creates no floor element and does not use support stiffness. Define a rectangular `FloorBounds`
 in span-aligned `(s, t)` coordinates, list the bearing lines as `FloorSupport`s, then provide `FloorLoad`s, each with a `slot` (a
