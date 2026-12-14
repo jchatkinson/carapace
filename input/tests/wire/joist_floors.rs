@@ -72,13 +72,30 @@ fn two_unequal_spans_over_the_wire() {
                 f[k]
             );
         }
-        assert_eq!(bulk[0], 3.); // lines at t = 0, 0.5, 1
-        assert_eq!(bulk.len(), 1 + 5 * 3);
-        // Joist at t = 0 (band 0.25): w = 0.5 per length; M over x = 4 is −w (64 + 8) / 48 = −0.75.
+        // Lines at t = 0, 0.5, 1, each over x = 0..4..6 in two segments: per piece [maxM, minM, maxV, maxW], then [M, V, q] per
+        // segment.
+        assert_eq!(bulk.len(), 3 * (4 + 2 * 3));
+        // Joist at t = 0 (band 0.25): w = 0.5 per length; M over x = 4 is −w (64 + 8) / 48 = −0.75, the second segment's start.
         assert!(
-            (bulk[3] - -0.75).abs() < 1e-9,
+            (bulk[1] - -0.75).abs() < 1e-9,
             "{joists}: min moment {}",
-            bulk[3]
+            bulk[1]
+        );
+        let seg = &bulk[4..];
+        let (m1, v0, q) = (seg[3], seg[1], seg[2]);
+        assert!(
+            (m1 - -0.75).abs() < 1e-9,
+            "{joists}: moment over the support {m1}"
+        );
+        assert!((q - 0.5).abs() < 1e-12, "{joists}: q {q}");
+        assert!(
+            seg[0].abs() < 1e-9,
+            "{joists}: no moment at the end support"
+        );
+        // The first segment's moment at its far end, from its start values, is the second's start.
+        assert!(
+            (seg[0] + v0 * 4. - q * 16. / 2. - m1).abs() < 1e-9,
+            "{joists}: M along the segment"
         );
     }
 }

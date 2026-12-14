@@ -515,3 +515,67 @@ fn takedown_by_line() {
     close(t[2].iter().sum(), 4.125 / 2., 6., "upper half");
     close(t.iter().flatten().sum(), 6., 6., "total");
 }
+
+#[test]
+fn framing_for_export() {
+    // Three supports across a 6 × 1 floor (x = 0, 4, 6), simple joists at 0.5: each piece hinges at the middle support.
+    let coords = [
+        [0., 0., 0.],
+        [0., 1., 0.],
+        [4., 0., 0.],
+        [4., 1., 0.],
+        [6., 0., 0.],
+        [6., 1., 0.],
+        [2., 0.5, 0.],
+    ];
+    let supports = [vec![0, 1], vec![2, 3], vec![4, 5]];
+    let simple = layout(
+        &rect(6., 1.),
+        0.5,
+        JoistContinuity::Simple,
+        FloorJoists::Static,
+    );
+    let f = JoistFloor::framing_of(simple, &coords, &supports, &[]).unwrap();
+    assert_eq!(f.len(), 3);
+    let mut load = 0.;
+    for p in &f {
+        assert_eq!(p.chains.len(), 2, "hinged at the middle support");
+        let (a, b) = (&p.chains[0], &p.chains[1]);
+        assert_eq!(
+            (a.s[0], *a.s.last().unwrap(), b.s[0], *b.s.last().unwrap()),
+            (0., 4., 4., 6.)
+        );
+        assert_eq!(
+            (
+                a.bears[0].clone(),
+                a.bears.last().unwrap().clone(),
+                b.bears.last().unwrap().clone()
+            ),
+            (vec![0], vec![1], vec![2])
+        );
+        assert_eq!(a.xy[0], [0., p.t]);
+        for c in &p.chains {
+            assert!(c.standing.iter().all(Option::is_none));
+            load +=
+                c.q.iter()
+                    .zip(c.s.windows(2))
+                    .map(|(q, s)| q * (s[1] - s[0]))
+                    .sum::<f64>();
+        }
+    }
+    close(load, 6., 9., "the floor's whole load per unit pressure");
+    close(f[1].chains[0].q[0], 0.5, 9., "an interior joist's width");
+    close(f[0].chains[0].q[0], 0.25, 9., "an edge joist's width");
+    // A wall standing on the middle joist (Elements): a station there, naming the standing node.
+    let elements = layout(
+        &rect(6., 1.),
+        0.5,
+        JoistContinuity::Continuous,
+        FloorJoists::Elements,
+    );
+    let f = JoistFloor::framing_of(elements, &coords, &supports, &[6]).unwrap();
+    let c = &f[1].chains[0];
+    assert_eq!(f[1].chains.len(), 1, "continuous");
+    let k = c.s.iter().position(|s| (s - 2.).abs() < 1e-12).unwrap();
+    assert_eq!((c.standing[k], c.bears[k].len()), (Some(0), 0));
+}

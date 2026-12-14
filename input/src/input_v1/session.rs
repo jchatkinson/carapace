@@ -369,16 +369,12 @@ fn append_bulk_values<const NDIM: usize, const NDOF: usize, NId, E>(
         BulkSource::Joists => {
             for &element in &bulk.elements {
                 match domain.element_joist_floor_response(element, progress) {
-                    Some(r) if 1 + 5 * r.joists.len() == bulk.components as usize => {
-                        out.push(r.joists.len() as f64);
+                    Some(r) if joist_columns(&r) == bulk.components as usize => {
                         for j in &r.joists {
-                            out.extend([
-                                j.t,
-                                j.max_moment,
-                                j.min_moment,
-                                j.max_shear,
-                                j.max_deflection,
-                            ]);
+                            out.extend([j.max_moment, j.min_moment, j.max_shear, j.max_deflection]);
+                            for g in &j.segments {
+                                out.extend([g.moment, g.shear, g.q]);
+                            }
                         }
                     }
                     _ => nan_frame(out),
@@ -2040,3 +2036,9 @@ pub(crate) type LoadedModel<const NDIM: usize, const NDOF: usize, NId, E> = (
     Vec<NId>,
     HashMap<<E as ElementOps<NDIM, NDOF, NId>>::Id, (ElementKind, u32)>,
 );
+
+/// The `joists` recorder's columns for a floor: per joist piece `[maxMoment, minMoment, maxShear, maxDeflection]`, then
+/// `[moment, shear, q]` per segment.
+pub(crate) fn joist_columns(r: &carapace_core::model::JoistFloorResponse) -> usize {
+    r.joists.iter().map(|j| 4 + 3 * j.segments.len()).sum()
+}

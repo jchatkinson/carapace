@@ -90,3 +90,20 @@ pub fn joist_floor_takedown(
         .into_ts()
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
+
+/// A joist floor's joists as the element frames them (see `JoistFloorCheck::framing`): per piece, its chains' stations, what each
+/// bears on and each segment's load per unit pressure, for writing the joists out as beams. Errors as `checkJoistFloor` reports them.
+#[wasm_bindgen(js_name = joistFloorFraming)]
+pub fn joist_floor_framing(
+    input: Ts<carapace_input::input_v1::tables::JoistFloorCheck>,
+) -> Result<Ts<carapace_input::input_v1::tables::JoistFraming>, JsValue> {
+    let invalid = |reason| invalid("invalidJoistFloor", reason);
+    let input: carapace_input::input_v1::tables::JoistFloorCheck = input
+        .to_rust()
+        .map_err(|e| invalid(format!("malformed JoistFloorCheck: {e}")))?;
+    input
+        .framing()
+        .map_err(invalid)?
+        .into_ts()
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+}

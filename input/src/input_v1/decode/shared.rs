@@ -1240,14 +1240,14 @@ where
                         }
                         let ids = pick_rows(elements.all(ElementKind::JoistFloor, ndm)?, rows)
                             .ok_or(not_applicable("a row is past the end of the table"))?;
-                        let width = |id| domain.element_joist_floor_response(id, 0.).map(|r| 1 + 5 * r.joists.len());
+                        let width = |id| domain.element_joist_floor_response(id, 0.).map(|r| crate::input_v1::session::joist_columns(&r));
                         let Some(&first) = ids.first() else {
                             return Err(not_applicable("the table is empty"));
                         };
                         let components = width(first).ok_or(not_applicable("joists needs a joist floor"))?;
                         if ids.iter().any(|&id| width(id) != Some(components)) {
                             return Err(not_applicable(
-                                "joists rows must have as many joists (record one floor per recorder)",
+                                "joists rows must have as many joist segments (record one floor per recorder)",
                             ));
                         }
                         bulks.push(ResolvedBulk {

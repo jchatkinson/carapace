@@ -82,6 +82,9 @@ pub struct JoistResponse {
     pub s1: f64,
     /// Station values in order.
     pub stations: Vec<JoistStation>,
+    /// Each segment between stations (chains in order, a hinge's two sides apart): its moment and shear at its start and its load,
+    /// from which the moment along it is `M(x) = moment + shear·x − q x²/2` and the shear `shear − q x`.
+    pub segments: Vec<JoistSegment>,
     /// Each support crossing `(s, force)`: the downward force the joist puts on its support(s) there.
     pub reactions: Vec<(f64, f64)>,
     pub max_moment: f64,
@@ -89,6 +92,18 @@ pub struct JoistResponse {
     /// Largest shear magnitude.
     pub max_shear: f64,
     /// Largest downward deflection relative to the supports (between two supports: their chord; an overhang: its support).
+    pub max_deflection: f64,
+}
+
+/// A joist segment: its extent `[s0, s1]`, moment (sagging positive) and shear just right of `s0`, downward load per length `q`, and
+/// its largest downward deflection relative to the supports.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct JoistSegment {
+    pub s0: f64,
+    pub s1: f64,
+    pub moment: f64,
+    pub shear: f64,
+    pub q: f64,
     pub max_deflection: f64,
 }
 
@@ -104,6 +119,28 @@ pub struct JoistStation {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct JoistFloorResponse {
     pub joists: Vec<JoistResponse>,
+}
+
+/// A joist piece as the element frames it ([`JoistFloor::framing`]), for a client writing the joists out as beams: its line `t` and
+/// extent, and its chains (split at hinges, each sharing its end station with the next).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct JoistPieceFraming {
+    pub t: f64,
+    pub s0: f64,
+    pub s1: f64,
+    pub chains: Vec<JoistChainFraming>,
+}
+
+/// One chain's stations: position along the joist `s`, plan point `xy`, the support lines it bears on there (indices into the
+/// floor's `supports`; empty between supports) or the standing node there (index into `standing`); and each segment's downward load
+/// per unit pressure `q` (force per length: the joist's tributary width).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct JoistChainFraming {
+    pub s: Vec<f64>,
+    pub xy: Vec<[f64; 2]>,
+    pub bears: Vec<Vec<usize>>,
+    pub standing: Vec<Option<usize>>,
+    pub q: Vec<f64>,
 }
 
 type P2 = [f64; 2];
@@ -261,6 +298,8 @@ pub fn joist_lines(layout: &JoistFloorLayout) -> Result<Vec<JoistLine>, JoistFlo
 
 /// A support line in the floor frame: its nodes (exterior indices) at `xs` along it from `a`.
 struct Line {
+    /// Its index in the floor's `supports`.
+    index: usize,
     a: P2,
     len: f64,
     /// t gained per unit length; ds/dt.
@@ -330,6 +369,10 @@ struct Chain {
     zu: DMatrix<f64>,
     /// Downward load per unit pressure per segment (force / length).
     q: Vec<f64>,
+    /// Per station: its plan point, the support lines (`supports` indices) it bears on, its standing node (`standing` index).
+    xy: Vec<P2>,
+    bears: Vec<Vec<usize>>,
+    standing: Vec<Option<usize>>,
 }
 
 #[derive(Debug, Clone)]
@@ -352,13 +395,13 @@ pub struct JoistFloor<K: NodeKey = Node3Id> {
 }
 
 impl JoistFloor<Node3Id> {
-    /// Checks a floor from coordinates alone, as [`JoistFloor::new`] would build it: `supports` and `standing` index `coords`.
-    pub fn check(
+    /// The element from coordinates alone: `supports` and `standing` index `coords`, each index its own node.
+    fn from_indices(
         layout: JoistFloorLayout,
         coords: &[[f64; 3]],
         supports: &[Vec<u32>],
         standing: &[u32],
-    ) -> Result<(), JoistFloorError> {
+    ) -> Result<Self, JoistFloorError> {
         let node = |i: u32| -> Result<FloorNode<Node3Id>, JoistFloorError> {
             let c = coords
                 .get(i as usize)
@@ -378,7 +421,28 @@ impl JoistFloor<Node3Id> {
             .iter()
             .map(|&i| node(i))
             .collect::<Result<Vec<_>, _>>()?;
-        Self::new(layout, lines, standing).map(|_| ())
+        Self::new(layout, lines, standing)
+    }
+
+    /// Checks a floor from coordinates alone, as [`JoistFloor::new`] would build it: `supports` and `standing` index `coords`.
+    pub fn check(
+        layout: JoistFloorLayout,
+        coords: &[[f64; 3]],
+        supports: &[Vec<u32>],
+        standing: &[u32],
+    ) -> Result<(), JoistFloorError> {
+        Self::from_indices(layout, coords, supports, standing).map(|_| ())
+    }
+
+    /// The floor's joists as it frames them (see [`JoistPieceFraming`]), from coordinates as [`JoistFloor::check`] takes them: for a
+    /// client that writes the joists out as beams (an export to a program without this element).
+    pub fn framing_of(
+        layout: JoistFloorLayout,
+        coords: &[[f64; 3]],
+        supports: &[Vec<u32>],
+        standing: &[u32],
+    ) -> Result<Vec<JoistPieceFraming>, JoistFloorError> {
+        Ok(Self::from_indices(layout, coords, supports, standing)?.framing())
     }
 
     /// The floor's load on rigid supports per unit pressure, by support line: for each line of `supports` (indices into `coords`), the
@@ -516,6 +580,7 @@ impl<K: NodeKey> JoistFloor<K> {
             }
             let along = dir[0];
             lines.push(Line {
+                index: li,
                 a,
                 len,
                 across,
@@ -529,7 +594,7 @@ impl<K: NodeKey> JoistFloor<K> {
                 nodes: xs,
             });
         }
-        let mut stand: Vec<(usize, P2, bool)> = Vec::new();
+        let mut stand: Vec<(usize, P2, bool)> = Vec::new(); // exterior index, (s, t), used; in `standing` order
         for n in &standing {
             if layout.joists == FloorJoists::Static {
                 return err("standing nodes need Elements joists (Static joists have no stiffness to stand on)");
@@ -607,14 +672,14 @@ impl<K: NodeKey> JoistFloor<K> {
                         .flat_map(|b| [b.1, b.2])
                         .filter(|s| *s > s0 + tol && *s < s1 - tol),
                 );
-                let mut standing_at: Vec<(f64, usize)> = Vec::new();
-                for (i, p, used) in stand.iter_mut() {
+                let mut standing_at: Vec<(f64, usize, usize)> = Vec::new();
+                for (j, (i, p, used)) in stand.iter_mut().enumerate() {
                     if (p[1] - t).abs() <= tol && p[0] >= s0 - tol && p[0] <= s1 + tol && !*used {
                         if levels.iter().any(|l| (l - p[0]).abs() <= tol) {
                             return err("a standing node is over a support crossing; connect it to the support instead");
                         }
                         *used = true;
-                        standing_at.push((p[0].clamp(s0, s1), *i));
+                        standing_at.push((p[0].clamp(s0, s1), *i, j));
                         stations.push(p[0].clamp(s0, s1));
                     }
                 }
@@ -651,6 +716,23 @@ impl<K: NodeKey> JoistFloor<K> {
                         .find(|x| (x.0 - s).abs() <= tol)
                         .map(|x| vec![(x.1, 1.)])
                 };
+                // What each station stands for, for `framing`.
+                let bears_at = |s: f64| -> Vec<usize> {
+                    let mut v: Vec<usize> = bear
+                        .iter()
+                        .filter(|b| (b.0 - s).abs() <= tol)
+                        .map(|b| lines[b.1].index)
+                        .collect();
+                    v.sort_unstable();
+                    v.dedup();
+                    v
+                };
+                let standing_of = |s: f64| {
+                    standing_at
+                        .iter()
+                        .find(|x| (x.0 - s).abs() <= tol)
+                        .map(|x| x.2)
+                };
                 let width = |m: f64| {
                     bands
                         .iter()
@@ -663,14 +745,12 @@ impl<K: NodeKey> JoistFloor<K> {
                 for i in 1..stations.len() {
                     if i == stations.len() - 1 || hinge(stations[i]) {
                         let st = &stations[start..=i];
-                        chains.push(Self::chain(
-                            st,
-                            &weights,
-                            &width,
-                            &is_level,
-                            ei,
-                            layout.joists,
-                        )?);
+                        let mut c =
+                            Self::chain(st, &weights, &width, &is_level, ei, layout.joists)?;
+                        c.xy = st.iter().map(|s| plan.xy(*s, t)).collect();
+                        c.bears = st.iter().map(|s| bears_at(*s)).collect();
+                        c.standing = st.iter().map(|s| standing_of(*s)).collect();
+                        chains.push(c);
                         start = i;
                     }
                 }
@@ -794,7 +874,32 @@ impl<K: NodeKey> JoistFloor<K> {
             z0,
             zu,
             q,
+            xy: Vec::new(),
+            bears: Vec::new(),
+            standing: Vec::new(),
         })
+    }
+
+    /// The joists as framed: per piece, its chains' stations, what each bears on and each segment's load per unit pressure.
+    pub fn framing(&self) -> Vec<JoistPieceFraming> {
+        self.pieces
+            .iter()
+            .map(|p| JoistPieceFraming {
+                t: p.t,
+                s0: p.s0,
+                s1: p.s1,
+                chains: self.chains[p.chains.clone()]
+                    .iter()
+                    .map(|c| JoistChainFraming {
+                        s: c.s.clone(),
+                        xy: c.xy.clone(),
+                        bears: c.bears.clone(),
+                        standing: c.standing.clone(),
+                        q: c.q.clone(),
+                    })
+                    .collect(),
+            })
+            .collect()
     }
 
     pub fn nodes(&self) -> &[K] {
@@ -1000,6 +1105,7 @@ impl<K: NodeKey> JoistFloor<K> {
                         r.min_moment = r.min_moment.min(m);
                     }
                     r.max_shear = r.max_shear.max(v0.abs()).max((v0 - q * h).abs());
+                    let mut seg_deflection = 0f64;
                     if ei > 0. {
                         for j in 0..=8 {
                             let x = h * j as f64 / 8.;
@@ -1012,9 +1118,18 @@ impl<K: NodeKey> JoistFloor<K> {
                             );
                             let w = h1 * d[0] + h2 * d[1] + h3 * d[2] + h4 * d[3]
                                 - q * x * x * (h - x).powi(2) / (24. * ei);
-                            r.max_deflection = r.max_deflection.max(rel(sa + x, w));
+                            seg_deflection = seg_deflection.max(rel(sa + x, w));
                         }
                     }
+                    r.max_deflection = r.max_deflection.max(seg_deflection);
+                    r.segments.push(JoistSegment {
+                        s0: sa,
+                        s1: sa + h,
+                        moment: m0,
+                        shear: v0,
+                        q,
+                        max_deflection: seg_deflection,
+                    });
                     // Reactions: each support station's vertical end forces (both sides; a hinge's two stations sum).
                     for (s, fw) in [(sa, fe[0]), (sa + h, fe[2])] {
                         if sup.iter().any(|x| (x.0 - s).abs() <= 1e-9 * h.max(1.)) {

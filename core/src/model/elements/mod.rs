@@ -40,8 +40,9 @@ pub use embedded_bar::{EmbeddedBar, EmbeddedBarHost};
 pub use force_beam_column::{ForceBeamColumn, ForceBeamColumn3};
 pub use joint_offset::JointOffsets;
 pub use joist_floor::{
-    joist_lines, FloorJoists, FloorNode, JoistContinuity, JoistFloor, JoistFloorError,
-    JoistFloorLayout, JoistFloorResponse, JoistLine, JoistResponse, JoistStation,
+    joist_lines, FloorJoists, FloorNode, JoistChainFraming, JoistContinuity, JoistFloor,
+    JoistFloorError, JoistFloorLayout, JoistFloorResponse, JoistLine, JoistPieceFraming,
+    JoistResponse, JoistSegment, JoistStation,
 };
 pub use quad4::{Quad4, Quad4Formulation};
 pub use shear_law::WallShearLaw;

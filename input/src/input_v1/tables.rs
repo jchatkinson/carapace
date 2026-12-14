@@ -856,6 +856,82 @@ impl JoistFloorCheck {
         carapace_core::model::JoistFloor::takedown(f.layout(), &self.coords, &f.supports)
             .map_err(|e| e.0)
     }
+    /// The joists as the element frames them (`JoistFloor::framing_of`), for writing them out as beams.
+    pub fn framing(&self) -> Result<JoistFraming, String> {
+        let f = &self.floor;
+        let pieces = carapace_core::model::JoistFloor::framing_of(
+            f.layout(),
+            &self.coords,
+            &f.supports,
+            &f.standing,
+        )
+        .map_err(|e| e.0)?;
+        Ok(JoistFraming {
+            pieces: pieces
+                .into_iter()
+                .map(|p| JoistPieceFramingSpec {
+                    t: p.t,
+                    s0: p.s0,
+                    s1: p.s1,
+                    chains: p
+                        .chains
+                        .into_iter()
+                        .map(|c| JoistChainFramingSpec {
+                            s: c.s,
+                            xy: c.xy,
+                            bears: c
+                                .bears
+                                .into_iter()
+                                .map(|b| b.into_iter().map(|i| i as u32).collect())
+                                .collect(),
+                            standing: c
+                                .standing
+                                .into_iter()
+                                .map(|i| i.map(|i| i as u32))
+                                .collect(),
+                            q: c.q,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        })
+    }
+}
+
+/// [`JoistFloorCheck::framing`] for the wasm boundary: the joist pieces in the order the element reports them.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct JoistFraming {
+    pub pieces: Vec<JoistPieceFramingSpec>,
+}
+
+/// A joist piece: its line `t`, extent `[s0, s1]` along the joists and its chains (split at hinges, each sharing its end station with
+/// the next).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct JoistPieceFramingSpec {
+    pub t: f64,
+    pub s0: f64,
+    pub s1: f64,
+    pub chains: Vec<JoistChainFramingSpec>,
+}
+
+/// A chain's stations (`s` along the joist, `xy` in plan; `bears`: the `supports` lines it bears on there, `standing`: the
+/// `standing` node there) and each segment's downward load per unit pressure `q` (force per length).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct JoistChainFramingSpec {
+    pub s: Vec<f64>,
+    pub xy: Vec<[f64; 2]>,
+    pub bears: Vec<Vec<u32>>,
+    pub standing: Vec<Option<u32>>,
+    pub q: Vec<f64>,
 }
 
 /// [`JoistFloorCheck::takedown`] for the wasm boundary: per support line, per node.

@@ -58,11 +58,11 @@ positive, summed over patterns × factors).
 
 ## Results
 
-`Domain::element_joist_floor_response`: per joist piece its line `t`, `[s0, s1]`, station values (`s`, `w`, `M`, `V`), support
-reactions, max/min moment, max shear and max deflection. `local_force` is the force the element applies to each exterior node's
+`Domain::element_joist_floor_response`: per joist piece its line `t`, `[s0, s1]`, station values (`s`, `w`, `M`, `V`), segments
+(`s0`, `s1`, start `M` and `V`, `q`, max deflection), support reactions, max/min moment, max shear and max deflection. `local_force` is the force the element applies to each exterior node's
 vertical slot (`K u − p F`, upward positive). Wire: bulk recorder `quantity: "joists"` on `elementKind: "joistFloor"`,
-the joist count then per joist piece `[t, maxM, minM, maxV, maxW]`. Helpers for clients: `joist_lines` (wasm `joistLines`)
-`JoistFloor::check` (wasm `checkJoistFloor`) and `JoistFloor::takedown` (wasm `joistFloorTakedown`: each support line's share on rigid supports), so a client places standing nodes, reports problems and shows a takedown before a run.
+per piece `[maxM, minM, maxV, maxW]` then per segment `[M, V, q]` (the moment and shear along it follow; segment values superpose). Helpers for clients: `joist_lines` (wasm `joistLines`)
+`JoistFloor::check` (wasm `checkJoistFloor`) and `JoistFloor::takedown` (wasm `joistFloorTakedown`: each support line's share on rigid supports) and `JoistFloor::framing_of` (wasm `joistFloorFraming`: the joists as framed, stations, bearings and segment loads, so an export writes them as beams without laying them out again), so a client places standing nodes, reports problems and shows a takedown before a run.
 
 ## Not in this phase
 
