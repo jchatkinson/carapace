@@ -36,6 +36,12 @@ use crate::model::{build, BuiltModel};
 
 const KIP: f64 = 4448.2216152605;
 
+/// The refined flexural peak `lambda` that `arc_length_passes_the_flexural_limit_point` locates
+/// (0.98281 at the fine radius, 0.98284 at the coarse). That test asserts its peak against this
+/// value, so `load_control_stops_at_or_below_the_peak` can compare with it without a third
+/// arc-length run.
+const FLEXURAL_PEAK: f64 = 0.9828;
+
 /// The span-beam model from `span-beam-5kip-gamma-0.001.json`, with its
 /// two `loads` entries rescaled from 5 kip/point to `load_per_point`.
 fn span_beam_model(load_per_point: f64) -> Value {
@@ -77,7 +83,10 @@ fn combined(max_load: f64, max_iter: usize) -> ConvergenceTest {
 /// step here purely from DOF count — `radius_scale` multiplies all three
 /// `adaptive()` bounds together so a "coarse"/"fine" pair of runs (for
 /// the peak-refinement check) keeps the same *shape* of path, just at
-/// different resolution. Stops early once retries pile up repeatedly
+/// different resolution. The maximum radius (32 x `radius_scale`) is large
+/// enough to cross the long plateau between `lambda` 0.85 and 0.98 in about
+/// 40 steps instead of 90 (the peak moved by under 1e-5 against a maximum
+/// of 8). Stops early once retries pile up repeatedly
 /// (past the peak, where this specific nonlinear law's steep post-peak
 /// softening makes the attempt genuinely harder, per `docs/csfm-plan.md`
 /// §2.5 point 4's own warning) — by then the peak itself, and several
@@ -89,7 +98,7 @@ fn run_arc_length(radius_scale: f64) -> Vec<(f64, f64)> {
     let mut arc = ArcLength::adaptive(
         0.5 * radius_scale,
         0.05 * radius_scale,
-        8.0 * radius_scale,
+        32.0 * radius_scale,
         ArcScales::Auto { load: 1.0 },
     );
     arc.direction = ArcDirection::Increasing;
@@ -163,13 +172,18 @@ fn refine_peak(points: &[(f64, f64)]) -> f64 {
 /// then falls for several further steps. The maximum, refined by local
 /// quadratic interpolation, is stable to well under the plan's 0.5%
 /// tolerance between a radius and its half (observed: a relative
-/// difference on the order of `1e-5`, refined peak `lambda ≈ 0.9828`) —
-/// recorded here, not asserted as a parity figure, since there is no
-/// independent reference for it.
+/// difference of about `4e-5`, refined peak `lambda ≈ 0.9828`). The peak
+/// must also stay within 0.1% of the recorded [`FLEXURAL_PEAK`], which the
+/// load-control test compares against; that value is a regression anchor,
+/// not a parity figure, since there is no independent reference for it.
+/// The two radii run on separate threads.
 #[test]
 fn arc_length_passes_the_flexural_limit_point() {
-    let coarse = run_arc_length(1.0);
-    let fine = run_arc_length(0.5);
+    let (coarse, fine) = std::thread::scope(|scope| {
+        let coarse = scope.spawn(|| run_arc_length(1.0));
+        let fine = run_arc_length(0.5);
+        (coarse.join().unwrap(), fine)
+    });
     assert!(
         coarse.len() > 10 && fine.len() > 10,
         "too few accepted steps to analyze"
@@ -207,6 +221,10 @@ fn arc_length_passes_the_flexural_limit_point() {
         relative_change < 0.005,
         "the refined peak must agree within 0.5% between radius refinements: {relative_change} (coarse {peak_coarse}, fine {peak_fine})"
     );
+    assert!(
+        ((peak_fine - FLEXURAL_PEAK) / FLEXURAL_PEAK).abs() < 1e-3,
+        "the refined peak {peak_fine} has moved from the recorded {FLEXURAL_PEAK}"
+    );
     eprintln!(
         "span beam, 50 kip/point: refined flexural peak lambda = {peak_fine} (coarse {peak_coarse}, relative change {relative_change})"
     );
@@ -217,7 +235,8 @@ fn arc_length_passes_the_flexural_limit_point() {
 /// run — not the arc-length run above — fails to converge once the
 /// schedule asks for more than this structure can equilibrate, and the
 /// fraction it reaches sits below the refined arc-length peak located in
-/// `arc_length_passes_the_flexural_limit_point` above, consistent with
+/// `arc_length_passes_the_flexural_limit_point` above (its recorded value,
+/// [`FLEXURAL_PEAK`], which that test asserts), consistent with
 /// (not asserted equal to) TS's historical ~97.5% abort under its own,
 /// looser `PRODUCTION` solver settings (`fixtures/README.md`). Carapace's
 /// own `LoadControlCutbacks`, under Carapace's own tolerances and
@@ -226,12 +245,7 @@ fn arc_length_passes_the_flexural_limit_point() {
 /// two algorithms' numbers together).
 #[test]
 fn load_control_stops_at_or_below_the_peak() {
-    let refined_peak = refine_peak(&run_arc_length(1.0));
-    assert!(
-        (0.9..1.0).contains(&refined_peak),
-        "sanity on the peak located by the sibling test: {refined_peak}"
-    );
-
+    let refined_peak = FLEXURAL_PEAK;
     let model = span_beam_model(50.0 * KIP);
     let BuiltModel { domain, .. } = build(&model);
     let max_load = 50.0 * KIP * 2.0;
