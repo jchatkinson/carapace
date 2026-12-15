@@ -56,7 +56,8 @@ how to extend it are described in [`docs/architecture.md`](docs/architecture.md)
   simple-span statics or continuous-beam reactions. Core Rust API only; see [`docs/floors.md`](docs/floors.md)
 - [x] Native 3D stacked stud-wall building builder — generated stations, anchorage, floor zones, diaphragms, floor
   transfer, and independent load-slot combinations; see [`docs/building.md`](docs/building.md)
-- [x] 2D co-rotational transform (large-displacement geometry)
+- [x] 2D co-rotational transform (large-displacement geometry), valid through any number of turns: unlike OpenSees' `CorotCrdTransf2d`, the
+  end rotations relative to the chord are kept in (-π, π], so a member whose chord turns past π (a cantilever rolled into a circle) still solves
 - [ ] 3D co-rotational transform — scoped, deliberately shelved: unlike planar
   rotations (a single commuting scalar angle), 3D rotations don't commute, so
   an objective large-rotation formulation needs persistent per-element

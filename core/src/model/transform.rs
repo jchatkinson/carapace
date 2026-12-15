@@ -1,3 +1,5 @@
+use std::f64::consts::TAU;
+
 use nalgebra::{Matrix3, SMatrix, SVector, Vector3};
 
 use super::{Node, Node3, SpatialElementMatrix};
@@ -66,10 +68,17 @@ impl Corotational2d {
         let direction = SVector::<f64, 2>::new(dx / deformed_length, dy / deformed_length);
         let relative_angle = dy.atan2(dx) - reference_angle;
         let chord_rotation = relative_angle.sin().atan2(relative_angle.cos());
+        // Node rotations accumulate past pi but the chord angle is wrapped to (-pi, pi], so bring each relative
+        // rotation back into (-pi, pi] (an element never bends by pi itself). OpenSees' `CorotCrdTransf2d` omits this
+        // and fails once a chord turns past pi; below that the correction is exactly zero and results are unchanged.
+        let relative = |theta: f64| {
+            let r = theta - chord_rotation;
+            r - TAU * (r / TAU).round()
+        };
         let basic = SVector::<f64, 3>::new(
             deformed_length - initial_length,
-            node_i.displacement[2] - chord_rotation,
-            node_j.displacement[2] - chord_rotation,
+            relative(node_i.displacement[2]),
+            relative(node_j.displacement[2]),
         );
 
         // d(theta_chord)/d(relative_position) = [-dy, dx] / length^2.
