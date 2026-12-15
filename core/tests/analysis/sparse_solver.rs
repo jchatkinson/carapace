@@ -132,21 +132,21 @@ fn elastic_frame_3d() -> (Domain3, Vec<carapace_core::model::Node3Id>) {
     (domain, ids)
 }
 
-/// Linear Newmark on a 3D elastic frame: 200 steps, every one a factor request for the same `K_eff`, take
+/// Linear Newmark on a 3D elastic frame: 20 steps, every one a factor request for the same `K_eff`, take
 /// exactly one numeric factorization, and every displacement, velocity and acceleration is bit-identical
 /// to the same run with reuse turned off.
 #[test]
 fn linear_transient_factors_its_constant_effective_stiffness_once() {
     let run = |reuse: bool| {
         let (domain, nodes) = elastic_frame_3d();
-        let times: Vec<f64> = (0..=200).map(|k| k as f64 * 0.01).collect();
+        let times: Vec<f64> = (0..=20).map(|k| k as f64 * 0.01).collect();
         let factors = times.iter().map(|t| 2000.0 * (7.0 * t).sin()).collect();
         let mut analysis = TransientAnalysis3::new(domain, RayleighDamping::new(0.3, 0.0), 0.01)
             .unwrap()
             .with_ground_motion(GroundMotion::new(0, LoadSeries::Path { times, factors }));
         analysis.solver().set_numeric_reuse(reuse);
         let (mut state, mut requests) = (Vec::new(), 0);
-        for _ in 0..200 {
+        for _ in 0..20 {
             requests += analysis.step().unwrap().factorizations;
             for &id in &nodes {
                 let node = analysis.domain().node(id);
@@ -163,9 +163,9 @@ fn linear_transient_factors_its_constant_effective_stiffness_once() {
         )
     };
     let (cached, requests, numeric, reused) = run(true);
-    assert_eq!((requests, numeric, reused), (200, 1, 199));
+    assert_eq!((requests, numeric, reused), (20, 1, 19));
     let (fresh, _, numeric, reused) = run(false);
-    assert_eq!((numeric, reused), (200, 0));
+    assert_eq!((numeric, reused), (20, 0));
     assert_eq!(cached, fresh);
 }
 

@@ -524,10 +524,17 @@ fn assert_identical(native: &[Frame], wire: &[Frame]) {
     }
 }
 
+/// The three runs (native, wire in one budget, wire in 3-step budgets) are independent and run on
+/// separate threads.
 #[test]
 fn span_beam_through_the_wire_equals_the_native_run_including_recorders() {
     let fx = fixture();
-    let native = run_native(&fx);
+    let (native, (wire, load_factor), (sliced, _)) = std::thread::scope(|scope| {
+        let wire = scope.spawn(|| run_wire(&fx, 1000));
+        let sliced = scope.spawn(|| run_wire(&fx, 3));
+        let native = run_native(&fx);
+        (native, wire.join().unwrap(), sliced.join().unwrap())
+    });
     assert_eq!(native.len(), 20);
     // The model really is nonlinear and loaded: the bars carry force and the concrete cracks.
     let last = native.last().unwrap();
@@ -536,12 +543,10 @@ fn span_beam_through_the_wire_equals_the_native_run_including_recorders() {
         .limit
         .is_some_and(|(utilization, ..)| utilization > 0.0));
 
-    let (wire, load_factor) = run_wire(&fx, 1000);
     assert!((load_factor - 1.0).abs() < 1e-12);
     assert_identical(&native, &wire);
 
     // Slicing the run into small `advance` budgets changes nothing.
-    let (sliced, _) = run_wire(&fx, 3);
     assert_identical(&native, &sliced);
 }
 
