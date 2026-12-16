@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::input_v1::materials::{resolve_materials, MaterialSpec};
 
-pub use factoring::{FactoredResponse, Factoring};
+pub use factoring::{AciAxialCap, FactoredResponse, Factoring};
 pub use isolines::{IsolineOptions, IsolinePoint, IsolineRequest, IsolineResult, STATE_STRIDE};
 pub use materials::{
     ConcreteModel, ConcreteSpec, GeneralModel, GeneralSpec, ProbeMaterialError, ProbeMaterialSpec,
