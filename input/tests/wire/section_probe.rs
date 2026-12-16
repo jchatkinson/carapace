@@ -475,6 +475,7 @@ fn factoring_scales_groups_and_follows_the_aci_ramp() {
                 phi_compression: 0.65,
                 eps_y: 0.002,
                 eps_tl: 0.005,
+                axial_cap: None,
             },
             eps,
             0.0,
@@ -496,10 +497,78 @@ fn factoring_scales_groups_and_follows_the_aci_ramp() {
         phi_compression: 0.65,
         eps_y: 0.002,
         eps_tl: 0.005,
+        axial_cap: None,
     };
     let f = p.evaluate_factored(&unreinforced, 0.01, 0.0, 0.0);
     assert_eq!((f.phi, f.eps_t), (Some(0.65), Some(0.0)));
     assert!(p.build_grid(&[0.0], &[0.0; 6], Some(unreinforced)).is_ok());
+}
+
+/// ACI 318-25 21.2.2.3: between 0.1 f'c Ag and Pn,bal, phi is held to the line from phi_low at 0.1 f'c Ag to
+/// phi_compression at Pn,bal; the balanced force follows the compression-side direction, and the cap does nothing
+/// outside its band, for an empty band, for a missing table entry, or at uniform strain. Hand-set table values
+/// around the state's own nominal force; exact to 1e-12.
+#[test]
+fn aci_axial_cap_limits_phi_between_0_1_fc_ag_and_balance() {
+    let p = grouped_grid();
+    let (e0, kz, ky) = p.profile_state(0.0, -0.003, 0.01).unwrap();
+    let n = p.evaluate(e0, kz, ky).n;
+    let aci = |cap: Option<AciAxialCap>| Factoring::Aci {
+        bar_group: 1,
+        phi_tension: 0.9,
+        phi_compression: 0.65,
+        eps_y: 50.0 / 29_000.0,
+        eps_tl: 50.0 / 29_000.0 + 0.003,
+        axial_cap: cap,
+    };
+    let cap = |n_low: f64, n_bal: Vec<f64>| {
+        Some(AciAxialCap {
+            n_low,
+            phi_low: 0.9,
+            n_bal,
+        })
+    };
+    let phi =
+        |f: &Factoring, e0: f64, kz: f64, ky: f64| p.evaluate_factored(f, e0, kz, ky).phi.unwrap();
+    // without the cap the state is tension-controlled
+    assert_eq!(phi(&aci(None), e0, kz, ky), 0.9);
+    // n a quarter of the way from n_low to n_bal: 0.9 + 0.25 (0.65 - 0.9) = 0.8375
+    let quarter = aci(cap(
+        n + 100.0,
+        vec![n - 300.0, f64::NAN, f64::NAN, f64::NAN],
+    ));
+    near(phi(&quarter, e0, kz, ky), 0.8375, 1e-12);
+    let f = p.evaluate_factored(&quarter, e0, kz, ky);
+    near(f.response.n, 0.8375 * n, 1e-12);
+    // the opposite direction (theta = pi) reads table entry 2, which is missing: uncapped
+    let (e1, kz1, ky1) = p.profile_state(std::f64::consts::PI, -0.003, 0.01).unwrap();
+    assert_eq!(phi(&quarter, e1, kz1, ky1), 0.9);
+    // halfway between entries 0 and 1 (theta = pi/4 of a 4-entry table) the balanced force is interpolated
+    let (e2, kz2, ky2) = p
+        .profile_state(std::f64::consts::FRAC_PI_4, -0.003, 0.01)
+        .unwrap();
+    let n2 = p.evaluate(e2, kz2, ky2).n;
+    let interp = aci(cap(
+        n2 + 100.0,
+        vec![n2 - 100.0, n2 - 300.0, f64::NAN, f64::NAN],
+    ));
+    // n_bal = n2 - 200 (halfway between entries), so n2 is a third of the way from n_low
+    near(phi(&interp, e2, kz2, ky2), 0.9 + (0.65 - 0.9) / 3.0, 1e-12);
+    // outside the band, or an empty band (Pn,bal < 0.1 f'c Ag): table phi
+    assert_eq!(
+        phi(&aci(cap(n - 10.0, vec![n - 300.0; 4])), e0, kz, ky),
+        0.9
+    );
+    assert_eq!(
+        phi(&aci(cap(n + 100.0, vec![n + 200.0; 4])), e0, kz, ky),
+        0.9
+    );
+    // uniform strain has no neutral axis: never capped
+    let uniform = aci(cap(1e9, vec![-1e9; 4]));
+    assert_eq!(phi(&uniform, 0.01, 0.0, 0.0), 0.9);
+    // the one-sweep path agrees
+    let (_, pair) = p.evaluate_pair(Some(&quarter), e0, kz, ky);
+    near(pair.phi.unwrap(), 0.8375, 1e-12);
 }
 
 /// Factored isolines hit the requested factored axial force, and sample_states reports phi and c.
@@ -524,6 +593,7 @@ fn factored_isolines_solve_in_factored_space() {
         phi_compression: 0.65,
         eps_y: 50.0 / 29_000.0,
         eps_tl: 0.005,
+        axial_cap: None,
     };
     let rows = p.sample_states(&angles, &profiles, Some(&aci)).unwrap();
     assert_eq!(rows.len(), 36 * 18 * STATE_STRIDE);
