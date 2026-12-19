@@ -151,7 +151,7 @@ impl FiberWall {
         let e2 = (side_i / hi_len + side_j / hj_len).normalize();
         let along = (xj - xi) + (xl - xk);
         let across = along - e2 * along.dot(&e2);
-        if !(across.norm() > 0.0) {
+        if across.norm() <= 0.0 {
             return Err(NOT_PANEL);
         }
         let e1 = across.normalize();
