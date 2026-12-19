@@ -9,6 +9,7 @@ mod cutbacks;
 mod damping;
 mod element_loads;
 mod elements;
+mod fiber_walls;
 mod joist_floors;
 mod macro_elements;
 mod material_probe;

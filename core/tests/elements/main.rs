@@ -5,6 +5,7 @@ mod disp_beam;
 mod disp_beam_loads;
 mod elastic_beam;
 mod fiber_responses;
+mod fiber_wall;
 mod floor_transfer;
 mod floor_zone;
 mod force_beam;

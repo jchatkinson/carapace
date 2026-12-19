@@ -91,6 +91,7 @@ Only `header` is required.
 | `studWalls` | `StudWallSpec[]` | both (profile from `header.ndm`) |
 | `diaphragms` | `DiaphragmTable` | 3D |
 | `joistFloors` | `JoistFloorSpec[]` | 3D |
+| `fiberWalls` | `FiberWallTable` | 3D |
 | `floorLoads` | `FloorTransferSpec[]` | both (reactions become `wallLoad`s of the row's pattern at decode) |
 | `zeroLengths` | `ZeroLengthTable` | both |
 | `zeroLengthSections` | `ZeroLengthSectionTable` | both |
@@ -394,6 +395,10 @@ order; the host's nodes as `nodes` rows). Results are indexed `(bar, segment)`; 
 `embeddedBar` element index of segment `s` of bar `b` is `groups[b].firstSegment + s`. For a
 `csfmRebar` bar, `routing` (`"tcm"` or `"pom"`) and `sr` (crack spacing, mm; `0` for POM) report
 what the material resolved to.
+
+### Fiber walls
+
+`fiberWalls` is 3D only. A row is one Perform-3D style shear-wall panel (`core::FiberWall`): `nodeIds` (stride 4) in Perform's order `I`, `J` along the bottom edge, `K` above `I`, `L` above `J`, a rectangle (else `validate` refuses it); `fiberSection` indexes `fibers` (`y` across the panel from its centre toward `J`, `z` must be 0; the fibers' strain is `eps0 - y kappa`); `shearStiffness` (G times shear thickness); `transverseStiffness` (horizontal modulus times transverse thickness); `outOfPlane` `[bending thickness, modulus, torsion thickness, Poisson ratio]`; optional `pDelta` (bool per row). In plane the vertical strain is linear across the length and constant up the height (`(w_top(y) - w_bottom(y)) / h`), the shear strain constant (`(u_top - u_bottom) / h + mean dw/dy`), the horizontal strain taken on each edge and varied linearly up the height. Out of plane it is a MITC4 plate with no membrane, its twisting scaled by `(torsion / bending thickness)^3`. The nodes get no in-plane rotational stiffness beyond a token `1e-6 G t b h` spring on each node's rotation less the panel's (frames that must be fixed to the wall are embedded in it, as in Perform). `pDelta` adds the panel's axial force on the top edge's sway (along the panel and normal to it) over the height. No mass. Element force recorders give 29 components: the 24 nodal forces (global axes, `I J K L`), then the axial force (tension positive), in-plane moment, shear force and the horizontal force on the bottom and top edges per unit height. Fiber recorders read point 0.
 
 ### Fiber sections
 

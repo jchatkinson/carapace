@@ -3,9 +3,10 @@
 
 use carapace_core::model::{
     Axis3, Diaphragm, DiaphragmLayout, DispBeamColumn3, Domain3, ElasticBeamColumn3, Element3,
-    Element3Id, ElementLoad3, Fiber3, FiberSection3, FloorNode, ForceBeamColumn3, Friction3,
-    GeomTransf3, JoistFloor, Material, Node3Id, Shell3, Shell4, ShellModifiers, ShellSection,
-    ShellT3, ShellT3Integration, StudWall, Truss3, WallLoad, ZeroLength3, ZeroLengthSection3,
+    Element3Id, ElementLoad3, Fiber, Fiber3, FiberSection, FiberSection3, FiberWall, FloorNode,
+    ForceBeamColumn3, Friction3, GeomTransf3, JoistFloor, Material, Node3Id, Shell3, Shell4,
+    ShellModifiers, ShellSection, ShellT3, ShellT3Integration, StudWall, Truss3, WallLoad,
+    WallOutOfPlane, ZeroLength3, ZeroLengthSection3,
 };
 
 use super::shared::{
@@ -229,6 +230,10 @@ pub(super) fn decode(input: CarapaceInputV1) -> Result<Session3, DecodeError> {
                 )
             }),
         )?,
+    );
+    elements.set(
+        ElementKind::FiberWall,
+        add_fiber_walls(&mut domain, &input, &node_at, &material_at)?,
     );
     elements.set(
         ElementKind::Diaphragm,
@@ -516,6 +521,71 @@ fn add_shell4s(
             )?;
             let element = Shell4::new([n(0)?, n(1)?, n(2)?, n(3)?], section.clone());
             Ok(domain.add_element(Element3::Shell4(element)))
+        })
+        .collect()
+}
+
+fn add_fiber_walls(
+    domain: &mut Domain3,
+    input: &CarapaceInputV1,
+    node_at: &impl Fn(u32, &'static str) -> Result<Node3Id, DecodeError>,
+    material_at: &impl Fn(u32, &'static str) -> Result<Material, DecodeError>,
+) -> Result<Vec<Element3Id>, DecodeError> {
+    const TABLE: &str = "fiber_walls";
+    let table = &input.fiber_walls;
+    let rows = table.fiber_section.len();
+    let invalid = |row: usize, reason: &'static str| DecodeError::InvalidRow {
+        table: TABLE,
+        row: row as u32,
+        reason,
+    };
+    if table.node_ids.len() != 4 * rows {
+        return Err(invalid(0, "nodeIds must have stride 4"));
+    }
+    if table.shear_stiffness.len() != rows
+        || table.transverse_stiffness.len() != rows
+        || table.out_of_plane.len() != rows
+    {
+        return Err(invalid(0, "every column must have one entry per row"));
+    }
+    if !table.p_delta.is_empty() && table.p_delta.len() != rows {
+        return Err(invalid(0, "pDelta must be empty or have one entry per row"));
+    }
+    (0..rows)
+        .map(|i| {
+            let n = |k: usize| node_at(table.node_ids[4 * i + k], TABLE);
+            let fibers = build_fiber_section(
+                &input.fibers,
+                table.fiber_section[i],
+                material_at,
+                |f, material| {
+                    (
+                        input.fibers.z.get(f).copied().unwrap_or(0.0),
+                        Fiber::new(input.fibers.y[f], input.fibers.area[f], material),
+                    )
+                },
+            )?;
+            if fibers.iter().any(|(z, _)| *z != 0.0) {
+                return Err(invalid(
+                    i,
+                    "a wall's fibers lie on the panel's centre line (z = 0)",
+                ));
+            }
+            let [tb, e, tt, nu] = table.out_of_plane[i];
+            let wall = FiberWall::new(
+                [n(0)?, n(1)?, n(2)?, n(3)?],
+                FiberSection::new(fibers.into_iter().map(|(_, f)| f).collect()),
+                table.shear_stiffness[i],
+                table.transverse_stiffness[i],
+                WallOutOfPlane {
+                    bending_thickness: tb,
+                    e,
+                    torsion_thickness: tt,
+                    nu,
+                },
+            )
+            .with_p_delta(table.p_delta.get(i).copied().unwrap_or(false));
+            Ok(domain.add_element(Element3::FiberWall(wall)))
         })
         .collect()
 }
