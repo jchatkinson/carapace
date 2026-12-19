@@ -278,3 +278,75 @@ fn tangent_matches_central_difference() {
         },
     );
 }
+
+/// A ramp-wall panel: the bottom edge slopes, the sides stay vertical (heights `H` at `I` and `H + RISE` at `J`).
+const RISE: f64 = 30.;
+
+/// Every DOF fixed, so tests prescribe the motion.
+fn ramp_nodes(d: &mut Domain3) -> [Node3Id; 4] {
+    let node = |x: f64, z: f64| (0..6).fold(Node3::new([x, 0., z]), |n, k| n.fix(k));
+    [
+        d.add_node(node(0., 0.)),
+        d.add_node(node(B, -RISE)),
+        d.add_node(node(0., H)),
+        d.add_node(node(B, H)),
+    ]
+}
+
+/// A ramp panel moved rigidly strains nothing, its sloped edge included.
+#[test]
+fn ramp_panel_rigid_motions_are_free() {
+    let mut d = Domain3::new();
+    let nodes = ramp_nodes(&mut d);
+    let id = d.add_element(wall(nodes, elastic_section()));
+    d.validate().unwrap();
+    let theta = 1e-3;
+    for n in nodes {
+        let c = d.node(n).coords;
+        for (k, v) in [
+            (0, 0.3 + theta * c[2]),
+            (1, -0.2),
+            (2, 0.1 - theta * c[0]),
+            (4, theta),
+        ] {
+            assert!(d.prescribe_displacement(n, k, v));
+        }
+    }
+    let f = d.element_local_force(id);
+    let max = f.as_slice()[..24].iter().fold(0f64, |m, x| m.max(x.abs()));
+    assert!(max < 1e-6, "rigid motion force {max}");
+}
+
+/// The same vertical strain on both sides of a ramp panel is the section's uniform strain: N = E A eps, no moment.
+#[test]
+fn ramp_panel_uniform_strain() {
+    let mut d = Domain3::new();
+    let nodes = ramp_nodes(&mut d);
+    let id = d.add_element(wall(nodes, elastic_section()));
+    d.validate().unwrap();
+    let eps = -1e-4;
+    assert!(d.prescribe_displacement(nodes[2], 2, eps * H));
+    assert!(d.prescribe_displacement(nodes[3], 2, eps * (H + RISE)));
+    let f = d.element_local_force(id);
+    let (axial, moment) = (f.as_slice()[24], f.as_slice()[25]);
+    let want = E * B * T * eps;
+    assert!(
+        (axial - want).abs() < 1e-9 * want.abs(),
+        "N {axial} vs {want}"
+    );
+    assert!(moment.abs() < 1e-9 * want.abs() * B, "M {moment}");
+}
+
+/// A panel whose sides are not parallel is refused.
+#[test]
+fn skewed_sides_are_refused() {
+    let mut d = Domain3::new();
+    let nodes = [
+        d.add_node(Node3::new([0., 0., 0.])),
+        d.add_node(Node3::new([B, 0., 0.])),
+        d.add_node(Node3::new([0., 0., H])),
+        d.add_node(Node3::new([B + 0.2 * H, 0., H])),
+    ];
+    d.add_element(wall(nodes, elastic_section()));
+    assert!(d.validate().is_err());
+}

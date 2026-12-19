@@ -3,16 +3,18 @@
 //! in-plane rotation at its nodes (frames that must be fixed to a wall are embedded in it). Plan: PySees
 //! `docs/perform3d-import-plan.md` §4.
 //!
-//! Nodes are in Perform's order: `I`, `J` along the bottom edge, `K` above `I`, `L` above `J`. The panel is a rectangle (checked
-//! by `validate`). Local axes: `e1` along the panel (`I` to `J`), `e2` up (`I` to `K`), `e3 = e1 x e2`. With `u` the
-//! displacement along `e1`, `w` along `e2`, `h` the height and `b` the length:
+//! Nodes are in Perform's order: `I`, `J` along the bottom edge, `K` above `I`, `L` above `J`. The sides `I-K` and `J-L` must be
+//! parallel (checked by `validate`): a rectangle, or a trapezoid such as a wall along a ramp, whose bottom or top edge slopes.
+//! Local axes: `e2` up (the sides' direction), `e1` along the panel (toward `J`, square to `e2`), `e3 = e1 x e2`. With `u` the
+//! displacement along `e1`, `w` along `e2`, `h_I`, `h_J` the side heights (`h` their mean) and `b` the length across `e2`:
 //!
-//! * Vertical strain, linear across the length and constant up the height: `eps(y) = (w_top(y) - w_bottom(y)) / h`, `y` from the
-//!   panel centre toward `J`. The fiber section (`FiberSection`, strain `eps0 - y kappa`) gives `N` and `M`, and the virtual
-//!   work is `h (N d eps0 + M d kappa)`.
-//! * Shear strain, constant: `gamma = (u_top - u_bottom) / h + mean dw/dy`, zero under a rigid rotation; stiffness `G t_s b h`.
-//! * Horizontal strain on each edge, `(u_J - u_I) / b` and `(u_L - u_K) / b`, varying linearly up the height; stiffness
-//!   `E_t t_t b h`. Taking it per edge rather than as one average leaves no zero-energy in-plane mode.
+//! * Vertical strain, linear across the length and constant up the height: on each side `(w_top - w_bottom) / h_side`, `y`
+//!   from the panel centre toward `J`. The fiber section (`FiberSection`, strain `eps0 - y kappa`) gives `N` and `M`, and the
+//!   virtual work is `h (N d eps0 + M d kappa)`.
+//! * Shear strain, constant: `gamma = mean du/dz + mean dw/dy` (per side and per edge), zero under a rigid rotation; stiffness
+//!   `G t_s b h`.
+//! * Horizontal strain along each edge (its own direction and length), varying linearly up the height; stiffness `E_t t_t b h`.
+//!   Taking it per edge rather than as one average leaves no zero-energy in-plane mode.
 //! * Out of plane: a MITC4 plate (`Shell4`) with the given bending thickness, modulus and Poisson ratio, its twisting stiffness
 //!   scaled by `(t_torsion / t_bending)^3`, and no membrane (so no drilling penalty either).
 //! * A token rotational spring about `e3` at each node, `1e-6 G t_s b h` on the node's rotation less the panel's in-plane
@@ -76,8 +78,12 @@ struct Geometry {
 }
 
 /// What makes a wall panel unusable.
-const NOT_RECTANGLE: &str =
-    "fiber wall panel must be a rectangle with I, J along the bottom and K, L above them";
+const NOT_PANEL: &str =
+    "fiber wall panel must be a flat quadrilateral with I, J along the bottom, K above I and L above J, and parallel sides";
+/// How far the unit vectors of the sides I-K and J-L may differ (about half a degree).
+const SIDE_TOLERANCE: f64 = 1e-2;
+/// How far a node may lie off the panel's plane, as a fraction of its size.
+const PLANE_TOLERANCE: f64 = 1e-2;
 
 impl FiberWall {
     pub fn new(
@@ -133,23 +139,36 @@ impl FiberWall {
 
     fn geometry(&self, view: &View<'_>) -> Result<Geometry, &'static str> {
         let [xi, xj, xk, xl] = self.coords(view);
-        let along = xj - xi;
-        let length = along.norm();
-        let up = xk - xi;
-        let height = up.norm();
-        if !(length > 0.0 && height > 0.0) {
-            return Err(NOT_RECTANGLE);
+        let (side_i, side_j) = (xk - xi, xl - xj);
+        let (hi_len, hj_len) = (side_i.norm(), side_j.norm());
+        if !(hi_len > 0.0 && hj_len > 0.0) {
+            return Err(NOT_PANEL);
         }
-        let tol = 1e-6 * length.max(height);
-        // A rectangle: K - I == L - J, and the sides square.
-        if (xl - xj - up).norm() > tol || along.dot(&up).abs() > tol * length.max(height) {
-            return Err(NOT_RECTANGLE);
+        // The sides I-K and J-L give the vertical axis; they must be parallel (a rectangle, or a trapezoid such as a ramp wall).
+        if (side_i / hi_len - side_j / hj_len).norm() > SIDE_TOLERANCE {
+            return Err(NOT_PANEL);
         }
-        let e1 = along / length;
-        let e2 = up / height;
+        let e2 = (side_i / hi_len + side_j / hj_len).normalize();
+        let along = (xj - xi) + (xl - xk);
+        let across = along - e2 * along.dot(&e2);
+        if !(across.norm() > 0.0) {
+            return Err(NOT_PANEL);
+        }
+        let e1 = across.normalize();
         let e3 = e1.cross(&e2);
-        let (h, b) = (height, length);
-        // Row helpers: `u` (along e1) and `w` (along e2) of node n, weighted.
+        let (hi, hj) = (side_i.dot(&e2), side_j.dot(&e2));
+        let (bb, bt) = ((xj - xi).dot(&e1), (xl - xk).dot(&e1));
+        let size = hi.max(hj).max(bb).max(bt);
+        let warp = [xj - xi, side_i, side_j]
+            .iter()
+            .map(|v| v.dot(&e3).abs())
+            .fold(0.0, f64::max);
+        if !(hi > 0.0 && hj > 0.0 && bb > 0.0 && bt > 0.0) || warp > PLANE_TOLERANCE * size {
+            return Err(NOT_PANEL);
+        }
+        let (h, b) = (0.5 * (hi + hj), 0.5 * (bb + bt));
+        let (height, length) = (h, b);
+        // Row helpers: a displacement component of node n along `axis`, weighted.
         let row = |terms: &[(usize, &Vector3<f64>, f64)]| {
             let mut v = Vec24::zeros();
             for &(n, axis, c) in terms {
@@ -160,39 +179,32 @@ impl FiberWall {
             v
         };
         let (i, j, k, l) = (0, 1, 2, 3);
-        let eps0 = row(&[
-            (k, &e2, 0.5 / h),
-            (l, &e2, 0.5 / h),
-            (i, &e2, -0.5 / h),
-            (j, &e2, -0.5 / h),
-        ]);
-        // eps(y) = eps0 + c y with c = ((wL - wJ) - (wK - wI)) / (b h); the section's kappa is -c.
-        let c = 1.0 / (b * h);
-        let kappa = row(&[(l, &e2, -c), (j, &e2, c), (k, &e2, c), (i, &e2, -c)]);
-        let gamma = row(&[
-            (k, &e1, 0.5 / h),
-            (l, &e1, 0.5 / h),
-            (i, &e1, -0.5 / h),
-            (j, &e1, -0.5 / h),
-            (j, &e2, 0.5 / b),
-            (i, &e2, -0.5 / b),
-            (l, &e2, 0.5 / b),
-            (k, &e2, -0.5 / b),
-        ]);
-        let eps_bottom = row(&[(j, &e1, 1.0 / b), (i, &e1, -1.0 / b)]);
-        let eps_top = row(&[(l, &e1, 1.0 / b), (k, &e1, -1.0 / b)]);
+        // Vertical strain on each side, (wK - wI) / hI and (wL - wJ) / hJ, linear across the length.
+        let side_strain_i = row(&[(k, &e2, 1.0 / hi), (i, &e2, -1.0 / hi)]);
+        let side_strain_j = row(&[(l, &e2, 1.0 / hj), (j, &e2, -1.0 / hj)]);
+        let eps0 = 0.5 * (side_strain_i + side_strain_j);
+        // eps(y) = eps0 + c y with c = (eps_J - eps_I) / b; the section's kappa is -c.
+        let kappa = (side_strain_i - side_strain_j) / b;
+        // Mean du/dz (per side) and mean dw/dy (per edge): zero shear and the panel's rotation under a rigid rotation.
+        let du_dz = 0.5
+            * (row(&[(k, &e1, 1.0 / hi), (i, &e1, -1.0 / hi)])
+                + row(&[(l, &e1, 1.0 / hj), (j, &e1, -1.0 / hj)]));
+        let dw_dy = 0.5
+            * (row(&[(j, &e2, 1.0 / bb), (i, &e2, -1.0 / bb)])
+                + row(&[(l, &e2, 1.0 / bt), (k, &e2, -1.0 / bt)]));
+        let gamma = du_dz + dw_dy;
+        // Horizontal strain along each edge's own direction (a sloped edge rotating rigidly is unstrained).
+        let edge = |a: usize, c: usize, xa: &Vector3<f64>, xc: &Vector3<f64>| {
+            let d = xc - xa;
+            let len = d.norm();
+            let dir = d / len;
+            row(&[(c, &dir, 1.0 / len), (a, &dir, -1.0 / len)])
+        };
+        let eps_bottom = edge(i, j, &xi, &xj);
+        let eps_top = edge(k, l, &xk, &xl);
         let sway = [&e1, &e3].map(|a| row(&[(k, a, 0.5), (l, a, 0.5), (i, a, -0.5), (j, a, -0.5)]));
         // The panel's in-plane rotation about e3: half of (mean dw/dy - du/dz); a node's drilling strain is its rotation less it.
-        let omega = row(&[
-            (j, &e2, 0.5 / b),
-            (i, &e2, -0.5 / b),
-            (l, &e2, 0.5 / b),
-            (k, &e2, -0.5 / b),
-            (k, &e1, -0.5 / h),
-            (l, &e1, -0.5 / h),
-            (i, &e1, 0.5 / h),
-            (j, &e1, 0.5 / h),
-        ]) * 0.5;
+        let omega = 0.5 * (dw_dy - du_dz);
         let drill = std::array::from_fn(|n| {
             let mut v = -omega;
             for q in 0..3 {
