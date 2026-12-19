@@ -7,3 +7,4 @@ pub mod building;
 pub mod input_v1;
 pub mod material_probe;
 pub mod section_probe;
+pub mod store;

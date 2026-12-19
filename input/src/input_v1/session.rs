@@ -1207,6 +1207,34 @@ impl Session {
             Session::D3(session) => session.current_stage_id(),
         }
     }
+
+    /// Every recorder's columns in a results store (`crate::store`), in recorder order.
+    pub fn store_channels(&self) -> Vec<crate::store::StoreChannel> {
+        match self {
+            Session::D2(session) => session.store_channels(),
+            Session::D3(session) => session.store_channels(),
+        }
+    }
+}
+
+fn scalar_recorder_kind<NId, EId>(recorder: &ResolvedRecorder<NId, EId>) -> &'static str {
+    match recorder {
+        ResolvedRecorder::StudWallPier { .. } => "studWallPier",
+        ResolvedRecorder::StudWallBase { .. } => "studWallBase",
+        ResolvedRecorder::DiaphragmBay { .. } => "diaphragmBay",
+        ResolvedRecorder::NodeDifference { .. } => "nodeDifference",
+        ResolvedRecorder::NodeDisp { .. } => "nodeDisp",
+        ResolvedRecorder::NodeVel { .. } => "nodeVel",
+        ResolvedRecorder::NodeAccel { .. } => "nodeAccel",
+        ResolvedRecorder::ElementForce { .. } => "elementForce",
+        ResolvedRecorder::ElementLoad { .. } => "elementLoad",
+        ResolvedRecorder::ModeShape { .. } => "modeShape",
+        ResolvedRecorder::Reaction { .. } => "reaction",
+        ResolvedRecorder::Fiber { .. } => "fiber",
+        ResolvedRecorder::GaussPoint { .. } => "gaussPoint",
+        ResolvedRecorder::EmbeddedBar { .. } => "embeddedBar",
+        ResolvedRecorder::Bulk { .. } => "bulk",
+    }
 }
 
 pub type Session2 = ModelSession<PLANAR_NDIM, NDF, NodeId, Element>;
@@ -1357,6 +1385,41 @@ where
             }
         }
         (domain, self.node_ids, self.locations)
+    }
+
+    /// Every recorder's columns in a results store, in recorder order: one column per scalar recorder, a bulk recorder's
+    /// `rows × points × components`.
+    pub fn store_channels(&self) -> Vec<crate::store::StoreChannel> {
+        let mut column = 0u32;
+        self.recorders
+            .iter()
+            .enumerate()
+            .map(|(i, recorder)| {
+                let (kind, width, shape) = match *recorder {
+                    ResolvedRecorder::Bulk { bulk } => {
+                        let b = &self.bulks[bulk as usize];
+                        let rows = b.count() as u32;
+                        (
+                            format!("bulk:{:?}", b.quantity),
+                            rows * b.points * b.components,
+                            Some((rows, b.points, b.components)),
+                        )
+                    }
+                    ref other => (scalar_recorder_kind(other).to_string(), 1, None),
+                };
+                let channel = crate::store::StoreChannel {
+                    recorder: i as u32,
+                    kind,
+                    column,
+                    width,
+                    rows: shape.map(|s| s.0),
+                    points: shape.map(|s| s.1),
+                    components: shape.map(|s| s.2),
+                };
+                column += width;
+                channel
+            })
+            .collect()
     }
 
     pub fn modal_results(&self) -> ModalResultsReport {

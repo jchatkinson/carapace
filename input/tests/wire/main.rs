@@ -24,5 +24,6 @@ mod shells;
 mod span_beam;
 mod staged;
 mod stages;
+mod store;
 mod timoshenko;
 mod trapezoid_loads;
