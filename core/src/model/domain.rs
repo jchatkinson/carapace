@@ -344,6 +344,21 @@ where
         installed
     }
 
+    /// Leaves element `id` out of the model until `install_staged_elements` (3D elements only); `false` when it cannot be.
+    pub fn stage_element(&mut self, id: E::Id) -> bool {
+        self.elements.get_mut(id).is_some_and(|e| e.stage())
+    }
+
+    /// Installs every staged element that is still waiting (`Element3::Staged`), stress-free at the committed state; returns
+    /// how many it installed. Equations follow at the next analysis built on the domain.
+    pub fn install_staged_elements(&mut self) -> usize {
+        let view = NodeView::new(&self.nodes);
+        self.elements
+            .values_mut()
+            .map(|e| usize::from(e.install_staged(&view)))
+            .sum()
+    }
+
     pub fn element_diaphragm_response(&self, id: E::Id) -> Option<DiaphragmResponse> {
         self.elements.get(id)?.diaphragm_response(&self.node_view())
     }

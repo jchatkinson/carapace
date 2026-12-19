@@ -244,6 +244,30 @@ pub(super) fn decode(input: CarapaceInputV1) -> Result<Session3, DecodeError> {
         decode_joist_floors(&mut domain, &input.joist_floors, &input.nodes, &node_at)?,
     );
 
+    let staged = &input.staged_elements;
+    if staged.element_kind.len() != staged.element_index.len() {
+        return Err(DecodeError::InvalidRow {
+            table: "staged_elements",
+            row: 0,
+            reason: "elementKind and elementIndex must have one entry per row",
+        });
+    }
+    for (row, (&kind, &index)) in staged
+        .element_kind
+        .iter()
+        .zip(&staged.element_index)
+        .enumerate()
+    {
+        let id = elements.get(kind, index, NDM)?;
+        if !domain.stage_element(id) {
+            return Err(DecodeError::InvalidRow {
+                table: "staged_elements",
+                row: row as u32,
+                reason: "an element is staged twice",
+            });
+        }
+    }
+
     drop(node_at); // the opaque closure type keeps `node_ids` borrowed until dropped
     finish(
         domain,

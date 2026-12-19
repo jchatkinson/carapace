@@ -102,15 +102,57 @@ impl DofMask {
 /// does not expose how `Domain` stores nodes.
 pub struct NodeView<'a, const NDIM: usize, const NDOF: usize, NId: NodeKey> {
     nodes: &'a SlotMap<NId, Node<NDIM, NDOF>>,
+    /// Nodes seen in another state by one element (a staged element measures its displacements from where its nodes were
+    /// when it was installed); looked up before `nodes`.
+    overlay: &'a [(NId, Node<NDIM, NDOF>)],
 }
 
 impl<'a, const NDIM: usize, const NDOF: usize, NId: NodeKey> NodeView<'a, NDIM, NDOF, NId> {
     pub(crate) fn new(nodes: &'a SlotMap<NId, Node<NDIM, NDOF>>) -> Self {
-        NodeView { nodes }
+        NodeView {
+            nodes,
+            overlay: &[],
+        }
     }
 
     pub fn get(&self, id: NId) -> &'a Node<NDIM, NDOF> {
-        &self.nodes[id]
+        match self.overlay.iter().find(|(k, _)| *k == id) {
+            Some((_, node)) => node,
+            None => &self.nodes[id],
+        }
+    }
+
+    /// `ids`' nodes with `offset(k)` taken off the k-th one's displacement, for `with_overlay`.
+    pub(crate) fn shifted(
+        &self,
+        ids: &[NId],
+        offset: impl Fn(usize) -> [f64; NDOF],
+    ) -> Vec<(NId, Node<NDIM, NDOF>)> {
+        ids.iter()
+            .enumerate()
+            .map(|(k, &id)| {
+                let mut node = self.get(id).clone();
+                let off = offset(k);
+                for (d, o) in node.displacement.iter_mut().zip(off) {
+                    *d -= o;
+                }
+                (id, node)
+            })
+            .collect()
+    }
+
+    /// This view with `overlay` in front of its nodes.
+    pub(crate) fn with_overlay<'b>(
+        &self,
+        overlay: &'b [(NId, Node<NDIM, NDOF>)],
+    ) -> NodeView<'b, NDIM, NDOF, NId>
+    where
+        'a: 'b,
+    {
+        NodeView {
+            nodes: self.nodes,
+            overlay,
+        }
     }
 }
 
@@ -256,6 +298,18 @@ pub trait ElementOps<const NDIM: usize, const NDOF: usize, NId: NodeKey>: Send +
         _cases: &[WallCaseLoad],
     ) -> Option<StudWallResponse> {
         None
+    }
+
+    /// Leaves this element out until `install_staged` (`Element3::Staged`); `false` when this catalog cannot stage it or it
+    /// already is.
+    fn stage(&mut self) -> bool {
+        false
+    }
+
+    /// Installs an element staged to join the model later (`Element3::Staged`), stress-free at the current state; `true` when this
+    /// element was waiting.
+    fn install_staged(&mut self, _nodes: &NodeView<'_, NDIM, NDOF, NId>) -> bool {
+        false
     }
 
     /// Installs a staged stud wall's shear fields at the committed state (`StudWall::install_sheathing`); `true` when this

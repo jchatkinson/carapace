@@ -40,6 +40,10 @@ pub(super) fn decode(input: CarapaceInputV1) -> Result<Session2, DecodeError> {
         ("joist_floors", input.joist_floors.is_empty()),
         ("fiber_walls", input.fiber_walls.node_ids.is_empty()),
         (
+            "staged_elements",
+            input.staged_elements.element_kind.is_empty(),
+        ),
+        (
             "elastic_beam_columns_3d",
             input.elastic_beam_columns_3d.node_i.is_empty(),
         ),

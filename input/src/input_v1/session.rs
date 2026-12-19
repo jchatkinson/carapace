@@ -856,7 +856,9 @@ pub(super) enum CompiledStageKind<NId> {
     },
     /// A single eigensolve, not an iterative loop — `CompiledStage::steps`
     /// is always `1` for this kind (`decode.rs`'s `compile_stages`).
-    Modal { num_modes: usize },
+    Modal {
+        num_modes: usize,
+    },
     /// An eigensolve, then one step per mode (`StageSpec::ResponseSpectrum`).
     ResponseSpectrum {
         num_modes: usize,
@@ -868,6 +870,7 @@ pub(super) enum CompiledStageKind<NId> {
     Reset,
     /// Installs the staged stud walls' sheathing; `steps` is `0`.
     InstallSheathing,
+    InstallStaged,
     Transient {
         algorithm: Algorithm,
         convergence: ConvergenceTest,
@@ -1537,6 +1540,20 @@ where
                 }
             }
         }
+        if matches!(stage.kind, CompiledStageKind::InstallStaged) {
+            if after_reset {
+                for &(pattern, factor) in &self.holds {
+                    domain.hold_pattern_constant(pattern, factor);
+                }
+            }
+            domain.install_staged_elements();
+            self.runner = Some(StageRunner::Reset {
+                domain,
+                steps_remaining: 0,
+            });
+            self.load_factor = self.carried_load_factor;
+            return;
+        }
         if matches!(stage.kind, CompiledStageKind::InstallSheathing) {
             // At the committed state, with every pattern at its factor where the next stage starts. A no-step stage, held
             // like a reset's domain until it ends.
@@ -1657,7 +1674,9 @@ where
                 }
                 Err(error) => self.error = Some(error.into()),
             },
-            CompiledStageKind::Reset | CompiledStageKind::InstallSheathing => {
+            CompiledStageKind::Reset
+            | CompiledStageKind::InstallSheathing
+            | CompiledStageKind::InstallStaged => {
                 unreachable!("handled above")
             }
             CompiledStageKind::Transient {
@@ -1840,7 +1859,8 @@ where
             | CompiledStageKind::ResponseSpectrum { .. }
             | CompiledStageKind::Transient { .. }
             | CompiledStageKind::Reset
-            | CompiledStageKind::InstallSheathing => Vec::new(),
+            | CompiledStageKind::InstallSheathing
+            | CompiledStageKind::InstallStaged => Vec::new(),
         };
         let load_factor = self.load_factor;
 
@@ -1867,7 +1887,8 @@ where
             CompiledStageKind::Static { .. } if hold_patterns_after.is_empty() => load_factor,
             CompiledStageKind::Modal { .. }
             | CompiledStageKind::ResponseSpectrum { .. }
-            | CompiledStageKind::InstallSheathing => self.carried_load_factor,
+            | CompiledStageKind::InstallSheathing
+            | CompiledStageKind::InstallStaged => self.carried_load_factor,
             _ => 0.0,
         };
         for pattern in hold_patterns_after {

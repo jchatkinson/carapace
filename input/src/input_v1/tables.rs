@@ -779,6 +779,18 @@ pub struct FiberWallTable {
     pub p_delta: Vec<bool>,
 }
 
+/// Elements left out of the model until an `installStaged` stage (3D only): each row names one element by kind and row.
+/// Until then a staged element stiffens, loads and weighs nothing; installed, it is stress-free at the state it joins
+/// (Perform-3D's `*BUILD`, a construction sequence).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct StagedElementTable {
+    pub element_kind: Vec<ElementKind>,
+    pub element_index: Vec<u32>,
+}
+
 /// One macro wall row. `corners` and stations index `nodes`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "tsify", derive(tsify::Tsify))]

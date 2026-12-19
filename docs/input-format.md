@@ -92,6 +92,7 @@ Only `header` is required.
 | `diaphragms` | `DiaphragmTable` | 3D |
 | `joistFloors` | `JoistFloorSpec[]` | 3D |
 | `fiberWalls` | `FiberWallTable` | 3D |
+| `stagedElements` | `StagedElementTable` | 3D |
 | `floorLoads` | `FloorTransferSpec[]` | both (reactions become `wallLoad`s of the row's pattern at decode) |
 | `zeroLengths` | `ZeroLengthTable` | both |
 | `zeroLengthSections` | `ZeroLengthSectionTable` | both |
@@ -504,6 +505,7 @@ Stages run in order.
 | `responseSpectrum` | `id`, `modes`, `direction` (global translation, 0-based), `series: TimeSeriesSpec` (Sa against period), `scaleFactor` |
 | `reset` | `id` |
 | `installSheathing` | `id` |
+| `installStaged` | `id` |
 | `transient` | `id`, `steps`, `dt`, `damping: { alphaM, betaK, betaKComm?, betaKInit?, modalAnchors? }`, `groundMotions: GroundMotionSpec[]`, `algorithm?`, `convergence?` |
 
 `damping` is OpenSees' `rayleigh alphaM betaK betaKinit betaKcomm`:
@@ -551,6 +553,14 @@ the hand-calc stick takedown. Installation is stress-free (each field measures i
 continuous, so the stages after it put only their own loads on the sheathing. The intended order is gravity stages,
 `installSheathing`, then lateral stages. It takes no steps, records nothing and leaves the load factor as it was; a
 second one installs nothing more. See `docs/stud-wall-panel.md` §6.1 and §6.4.
+
+`installStaged` (3D) installs every `stagedElements` row (`{ elementKind: [], elementIndex: [] }`, one element of any kind per
+row) not installed yet. Until then a staged element stiffens, loads and weighs nothing, and a node only it connects has no
+equations; from then on it measures its nodes' displacements from where they were when it was installed, so it is
+stress-free there and carries only what later stages apply (Perform-3D's `*BUILD`: outriggers left out of the gravity
+analysis). Its force and fiber recorders read zero before. It takes no steps, records nothing and leaves the load factor as
+it was; a second one installs nothing more. A row staging an element twice is `invalidRow`; the table in a 2D model is an
+error.
 
 `header.recordInitial` (optional, default `false`): record one sample of every supported
 recorder at the start of each `static`/`transient` stage, before its first step, at
