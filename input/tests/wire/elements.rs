@@ -880,3 +880,74 @@ fn decodes_hysteretic_and_pinching4_materials_in_the_elastic_range() {
         "got {pinching4_disp}"
     );
 }
+
+/// A spring of `hystereticSm` read from JSON (only `posEnv` given: the rest default, the negative side mirrors the positive),
+/// pushed past yield: the displacement is on the multi-point backbone. A backbone OpenSees would refuse is `invalidMaterial`.
+#[test]
+fn decodes_a_hysteretic_sm_spring_onto_its_backbone() {
+    let spring = |material: MaterialSpec, load: f64| {
+        let mut input = empty_input(2);
+        input.nodes = NodeTable {
+            coords: vec![0.0, 0.0, 0.0, 0.0],
+            fixed: vec![0b111, 0b110],
+            mass_node_index: vec![],
+            mass: vec![],
+        };
+        input.materials = vec![material];
+        input.zero_lengths = ZeroLengthTable {
+            node_i: vec![0],
+            node_j: vec![1],
+            materials: vec![(0, 0, 0)],
+            friction: vec![],
+            orient: vec![],
+        };
+        input.load_patterns = LoadPatternTable {
+            series: vec![TimeSeriesSpec::Linear { slope: 1.0 }],
+            scale_factor: vec![1.0],
+        };
+        input.nodal_loads = NodalLoadTable {
+            pattern: vec![0],
+            node: vec![1],
+            dof: vec![0],
+            value: vec![load],
+            stage: vec![0],
+        };
+        input.sequence = SequenceSpec {
+            stages: vec![StageSpec::Static {
+                id: "push".to_string(),
+                steps: 4,
+                integrator: IntegratorSpec::LoadControl { increment: 0.25 },
+                algorithm: AlgorithmSpec::Newton {
+                    tangent: Default::default(),
+                    line_search: None,
+                },
+                convergence: Some(ConvergenceSpec::NormUnbalance {
+                    tol: 1e-9,
+                    max_iter: 30,
+                }),
+                hold_patterns_after: vec![],
+            }],
+            recorders: vec![RecorderSpec::NodeDisp { node: 1, dof: 0 }],
+        };
+        decode(input)
+    };
+    let material: MaterialSpec = serde_json::from_str(
+        r#"{ "kind": "hystereticSm", "posEnv": [[10, 0.01], [14, 0.03], [15, 0.05], [15.5, 0.09]] }"#,
+    )
+    .unwrap();
+    let outcome = spring(material.clone(), 14.5).expect("decodes").advance(4);
+    assert!(outcome.done && outcome.error.is_none(), "{outcome:?}");
+    let (_, disp) = last_sample(&outcome, 0).unwrap();
+    assert!((disp - 0.04).abs() < 1e-9, "on the third segment: {disp}");
+    let outcome = spring(material, -14.5).expect("decodes").advance(4);
+    let (_, disp) = last_sample(&outcome, 0).unwrap();
+    assert!((disp + 0.04).abs() < 1e-9, "mirrored: {disp}");
+
+    let refused: MaterialSpec =
+        serde_json::from_str(r#"{ "kind": "hystereticSm", "posEnv": [[10, 0.01], [12, 0.005]] }"#)
+            .unwrap();
+    assert!(matches!(
+        spring(refused, 1.0).err(),
+        Some(carapace_input::input_v1::DecodeError::InvalidMaterial { index: 0, .. })
+    ));
+}

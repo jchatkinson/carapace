@@ -3,7 +3,7 @@
 //! materials reference other arena entries by index rather than duplicating
 //! them inline, mirroring `core`'s own arena-of-indices philosophy.
 
-use carapace_core::model::{Material, Pinching4DmgCyc};
+use carapace_core::model::{HystereticSmParams, Material, Pinching4DmgCyc};
 use serde::{Deserialize, Serialize};
 
 use super::error::DecodeError;
@@ -140,6 +140,23 @@ pub enum MaterialSpec {
         damfc1: f64,
         damfc2: f64,
         beta: f64,
+    },
+    /// OpenSees' `HystereticSM`: two to seven `[stress, strain]` backbone points per side (`negEnv` empty = the positive
+    /// side mirrored), pinching, ductility/energy damage, `beta`, `-degEnv` and `-rotY` — see `core::HystereticSmParams`.
+    HystereticSm {
+        pos_env: Vec<[f64; 2]>,
+        #[serde(default)]
+        neg_env: Vec<[f64; 2]>,
+        #[serde(default = "unit_pair")]
+        pinch: [f64; 2],
+        #[serde(default)]
+        damage: [f64; 2],
+        #[serde(default)]
+        beta: f64,
+        #[serde(default)]
+        deg_env: [f64; 2],
+        #[serde(default)]
+        rot_y: [f64; 2],
     },
     /// Quadrilinear backbone with pinching and cyclic damage — see
     /// `core::Material::pinching4`'s doc comment. Field order matches the
@@ -336,6 +353,35 @@ fn resolve_one(
             *mom1p, *rot1p, *mom2p, *rot2p, *mom3p, *rot3p, *mom1n, *rot1n, *mom2n, *rot2n, *mom3n,
             *rot3n, *pinch_x, *pinch_y, *damfc1, *damfc2, *beta,
         ),
+        MaterialSpec::HystereticSm {
+            pos_env,
+            neg_env,
+            pinch,
+            damage,
+            beta,
+            deg_env,
+            rot_y,
+        } => {
+            let points = |side: &[[f64; 2]]| side.iter().map(|&[s, e]| (s, e)).collect();
+            let params = HystereticSmParams {
+                pos: points(pos_env),
+                neg: points(neg_env),
+                pinch_x: pinch[0],
+                pinch_y: pinch[1],
+                damage1: damage[0],
+                damage2: damage[1],
+                beta: *beta,
+                deg_env: (deg_env[0], deg_env[1]),
+                rot_y: (rot_y[0], rot_y[1]),
+            };
+            params
+                .validate()
+                .map_err(|reason| DecodeError::InvalidMaterial {
+                    index: index as u32,
+                    reason,
+                })?;
+            params.build()
+        }
         MaterialSpec::Pinching4 {
             stress1p,
             strain1p,
@@ -407,4 +453,8 @@ fn resolve_one(
 
     resolved[index] = Some(material.clone());
     Ok(material)
+}
+
+fn unit_pair() -> [f64; 2] {
+    [1.0, 1.0]
 }

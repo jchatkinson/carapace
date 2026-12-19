@@ -44,10 +44,11 @@ pub use load_pattern::{
     ElementLoad, ElementLoad3, ElementLoadComponents, LoadPatternId, LoadSeries, WallCaseLoad,
 };
 pub use materials::{
-    AnchorageBearing, CsfmConcreteFields, CsfmConcreteLaw, CsfmRebarFields, CsfmRebarRouting,
-    LimitKind, LimitStateConfig, Material, MaterialError, Pinching4DmgCyc, Pinching4State,
-    PlaneMaterial, PlaneMaterialError, PlaneMatrix, PlaneVector, ShellMatrix, ShellModifiers,
-    ShellSection, ShellSectionError, ShellVector,
+    expand_points, AnchorageBearing, CsfmConcreteFields, CsfmConcreteLaw, CsfmRebarFields,
+    CsfmRebarRouting, HystereticSmFields, HystereticSmParams, LimitKind, LimitStateConfig,
+    Material, MaterialError, Pinching4DmgCyc, Pinching4State, PlaneMaterial, PlaneMaterialError,
+    PlaneMatrix, PlaneVector, ShellMatrix, ShellModifiers, ShellSection, ShellSectionError,
+    ShellVector, SmEnvelope, SmLoad,
 };
 pub use node::{
     Axis3, Node, Node2, Node3, Node3Id, NodeId, SpatialDof, PLANAR_NDIM, SPATIAL_ELEMENT_DOF,

@@ -70,6 +70,7 @@ mod csfm_concrete;
 mod csfm_rebar;
 mod elastic_like;
 mod hysteretic;
+mod hysteretic_sm;
 mod limit_state;
 mod pinching4;
 mod plane;
@@ -79,6 +80,9 @@ mod steel02;
 
 pub use csfm_rebar::{CsfmRebarFields, CsfmRebarRouting};
 pub use hysteretic::HystereticFields;
+pub use hysteretic_sm::{
+    expand_points, HystereticSmFields, HystereticSmParams, SmEnvelope, SmLoad,
+};
 pub use limit_state::{LimitKind, LimitStateConfig};
 pub use pinching4::{Pinching4DmgCyc, Pinching4Fields, Pinching4State};
 pub use plane::{
@@ -388,6 +392,9 @@ pub enum Material {
     /// Boxed for the same reason `Hysteretic` is (see above) — this one is
     /// larger still (~60 fields, including four 6-element envelope arrays).
     Pinching4(Box<Pinching4Fields>),
+    /// Up to seven backbone points per side, ported from OpenSees' `HystereticSMMaterial` (`hysteretic_sm.rs`). Construct
+    /// via [`HystereticSmParams::build`]. Boxed like `Hysteretic`.
+    HystereticSM(Box<HystereticSmFields>),
     /// Composite: every child sees the same strain, stress/tangent are the
     /// factor-weighted sum. Ported from OpenSees' `ParallelMaterial` — the
     /// factor defaults to `1.0` (see [`Material::parallel`]) but is kept
@@ -523,6 +530,7 @@ impl Material {
             // slope, not `stress1p/strain1p` directly (they're equal only
             // when the positive side is the stiffer of the two).
             Material::Pinching4(p) => p.envlp_pos_stress[0] / p.envlp_pos_strain[0],
+            Material::HystereticSM(h) => h.pos_ref.e[0],
             Material::Parallel(children) => {
                 children.iter().map(|(m, f)| f * m.initial_tangent()).sum()
             }
@@ -596,6 +604,7 @@ impl Material {
             Material::Concrete02 { .. } => concrete02::evaluate(self, strain),
             Material::Hysteretic(_) => hysteretic::evaluate(self, strain),
             Material::Pinching4(_) => pinching4::evaluate(self, strain),
+            Material::HystereticSM(_) => hysteretic_sm::evaluate(self, strain),
             Material::Parallel(children) => composite::evaluate_parallel(children, strain),
             Material::Series { .. } => composite::evaluate_series(self, strain),
             Material::MinMax {

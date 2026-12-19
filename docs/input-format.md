@@ -151,6 +151,7 @@ to other arena entries; cycles are rejected (`cyclicMaterialReference`).
 | `series` | `children: materialIndex[]` |
 | `minMax` | `inner`, `minStrain`, `maxStrain` |
 | `hysteretic` | `mom1p`/`rot1p`..`mom3p`/`rot3p`, `mom1n`/`rot1n`..`mom3n`/`rot3n`, `pinchX`, `pinchY`, `damfc1`, `damfc2`, `beta` |
+| `hystereticSm` | `posEnv: [stress, strain][]` (2–7 points, strain increasing from a positive first one), `negEnv` (2–7 points, or absent/empty = the positive side mirrored), `pinch: [x, y]` (default `[1, 1]`), `damage: [ductility, energy]` (a negative ductility factor counts both sides), `beta`, `degEnv: [pos, neg]`, `rotY: [pos, neg]` (defaults 0). OpenSees' `HystereticSM` as of v3.8.0; a backbone OpenSees refuses is `invalidMaterial`. |
 | `csfmRebar` | `es`, `fy`, `ft`, `epsU`, `fctm`, `ecm`, `diameter`, `rhoEff`, `lambda`, `tensionStiffening`. The CSFM embedded-rebar law; see [CSFM](#csfm-concrete-and-embedded-rebar). |
 | `anchorage` | `tension`, `slack`, `bearing: { kind: "linear", k } \| { kind: "o86Crush", qr }`; invalid values are `invalidAnchorageMaterial`. |
 | `pinching4` | `stress1p`/`strain1p`..`4p`, `…1n`..`4n`, `rDispP/N`, `rForceP/N`, `uForceP/N`, `gammaKParams`/`gammaDParams`/`gammaFParams` (4-tuples) with `gammaKLimit`/`gammaDLimit`/`gammaFLimit`, `gammaE`, `dmgCyc: "energyBased" \| "cycleBased"` |
