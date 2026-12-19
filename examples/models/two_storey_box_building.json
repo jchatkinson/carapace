@@ -669,6 +669,18 @@
     "nodeIds": [],
     "section": []
   },
+  "fiberWalls": {
+    "nodeIds": [],
+    "fiberSection": [],
+    "shearStiffness": [],
+    "transverseStiffness": [],
+    "outOfPlane": [],
+    "pDelta": []
+  },
+  "stagedElements": {
+    "elementKind": [],
+    "elementIndex": []
+  },
   "studWalls": [
     {
       "corners": [
