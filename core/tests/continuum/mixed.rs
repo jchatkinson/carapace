@@ -116,9 +116,10 @@ fn panel_and_beam_sharing_nodes_stiffen_in_parallel() {
     assert!((axial_reaction(true).abs() - (panel + beam)).abs() < 1e-9 * (panel + beam));
 }
 
-/// A rigid link between the end of a beam (master) and a Q4 corner (slave): every
+/// Rigid links between the end of a beam (master) and both corners of a Q4 edge (slaves): every
 /// constrained mode shape reports the slave's motion through the constraint, equal to the
-/// master's plus the lever-arm term.
+/// master's plus the lever-arm term. (Two slaves: a Q4 corner has no rotational stiffness, so
+/// one link alone would leave the beam free to pivot about it, a mechanism.)
 #[test]
 fn modal_shapes_of_a_beam_rigidly_linked_to_a_quad_edge_include_slave_motion() {
     let mut domain = Domain::new();
@@ -140,6 +141,7 @@ fn modal_shapes_of_a_beam_rigidly_linked_to_a_quad_edge_include_slave_motion() {
             .with_density(1.0),
     ));
     domain.rigid_link(master, slave);
+    domain.rigid_link(master, block[2]); // bottom right corner (2, 0)
 
     let modes = modal_analysis(&mut domain, 3).expect("modal analysis");
     let (dx, dy) = (-1.0, 0.0); // slave - master

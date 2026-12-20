@@ -1708,6 +1708,16 @@ where
                 series,
                 scale,
             } => match modal_analysis(&mut domain, *num_modes) {
+                // One step per mode: a shorter list must fail here, not index past its end.
+                Ok(modes) if modes.len() < stage.steps as usize => {
+                    self.error = Some(
+                        AnalysisError::InvalidModeCount {
+                            requested: stage.steps as usize,
+                            free_dofs: modes.len(),
+                        }
+                        .into(),
+                    )
+                }
                 Ok(modes) => {
                     let mass = domain.assemble_mass_diagonal();
                     let influence = domain.direction_incidence(*direction);

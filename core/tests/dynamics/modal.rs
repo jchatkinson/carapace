@@ -127,3 +127,137 @@ fn cantilever_with_massless_rotation_matches_closed_form() {
         modes[0].frequency
     );
 }
+
+/// The square 3-storey, 2×2-bay 3D frame of the PySees rigid-diaphragm
+/// report (5 m bays, 3 m storeys, Z up): each floor is a rigid diaphragm
+/// (`rigid_diaphragm_about` Z, plus `equal_dof` on rz as OpenSees'
+/// `rigidDiaphragm` imposes) retained at its centre node, which alone
+/// carries the floor's mass (x, y and the polar inertia about z). Only 9 DOFs
+/// carry mass, and the double symmetry makes the X and Y translational modes
+/// pairwise repeated. Columns 0.4 × 0.4 m, beams 0.3 × 0.5 m, `E` = 25e6,
+/// `G` = 10e6, kN-m-t units.
+fn square_diaphragm_frame() -> carapace_core::model::Domain3 {
+    use carapace_core::model::{
+        Axis3, Domain3, ElasticBeamColumn3, Element3, GeomTransf3, Node3, SpatialDof,
+    };
+    let (e, g) = (25e6, 10e6);
+    let col = (0.16, 2.133e-3, 2.133e-3, 3.6e-3); // A, Iy, Iz, J
+    let beam = (0.15, 1.125e-3, 3.125e-3, 2.8e-3);
+    let (m, mr) = (60.0, 60.0 * (10.0f64.powi(2) * 2.0) / 12.0);
+    let mut domain = Domain3::new();
+    let mut ids = Vec::new();
+    for k in 0..4 {
+        for j in 0..3 {
+            for i in 0..3 {
+                let mut node = Node3::new([5.0 * i as f64, 5.0 * j as f64, 3.0 * k as f64]);
+                if k == 0 {
+                    node = (0..6).fold(node, |n, d| n.fix(d));
+                } else if (i, j) == (1, 1) {
+                    node = node
+                        .with_mass(SpatialDof::Ux as usize, m)
+                        .with_mass(SpatialDof::Uy as usize, m)
+                        .with_mass(SpatialDof::Rz as usize, mr);
+                }
+                ids.push(domain.add_node(node));
+            }
+        }
+    }
+    let at = |i: usize, j: usize, k: usize| ids[i + 3 * j + 9 * k];
+    let member = |domain: &mut Domain3, a, b, (area, iy, iz, jt): (f64, f64, f64, f64), v| {
+        domain.add_element(Element3::ElasticBeamColumn3(ElasticBeamColumn3::new(
+            a,
+            b,
+            e,
+            g,
+            area,
+            jt,
+            iy,
+            iz,
+            GeomTransf3::linear(v),
+        )));
+    };
+    for k in 1..4 {
+        for j in 0..3 {
+            for i in 0..3 {
+                member(
+                    &mut domain,
+                    at(i, j, k - 1),
+                    at(i, j, k),
+                    col,
+                    [1.0, 0.0, 0.0],
+                );
+            }
+        }
+        for j in 0..3 {
+            for i in 0..2 {
+                member(
+                    &mut domain,
+                    at(i, j, k),
+                    at(i + 1, j, k),
+                    beam,
+                    [0.0, 0.0, 1.0],
+                );
+                member(
+                    &mut domain,
+                    at(j, i, k),
+                    at(j, i + 1, k),
+                    beam,
+                    [0.0, 0.0, 1.0],
+                );
+            }
+        }
+        let slaves: Vec<_> = (0..9)
+            .filter(|&n| n != 4)
+            .map(|n| at(n % 3, n / 3, k))
+            .collect();
+        domain.rigid_diaphragm_about(at(1, 1, k), &slaves, Axis3::Z);
+        // OpenSees' `rigidDiaphragm 3` also ties each constrained node's rz to the retained
+        // node's; `rigid_diaphragm_about` ties only the in-plane translations.
+        for &s in &slaves {
+            domain.equal_dof(at(1, 1, k), s, &[SpatialDof::Rz as usize]);
+        }
+    }
+    domain
+}
+
+/// Repeated eigenvalues with few massive DOFs: `square_diaphragm_frame`'s
+/// periods match OpenSeesPy (`rigidDiaphragm 3`, `constraints
+/// Transformation`, `eigen -fullGenLapack 9`): 0.45305, 0.45305, 0.299861,
+/// 0.128293, 0.128293, 0.087076, 0.065767, 0.065767, 0.045807 s. Asking for
+/// 6 modes must return both members of each X/Y pair (a symmetric Lanczos
+/// seed, or no restart after breakdown, finds only one of each), and asking
+/// for all 9 must return the full spectrum. Relative tolerance 1e-5 (the
+/// reference is printed to 6 decimals).
+#[test]
+fn rigid_diaphragm_frame_finds_repeated_modes_like_opensees() {
+    let expected = [
+        0.45305, 0.45305, 0.299861, 0.128293, 0.128293, 0.087076, 0.065767, 0.065767, 0.045807,
+    ];
+    for count in [6, 9] {
+        let mut domain = square_diaphragm_frame();
+        let modes = modal_analysis(&mut domain, count).expect("diaphragm frame should solve");
+        assert_eq!(modes.len(), count);
+        for (mode, &t) in modes.iter().zip(&expected) {
+            let period = 2.0 * std::f64::consts::PI / mode.frequency;
+            assert!(
+                (period - t).abs() / t < 1e-5,
+                "{count} modes: expected T={t}, got {period}"
+            );
+        }
+    }
+}
+
+/// More modes than DOFs that carry mass (9 in `square_diaphragm_frame`) is
+/// an `InvalidModeCount` error naming the massive-DOF count, not a shorter
+/// list.
+#[test]
+fn more_modes_than_massive_dofs_is_an_invalid_mode_count() {
+    let mut domain = square_diaphragm_frame();
+    assert_eq!(
+        modal_analysis(&mut domain, 10).unwrap_err(),
+        carapace_core::analysis::AnalysisError::InvalidModeCount {
+            requested: 10,
+            free_dofs: 9
+        }
+    );
+}

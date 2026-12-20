@@ -139,3 +139,84 @@ fn rejects_a_direction_beyond_the_model() {
     }
     assert!(decode(input).is_err());
 }
+
+/// The 3D portal of the PySees report: two 3 m columns and a 6 m beam, fixed bases,
+/// `ElasticBeamColumn` A 0.09, E 25e6, G 10e6, J 1.1e-3, Iy = Iz 6.75e-4 (kN-m), mass 10 in x, y
+/// and z at the two top nodes only: 6 DOFs carry mass.
+fn portal(modes: u32) -> CarapaceInputV1 {
+    let mut input = empty_input(3);
+    input.nodes = NodeTable {
+        coords: vec![0.0, 0.0, 0.0, 6.0, 0.0, 0.0, 0.0, 0.0, 3.0, 6.0, 0.0, 3.0],
+        fixed: vec![0b111111, 0b111111, 0, 0],
+        mass_node_index: vec![2, 3],
+        mass: [10.0, 10.0, 10.0, 0.0, 0.0, 0.0].repeat(2),
+    };
+    input.elastic_beam_columns_3d = ElasticBeamColumn3dTable {
+        node_i: vec![0, 1, 2],
+        node_j: vec![2, 3, 3],
+        e: vec![25e6; 3],
+        g: vec![10e6; 3],
+        a: vec![0.09; 3],
+        j: vec![1.1e-3; 3],
+        iy: vec![6.75e-4; 3],
+        iz: vec![6.75e-4; 3],
+        transform: [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+            .map(|vec_xz| TransformSpec3::Linear3 { vec_xz })
+            .to_vec(),
+        density: vec![0.0; 3],
+        ..Default::default()
+    };
+    input.sequence = SequenceSpec {
+        stages: vec![StageSpec::ResponseSpectrum {
+            id: "rsa".to_string(),
+            modes,
+            direction: 0,
+            series: TimeSeriesSpec::Constant,
+            scale_factor: 9.81,
+        }],
+        recorders: vec![RecorderSpec::NodeDisp { node: 2, dof: 0 }],
+    };
+    input
+}
+
+/// Four modes of the portal: the solver once returned only three (its symmetric seed missed
+/// one), and the spectrum stage then indexed past the list and panicked. Now one step per mode,
+/// with periods matching OpenSeesPy (`eigen -fullGenLapack`: 0.458859, 0.362887, 0.303629,
+/// 0.0229429 s) to a relative 1e-6.
+#[test]
+fn portal_with_few_massive_dofs_runs_every_requested_mode() {
+    let mut session = decode(portal(4)).expect("decodes");
+    let outcome = session.advance(100);
+    assert!(outcome.done && outcome.error.is_none(), "{outcome:?}");
+    assert_eq!(samples(&outcome, 0).len(), 4);
+    let modes = &session.modal_results().stages[0].modes;
+    let expected = [
+        0.458858976763638,
+        0.36288677483501935,
+        0.3036292279705055,
+        0.022942948838181904,
+    ];
+    assert_eq!(modes.len(), 4);
+    for (mode, t) in modes.iter().zip(expected) {
+        let period = 2.0 * std::f64::consts::PI / mode.frequency;
+        assert!((period - t).abs() / t < 1e-6, "got T={period}, want {t}");
+    }
+}
+
+/// Asking for more modes than the portal's 6 massive DOFs is a clean `invalidModeCount` error at
+/// the stage's start, with no step taken and no panic.
+#[test]
+fn more_spectrum_modes_than_massive_dofs_is_an_error() {
+    let mut session = decode(portal(7)).expect("decodes");
+    let outcome = session.advance(100);
+    assert_eq!(
+        outcome.error,
+        Some(
+            carapace_input::input_v1::AnalysisErrorDetail::InvalidModeCount {
+                requested: 7,
+                free_dofs: 6
+            }
+        )
+    );
+    assert!(samples(&outcome, 0).is_empty());
+}
