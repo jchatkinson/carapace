@@ -22,12 +22,94 @@ use carapace_input::section_probe::{
     AxialExtremes, Factoring, IsolinePoint, IsolineRequest, IsolineResult, MomentCurvatureRequest,
     MomentCurvatureResult, SectionProbe, SectionProbeConfig, SectionProbeError, SectionResponse,
 };
+use carapace_input::store::{self, Precision, StoreFile, StoreOptions, StoreSink, StoreWriter};
 
 /// Opaque handle to a decoded, steppable analysis session — the `Session`
 /// enum itself can't cross the boundary directly, since `wasm_bindgen`
 /// requires an exported type to be a plain struct.
 #[wasm_bindgen]
-pub struct WasmSession(input_v1::Session);
+pub struct WasmSession {
+    session: input_v1::Session,
+    header: input_v1::Header,
+    stages: Vec<store::StoreStage>,
+    store: Option<StoreWriter<JsSink>>,
+    started: f64,
+}
+
+#[wasm_bindgen(typescript_custom_section)]
+const STORE_TS: &'static str = r#"
+/** Where a results store's bytes go (`attachStore`). `file` indexes `STORE_FILES`. `write` puts bytes at an offset (the
+ * array is a view into wasm memory, valid only during the call); `replace` sets a file's whole content. */
+export interface StoreSink {
+  write(file: number, at: number, bytes: Uint8Array): void
+  replace(file: number, bytes: Uint8Array): void
+  flush(): void
+}
+/** `attachStore`'s options. */
+export interface StoreConfig {
+  precision?: 'f32' | 'f64'
+  bufferBytes?: number
+  chunkBytes?: number
+  /** Per stage: keep every n-th sample's frame (and each stage's first and last). */
+  recordEvery?: number[]
+  inputHash?: string
+}
+"#;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(typescript_type = "StoreSink")]
+    pub type JsStoreSink;
+    #[wasm_bindgen(method, catch)]
+    fn write(this: &JsStoreSink, file: u32, at: f64, bytes: &[u8]) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn replace(this: &JsStoreSink, file: u32, bytes: &[u8]) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn flush(this: &JsStoreSink) -> Result<(), JsValue>;
+    #[wasm_bindgen(typescript_type = "StoreConfig")]
+    pub type JsStoreConfig;
+}
+
+struct JsSink(JsStoreSink);
+
+fn js_message(e: JsValue) -> String {
+    e.as_string()
+        .or_else(|| js_sys::Error::from(e).message().as_string())
+        .unwrap_or_else(|| "store sink error".into())
+}
+
+impl StoreSink for JsSink {
+    fn write(&mut self, file: StoreFile, at: u64, bytes: &[u8]) -> Result<(), String> {
+        self.0
+            .write(file.index(), at as f64, bytes)
+            .map_err(js_message)
+    }
+    fn replace(&mut self, file: StoreFile, bytes: &[u8]) -> Result<(), String> {
+        self.0.replace(file.index(), bytes).map_err(js_message)
+    }
+    fn flush(&mut self) -> Result<(), String> {
+        self.0.flush().map_err(js_message)
+    }
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct StoreConfig {
+    precision: Option<String>,
+    buffer_bytes: Option<usize>,
+    chunk_bytes: Option<usize>,
+    record_every: Vec<u32>,
+    input_hash: String,
+}
+
+/// The results store's file names, in the order a `StoreSink` receives them as numbers.
+#[wasm_bindgen(js_name = storeFiles)]
+pub fn store_files() -> Vec<String> {
+    StoreFile::ALL
+        .iter()
+        .map(|f| f.name().to_string())
+        .collect()
+}
 
 /// Decodes a `CarapaceInputV1`-shaped JS value (see `input_v1`'s table
 /// doc comments for the exact field names — `#[serde(rename_all =
@@ -40,8 +122,16 @@ pub fn decode_input(value: Ts<CarapaceInputV1>) -> Result<WasmSession, JsValue> 
     let input: CarapaceInputV1 = value
         .to_rust()
         .map_err(|error| JsValue::from_str(&format!("malformed CarapaceInputV1: {error}")))?;
+    let header = input.header.clone();
+    let stages = store::stages_of(&input);
     let session = input_v1::decode(input).map_err(to_js_error)?;
-    Ok(WasmSession(session))
+    Ok(WasmSession {
+        session,
+        header,
+        stages,
+        store: None,
+        started: 0.0,
+    })
 }
 
 #[wasm_bindgen]
@@ -56,7 +146,28 @@ impl WasmSession {
     /// recorder count: an object (or array) per recorder or per sample costs more than the analysis with
     /// tens of thousands of recorders.
     pub fn advance(&mut self, step_budget: u32) -> Result<Ts<input_v1::StepOutcome>, JsValue> {
-        let mut outcome = self.0.advance(step_budget);
+        let mut outcome = self.session.advance(step_budget);
+        if let Some(writer) = &mut self.store {
+            // The store keeps the samples: return only the outcome's progress fields, plus the store's counts.
+            let elapsed = (js_sys::Date::now() - self.started) / 1000.0;
+            writer
+                .push(&outcome, elapsed)
+                .map_err(|e| JsValue::from_str(&e))?;
+            outcome.recorder_samples = Default::default();
+            outcome.bulk_batches = Vec::new();
+            let js: JsValue = Tsify::into_js(&outcome)
+                .map_err(|error| JsValue::from_str(&error.to_string()))?
+                .into();
+            let m = writer.manifest();
+            for (key, value) in [
+                ("engineSamples", f64::from(m.engine_samples)),
+                ("recordedSamples", f64::from(m.recorded_samples)),
+                ("storeBytes", writer.bytes_written() as f64),
+            ] {
+                js_sys::Reflect::set(&js, &key.into(), &value.into())?;
+            }
+            return Ok(Ts::new_unchecked(js));
+        }
         // Bulk frames are the one large payload: leave them out of the serde pass and attach them
         // as `Float64Array`s, each a fresh buffer the caller can transfer.
         let bulk_batches = std::mem::take(&mut outcome.bulk_batches);
@@ -114,7 +225,7 @@ impl WasmSession {
     /// `advance` reports `done`, or whenever a stage has completed.
     #[wasm_bindgen(js_name = modalResults)]
     pub fn modal_results(&self) -> Result<Ts<input_v1::ModalResultsReport>, JsValue> {
-        self.0
+        self.session
             .modal_results()
             .into_ts()
             .map_err(|error| JsValue::from_str(&error.to_string()))
@@ -125,7 +236,7 @@ impl WasmSession {
     /// `decodeInput`; empty when the model has no `embeddedBars`.
     #[wasm_bindgen(js_name = modelOutput)]
     pub fn model_output(&self) -> Result<Ts<input_v1::ModelOutput>, JsValue> {
-        self.0
+        self.session
             .model_output()
             .clone()
             .into_ts()
@@ -137,7 +248,84 @@ impl WasmSession {
     /// completed.
     #[wasm_bindgen(js_name = currentStageId)]
     pub fn current_stage_id(&self) -> Option<String> {
-        self.0.current_stage_id().map(str::to_owned)
+        self.session.current_stage_id().map(str::to_owned)
+    }
+
+    /// Writes this run's results to a results store through `sink` from here on (`docs/results-store.md`): call it before
+    /// the first `advance`. `advance` then returns no recorder samples. Returns the store's manifest (its channels and
+    /// stages).
+    #[wasm_bindgen(js_name = attachStore)]
+    pub fn attach_store(
+        &mut self,
+        sink: JsStoreSink,
+        config: JsStoreConfig,
+    ) -> Result<JsValue, JsValue> {
+        let config: StoreConfig = if JsValue::from(config.clone()).is_undefined() {
+            StoreConfig::default()
+        } else {
+            serde_wasm_bindgen::from_value(config.into())
+                .map_err(|e| JsValue::from_str(&format!("malformed StoreConfig: {e}")))?
+        };
+        let defaults = StoreOptions::default();
+        let options = StoreOptions {
+            precision: match config.precision.as_deref() {
+                None | Some("f32") => Precision::F32,
+                Some("f64") => Precision::F64,
+                Some(other) => {
+                    return Err(JsValue::from_str(&format!("precision {other}: f32 or f64")))
+                }
+            },
+            buffer_bytes: config.buffer_bytes.unwrap_or(defaults.buffer_bytes),
+            chunk_bytes: config.chunk_bytes.unwrap_or(defaults.chunk_bytes),
+            record_every: config.record_every,
+            input_hash: config.input_hash,
+        };
+        let writer = StoreWriter::new(
+            JsSink(sink),
+            &self.header,
+            self.session.store_channels(),
+            self.stages.clone(),
+            options,
+        )
+        .map_err(|e| JsValue::from_str(&e))?;
+        let manifest = serde_wasm_bindgen::to_value(writer.manifest())
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        self.store = Some(writer);
+        self.started = js_sys::Date::now();
+        Ok(manifest)
+    }
+
+    /// Makes recent samples, the step table and the running summary readable (call every second or two).
+    #[wasm_bindgen(js_name = checkpointStore)]
+    pub fn checkpoint_store(&mut self) -> Result<(), JsValue> {
+        match &mut self.store {
+            Some(writer) => writer.checkpoint().map_err(|e| JsValue::from_str(&e)),
+            None => Ok(()),
+        }
+    }
+
+    /// Ends the store: writes the modal results, the status (`complete`, `failed`, `cancelled`) and an error, flushes.
+    #[wasm_bindgen(js_name = finishStore)]
+    pub fn finish_store(&mut self, status: &str, error: JsValue) -> Result<(), JsValue> {
+        let Some(writer) = &mut self.store else {
+            return Ok(());
+        };
+        let modal = serde_json::to_vec(&self.session.modal_results())
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        writer
+            .set_modal(&modal)
+            .map_err(|e| JsValue::from_str(&e))?;
+        let error = if error.is_undefined() || error.is_null() {
+            None
+        } else {
+            Some(
+                serde_wasm_bindgen::from_value::<serde_json::Value>(error)
+                    .map_err(|e| JsValue::from_str(&e.to_string()))?,
+            )
+        };
+        writer
+            .finish(status, error)
+            .map_err(|e| JsValue::from_str(&e))
     }
 }
 
