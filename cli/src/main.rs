@@ -70,9 +70,10 @@ enum Command {
         /// Keep every n-th sample's frame (and each stage's first and last); summaries still see every sample.
         #[arg(long, default_value_t = 1)]
         record_every: u32,
-        /// Recorded with the store, for a frontend to match results to its model.
-        #[arg(long, default_value = "")]
-        input_hash: String,
+        /// Recorded with the store, for a frontend to match results to its model. Default: the SHA-256 of the model file's
+        /// bytes (what PySees records for a model it exports).
+        #[arg(long)]
+        input_hash: Option<String>,
     },
     /// Inspect a results store.
     Store {
@@ -578,9 +579,10 @@ fn run_store(
     progress: bool,
     precision: Precision,
     record_every: u32,
-    input_hash: String,
+    input_hash: Option<String>,
 ) -> std::io::Result<bool> {
     let text = read_source(model)?;
+    let input_hash = input_hash.unwrap_or_else(|| store::sha256_hex(text.as_bytes()));
     let input: CarapaceInputV1 = match serde_json::from_str(&text) {
         Ok(input) => input,
         Err(e) => {

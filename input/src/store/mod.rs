@@ -7,10 +7,12 @@
 
 mod crc;
 mod reader;
+mod sha256;
 mod writer;
 
 pub use crc::crc32;
 pub use reader::{FrameChunk, StageSummary, StepRecord, StoreReader, StoreSource, Tile};
+pub use sha256::sha256_hex;
 pub use writer::{DirSink, MemorySink, StoreOptions, StoreSink, StoreWriter};
 
 use serde::{Deserialize, Serialize};
