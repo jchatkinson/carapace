@@ -1,3 +1,5 @@
+> **Superseded** by the results store (`docs/results-store.md`): PySees no longer keeps results in IndexedDB. Kept for history.
+
 # Batched results storage with IndexedDB
 
 **Status: implemented; capability audit updated 2026-10-01** — this document

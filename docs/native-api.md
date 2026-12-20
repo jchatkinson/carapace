@@ -51,6 +51,14 @@ cargo run -p carapace-cli -- subdivide-shells input.json [--out mesh.json] [--pr
 
 Examples live in `examples/models/` and are run by the `bundled_example_models_run` test, so they stay valid.
 
+## Results store
+
+`run --store <dir>` writes the run's recorders to a results store instead of the report's recorder samples: step records,
+row chunks, column tiles and per-stage summaries, readable while the run goes on (`docs/results-store.md`). Options:
+`--precision f32|f64` (default f32), `--record-every n` (keep every nth step's row; every step's record and the summaries
+cover all of them), `--input-hash` (default: the SHA-256 of the model file). `store info <dir>` prints the manifest's
+status, counts and size. `version` prints the engine and store versions.
+
 ## Threads
 
 Native only, behind the `parallel` feature (the CLI and Python package enable it; `carapace-wasm` never does and
