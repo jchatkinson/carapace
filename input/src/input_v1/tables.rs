@@ -759,6 +759,38 @@ pub struct Shell4Table {
     pub section: Vec<u32>,
 }
 
+/// Perform-3D style shear-wall panels (`core::FiberWall`, 3D models only). `nodeIds` has stride 4 in Perform's order: `I`,
+/// `J` along the bottom edge, `K` above `I`, `L` above `J` (a rectangle). `fiberSection` indexes `fibers` (`y` across the
+/// panel from its centre toward `J`, `z` zero). `shearStiffness` is G times the shear thickness, `transverseStiffness` the
+/// horizontal modulus times the transverse thickness; `outOfPlane` is `[bending thickness, modulus, torsion thickness,
+/// Poisson ratio]`. `pDelta` (optional, default false) adds the panel's leaning-column geometric stiffness.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct FiberWallTable {
+    pub node_ids: Vec<u32>,
+    pub fiber_section: Vec<u32>,
+    pub shear_stiffness: Vec<f64>,
+    pub transverse_stiffness: Vec<f64>,
+    pub out_of_plane: Vec<[f64; 4]>,
+    #[serde(default)]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub p_delta: Vec<bool>,
+}
+
+/// Elements left out of the model until an `installStaged` stage (3D only): each row names one element by kind and row.
+/// Until then a staged element stiffens, loads and weighs nothing; installed, it is stress-free at the state it joins
+/// (Perform-3D's `*BUILD`, a construction sequence).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct StagedElementTable {
+    pub element_kind: Vec<ElementKind>,
+    pub element_index: Vec<u32>,
+}
+
 /// One macro wall row. `corners` and stations index `nodes`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
@@ -1082,10 +1114,11 @@ pub enum ElementKind {
     StudWall,
     Diaphragm,
     JoistFloor,
+    FiberWall,
 }
 
 impl ElementKind {
-    pub const ALL: [ElementKind; 18] = [
+    pub const ALL: [ElementKind; 19] = [
         ElementKind::Truss,
         ElementKind::ElasticBeamColumn2d,
         ElementKind::ElasticBeamColumn3d,
@@ -1104,6 +1137,7 @@ impl ElementKind {
         ElementKind::StudWall,
         ElementKind::Diaphragm,
         ElementKind::JoistFloor,
+        ElementKind::FiberWall,
     ];
 
     /// The kind's table name as `DecodeError`s report it (snake_case).
@@ -1127,6 +1161,7 @@ impl ElementKind {
             ElementKind::StudWall => "stud_walls",
             ElementKind::Diaphragm => "diaphragms",
             ElementKind::JoistFloor => "joist_floors",
+            ElementKind::FiberWall => "fiber_walls",
         }
     }
 
@@ -1148,7 +1183,7 @@ impl ElementKind {
             | ElementKind::ShellT3
             | ElementKind::Shell4 => Some(3),
             ElementKind::StudWall => None,
-            ElementKind::Diaphragm | ElementKind::JoistFloor => Some(3),
+            ElementKind::Diaphragm | ElementKind::JoistFloor | ElementKind::FiberWall => Some(3),
         }
     }
 

@@ -12,6 +12,9 @@ use std::sync::atomic::AtomicBool;
 use carapace_core::analysis::{set_parallelism, Parallelism};
 use carapace_input::building::{expand, BuildingSpec, ExpandOptions, UpAxis};
 use carapace_input::input_v1::{decode, run_many, CarapaceInputV1, RunOptions, Session};
+use carapace_input::store::{
+    self, DirSink, Precision, StoreFile, StoreOptions, StoreReader, StoreWriter,
+};
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 
@@ -23,6 +26,12 @@ use serde::Serialize;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Subcommand)]
+enum StoreCommand {
+    /// The manifest, the sizes and the per-stage sample counts of a results store.
+    Info { dir: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -51,7 +60,29 @@ enum Command {
         /// Threads for the solver and element assembly (`0` = all cores). Results do not depend on it.
         #[arg(long, default_value_t = 1)]
         threads: usize,
+        /// Write the results to a results store in this directory (`docs/results-store.md`) instead of a JSON report.
+        /// stdout then gets one JSON summary at the end; `cancel` on stdin (a model file, not `-`) stops the run.
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// Stored value precision: `f32` or `f64`.
+        #[arg(long, default_value = "f32")]
+        precision: String,
+        /// Keep every n-th sample's frame (and each stage's first and last); summaries still see every sample. One n for
+        /// every stage, or one per stage separated by commas (`1,1,4,1`).
+        #[arg(long, default_value = "1", value_delimiter = ',')]
+        record_every: Vec<u32>,
+        /// Recorded with the store, for a frontend to match results to its model. Default: the SHA-256 of the model file's
+        /// bytes (what PySees records for a model it exports).
+        #[arg(long)]
+        input_hash: Option<String>,
     },
+    /// Inspect a results store.
+    Store {
+        #[command(subcommand)]
+        command: StoreCommand,
+    },
+    /// Print this build's versions as JSON.
+    Version,
     /// Run several independent models concurrently; one result per model, in argument order.
     Batch {
         /// Model files.
@@ -428,6 +459,45 @@ fn execute(cli: Cli) -> std::io::Result<bool> {
             emit(&serde_json::json!({ "results": results }), pretty, None)?;
             Ok(ok)
         }
+        Command::Version => {
+            emit(
+                &serde_json::json!({
+                    "engineVersion": env!("CARGO_PKG_VERSION"),
+                    "storeVersion": store::STORE_VERSION,
+                    "release": option_env!("CARAPACE_RELEASE"),
+                    "commit": option_env!("CARAPACE_COMMIT"),
+                    "dirty": option_env!("CARAPACE_DIRTY") == Some("true"),
+                    "features": ["parallel", "store"],
+                }),
+                false,
+                None,
+            )?;
+            Ok(true)
+        }
+        Command::Store {
+            command: StoreCommand::Info { dir },
+        } => {
+            let reader = match StoreReader::open_dir(&dir) {
+                Ok(reader) => reader,
+                Err(e) => return Err(std::io::Error::other(e)),
+            };
+            let steps = reader.steps().map_err(std::io::Error::other)?;
+            let m = &reader.manifest;
+            let bytes: u64 = StoreFile::ALL
+                .iter()
+                .map(|f| dir.join(f.name()).metadata().map_or(0, |m| m.len()))
+                .sum();
+            emit(
+                &serde_json::json!({
+                    "status": m.status, "precision": m.precision, "columns": m.columns, "channels": m.channels.len(),
+                    "stages": m.stages, "engineSamples": steps.len(), "recordedSamples": reader.recorded_samples(),
+                    "frameChunks": reader.frames.len(), "tiles": reader.tiles.len(), "bytes": bytes, "error": m.error,
+                }),
+                true,
+                None,
+            )?;
+            Ok(true)
+        }
         Command::Run {
             model,
             out,
@@ -435,9 +505,33 @@ fn execute(cli: Cli) -> std::io::Result<bool> {
             progress,
             pretty,
             threads,
+            store,
+            precision,
+            record_every,
+            input_hash,
         } => {
             if threads != 1 {
                 set_parallelism(Parallelism::Threads(threads));
+            }
+            if let Some(dir) = store {
+                let precision = match precision.as_str() {
+                    "f32" => Precision::F32,
+                    "f64" => Precision::F64,
+                    other => {
+                        return Err(std::io::Error::other(format!(
+                            "--precision {other}: f32 or f64"
+                        )))
+                    }
+                };
+                return run_store(
+                    &model,
+                    &dir,
+                    step_budget,
+                    progress,
+                    precision,
+                    record_every,
+                    input_hash,
+                );
             }
             let mut session = match load(&model)? {
                 Ok(session) => session,
@@ -476,6 +570,128 @@ fn execute(cli: Cli) -> std::io::Result<bool> {
             Ok(ok)
         }
     }
+}
+
+/// `run --store`: steps the session, writing every outcome to a results store, checkpointing every two seconds so a reader
+/// can follow the run. Prints one JSON summary on stdout; `--progress` writes a JSON line per slice to stderr.
+fn run_store(
+    model: &PathBuf,
+    dir: &PathBuf,
+    step_budget: u32,
+    progress: bool,
+    precision: Precision,
+    record_every: Vec<u32>,
+    input_hash: Option<String>,
+) -> std::io::Result<bool> {
+    let text = read_source(model)?;
+    let input_hash = input_hash.unwrap_or_else(|| store::sha256_hex(text.as_bytes()));
+    let input: CarapaceInputV1 = match serde_json::from_str(&text) {
+        Ok(input) => input,
+        Err(e) => {
+            emit(
+                &serde_json::json!({ "valid": false, "errors": [Diagnostic { stage: "parse", path: None, detail: e.to_string().into() }] }),
+                false,
+                None,
+            )?;
+            return Ok(false);
+        }
+    };
+    let header = input.header.clone();
+    let stages = store::stages_of(&input);
+    let options = StoreOptions {
+        precision,
+        record_every: match record_every.as_slice() {
+            [n] => vec![*n; stages.len()],
+            list => list.to_vec(),
+        },
+        input_hash,
+        ..StoreOptions::default()
+    };
+    let mut session = match decode(input) {
+        Ok(session) => session,
+        Err(e) => {
+            let detail = serde_json::to_value(&e).unwrap_or_default();
+            emit(
+                &serde_json::json!({ "valid": false, "errors": [Diagnostic { stage: "decode", path: None, detail }] }),
+                false,
+                None,
+            )?;
+            return Ok(false);
+        }
+    };
+    let sink = DirSink::create(dir).map_err(std::io::Error::other)?;
+    let mut tracker = store::ProgressTracker::new(stages.clone());
+    let mut last_progress: Option<std::time::Instant> = None;
+    let mut writer = StoreWriter::new(sink, &header, session.store_channels(), stages, options)
+        .map_err(std::io::Error::other)?;
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    if model.as_os_str() != "-" {
+        let cancel = cancel.clone();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            while std::io::stdin().read_line(&mut line).is_ok_and(|n| n > 0) {
+                if line.trim() == "cancel" {
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return;
+                }
+                line.clear();
+            }
+        });
+    }
+    let started = std::time::Instant::now();
+    let mut last_checkpoint = started;
+    let mut steps = 0u64;
+    let (status, error) = loop {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            break ("cancelled", None);
+        }
+        let stage_id = session.current_stage_id().map(str::to_owned);
+        let outcome = session.advance(step_budget.max(1));
+        steps += u64::from(outcome.steps_taken);
+        let elapsed = started.elapsed().as_secs_f64();
+        tracker.observe(&outcome, stage_id.as_deref());
+        writer
+            .push(&outcome, elapsed)
+            .map_err(std::io::Error::other)?;
+        if outcome.stage_complete || last_checkpoint.elapsed().as_secs_f64() > 2.0 {
+            writer.checkpoint().map_err(std::io::Error::other)?;
+            last_checkpoint = std::time::Instant::now();
+        }
+        // A progress record at most every 250 ms, and at each stage end and at the end.
+        let due = last_progress.is_none_or(|t| t.elapsed().as_millis() >= 250);
+        if progress && (due || outcome.stage_complete || outcome.done || outcome.error.is_some()) {
+            let mut record = serde_json::to_value(tracker.record(elapsed)).unwrap_or_default();
+            record["recordedSamples"] = writer.manifest().recorded_samples.into();
+            record["storeBytes"] = writer.bytes_written().into();
+            eprintln!("{record}");
+            last_progress = Some(std::time::Instant::now());
+        }
+        if let Some(error) = &outcome.error {
+            break (
+                "failed",
+                Some(serde_json::to_value(error).unwrap_or_default()),
+            );
+        }
+        if outcome.done {
+            break ("complete", None);
+        }
+    };
+    let modal = serde_json::to_vec(&session.modal_results()).map_err(std::io::Error::other)?;
+    writer.set_modal(&modal).map_err(std::io::Error::other)?;
+    writer
+        .finish(status, error.clone())
+        .map_err(std::io::Error::other)?;
+    let m = writer.manifest();
+    emit(
+        &serde_json::json!({
+            "valid": true, "status": status, "error": error, "store": dir, "steps": steps,
+            "engineSamples": m.engine_samples, "recordedSamples": m.recorded_samples,
+            "elapsed": started.elapsed().as_secs_f64(),
+        }),
+        false,
+        None,
+    )?;
+    Ok(status == "complete")
 }
 
 fn main() -> ExitCode {

@@ -1,7 +1,8 @@
 name: Release
 # Pushing a tag vX.Y.Z (matching the workspace version in Cargo.toml) builds the wasm with the pinned toolchain
 # (rust-toolchain.toml), smoke-tests it and publishes it as a GitHub release asset that PySees fetches
-# (its scripts/fetch-carapace.sh).
+# (its scripts/fetch-carapace.sh); then adds the native CLI for each platform (what PySees' companion runs: a native run
+# needs the CLI of the same release as the Studio's wasm).
 on:
   push:
     tags: ["v*"]
@@ -20,7 +21,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with: { tool: "wasm-bindgen@0.2.128" }
       - uses: actions/setup-node@v5
-        with: { node-version: 22 }
+        with: { node-version-file: .nvmrc }
       - run: scripts/build-wasm.sh pkg
       - run: node wasm-bridge/tests/boundary-smoke.ts
       - run: node wasm-bridge/tests/section-probe-smoke.ts
@@ -32,3 +33,41 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/carapace-wasm-"$GITHUB_REF_NAME".tar.gz dist/carapace-wasm-"$GITHUB_REF_NAME".tar.gz.sha256 \
             --title "$GITHUB_REF_NAME" --generate-notes
+
+  cli:
+    needs: wasm
+    permissions: { contents: write }
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, exe: carapace, archive: tar.gz }
+          - { os: macos-latest, target: aarch64-apple-darwin, exe: carapace, archive: tar.gz }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, exe: carapace.exe, archive: zip }
+    runs-on: ${{ matrix.os }}
+    defaults: { run: { shell: bash } }
+    env:
+      CARAPACE_RELEASE: ${{ github.ref_name }}
+      CARAPACE_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup install
+      - uses: Swatinem/rust-cache@v2
+        with: { key: "${{ matrix.target }}" }
+      - run: cargo build --release -p carapace-cli
+      - name: Reports its release
+        run: |
+          target/release/${{ matrix.exe }} version | tee version.json
+          grep -q "\"release\":\"$GITHUB_REF_NAME\"" version.json
+          target/release/${{ matrix.exe }} run --store smoke-store --progress examples/models/portal_frame_2d.json
+      - name: Package
+        run: |
+          name="carapace-cli-$GITHUB_REF_NAME-${{ matrix.target }}"
+          mkdir -p dist/"$name" && cp target/release/${{ matrix.exe }} README.md dist/"$name"/
+          cd dist
+          if [ "${{ matrix.archive }}" = zip ]; then 7z a -bd "$name.zip" "$name" > /dev/null; else tar czf "$name.tar.gz" "$name"; fi
+          file="$name.${{ matrix.archive }}"
+          (sha256sum "$file" 2>/dev/null || shasum -a 256 "$file") | awk '{print $1}' > "$file.sha256"
+      - name: Upload
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release upload "$GITHUB_REF_NAME" dist/carapace-cli-*.${{ matrix.archive }} dist/carapace-cli-*.${{ matrix.archive }}.sha256

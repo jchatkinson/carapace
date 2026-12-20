@@ -5,7 +5,7 @@ exclude = ["py"]
 members = ["core", "input", "mesh2d", "areamesh", "wasm-bridge", "cli"]
 
 [workspace.package]
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 
 [profile.release]

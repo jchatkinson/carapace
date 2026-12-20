@@ -91,6 +91,8 @@ Only `header` is required.
 | `studWalls` | `StudWallSpec[]` | both (profile from `header.ndm`) |
 | `diaphragms` | `DiaphragmTable` | 3D |
 | `joistFloors` | `JoistFloorSpec[]` | 3D |
+| `fiberWalls` | `FiberWallTable` | 3D |
+| `stagedElements` | `StagedElementTable` | 3D |
 | `floorLoads` | `FloorTransferSpec[]` | both (reactions become `wallLoad`s of the row's pattern at decode) |
 | `zeroLengths` | `ZeroLengthTable` | both |
 | `zeroLengthSections` | `ZeroLengthSectionTable` | both |
@@ -149,6 +151,7 @@ to other arena entries; cycles are rejected (`cyclicMaterialReference`).
 | `series` | `children: materialIndex[]` |
 | `minMax` | `inner`, `minStrain`, `maxStrain` |
 | `hysteretic` | `mom1p`/`rot1p`..`mom3p`/`rot3p`, `mom1n`/`rot1n`..`mom3n`/`rot3n`, `pinchX`, `pinchY`, `damfc1`, `damfc2`, `beta` |
+| `hystereticSm` | `posEnv: [stress, strain][]` (2–7 points, strain increasing from a positive first one), `negEnv` (2–7 points, or absent/empty = the positive side mirrored), `pinch: [x, y]` (default `[1, 1]`), `damage: [ductility, energy]` (a negative ductility factor counts both sides), `beta`, `degEnv: [pos, neg]`, `rotY: [pos, neg]` (defaults 0). OpenSees' `HystereticSM` as of v3.8.0; a backbone OpenSees refuses is `invalidMaterial`. |
 | `csfmRebar` | `es`, `fy`, `ft`, `epsU`, `fctm`, `ecm`, `diameter`, `rhoEff`, `lambda`, `tensionStiffening`. The CSFM embedded-rebar law; see [CSFM](#csfm-concrete-and-embedded-rebar). |
 | `anchorage` | `tension`, `slack`, `bearing: { kind: "linear", k } \| { kind: "o86Crush", qr }`; invalid values are `invalidAnchorageMaterial`. |
 | `pinching4` | `stress1p`/`strain1p`..`4p`, `…1n`..`4n`, `rDispP/N`, `rForceP/N`, `uForceP/N`, `gammaKParams`/`gammaDParams`/`gammaFParams` (4-tuples) with `gammaKLimit`/`gammaDLimit`/`gammaFLimit`, `gammaE`, `dmgCyc: "energyBased" \| "cycleBased"` |
@@ -395,6 +398,10 @@ order; the host's nodes as `nodes` rows). Results are indexed `(bar, segment)`; 
 `csfmRebar` bar, `routing` (`"tcm"` or `"pom"`) and `sr` (crack spacing, mm; `0` for POM) report
 what the material resolved to.
 
+### Fiber walls
+
+`fiberWalls` is 3D only. A row is one Perform-3D style shear-wall panel (`core::FiberWall`): `nodeIds` (stride 4) in Perform's order `I`, `J` along the bottom edge, `K` above `I`, `L` above `J`, with the sides `I-K` and `J-L` parallel: a rectangle or a trapezoid such as a ramp wall (sides within about half a degree, nodes within 1% of the panel's size of its plane, else `invalidElement`); `fiberSection` indexes `fibers` (`y` across the panel from its centre toward `J`, `z` must be 0; the fibers' strain is `eps0 - y kappa`); `shearStiffness` (G times shear thickness); `transverseStiffness` (horizontal modulus times transverse thickness); `outOfPlane` `[bending thickness, modulus, torsion thickness, Poisson ratio]`; optional `pDelta` (bool per row). In plane the vertical strain is linear across the length and constant up the height (`(w_top(y) - w_bottom(y)) / h`), the shear strain constant (`(u_top - u_bottom) / h + mean dw/dy`), the horizontal strain taken on each edge and varied linearly up the height. Out of plane it is a MITC4 plate with no membrane, its twisting scaled by `(torsion / bending thickness)^3`. The nodes get no in-plane rotational stiffness beyond a token `1e-6 G t b h` spring on each node's rotation less the panel's (frames that must be fixed to the wall are embedded in it, as in Perform). `pDelta` adds the panel's axial force on the top edge's sway (along the panel and normal to it) over the height. No mass. Element force recorders give 29 components: the 24 nodal forces (global axes, `I J K L`), then the axial force (tension positive), in-plane moment, shear force and the horizontal force on the bottom and top edges per unit height. Fiber recorders read point 0.
+
 ### Fiber sections
 
 `FiberTable` (`y`, `z?`, `area`, `material`) holds fibers for all sections,
@@ -499,6 +506,7 @@ Stages run in order.
 | `responseSpectrum` | `id`, `modes`, `direction` (global translation, 0-based), `series: TimeSeriesSpec` (Sa against period), `scaleFactor` |
 | `reset` | `id` |
 | `installSheathing` | `id` |
+| `installStaged` | `id` |
 | `transient` | `id`, `steps`, `dt`, `damping: { alphaM, betaK, betaKComm?, betaKInit?, modalAnchors? }`, `groundMotions: GroundMotionSpec[]`, `algorithm?`, `convergence?` |
 
 `damping` is OpenSees' `rayleigh alphaM betaK betaKinit betaKcomm`:
@@ -546,6 +554,14 @@ the hand-calc stick takedown. Installation is stress-free (each field measures i
 continuous, so the stages after it put only their own loads on the sheathing. The intended order is gravity stages,
 `installSheathing`, then lateral stages. It takes no steps, records nothing and leaves the load factor as it was; a
 second one installs nothing more. See `docs/stud-wall-panel.md` §6.1 and §6.4.
+
+`installStaged` (3D) installs every `stagedElements` row (`{ elementKind: [], elementIndex: [] }`, one element of any kind per
+row) not installed yet. Until then a staged element stiffens, loads and weighs nothing, and a node only it connects has no
+equations; from then on it measures its nodes' displacements from where they were when it was installed, so it is
+stress-free there and carries only what later stages apply (Perform-3D's `*BUILD`: outriggers left out of the gravity
+analysis). Its force and fiber recorders read zero before. It takes no steps, records nothing and leaves the load factor as
+it was; a second one installs nothing more. A row staging an element twice is `invalidRow`; the table in a 2D model is an
+error.
 
 `header.recordInitial` (optional, default `false`): record one sample of every supported
 recorder at the start of each `static`/`transient` stage, before its first step, at

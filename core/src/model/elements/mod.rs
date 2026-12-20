@@ -16,6 +16,7 @@ mod diaphragm;
 mod disp_beam_column;
 mod elastic_beam_column;
 mod embedded_bar;
+mod fiber_wall;
 mod floor_zone;
 mod force_beam_column;
 mod joint_offset;
@@ -26,6 +27,7 @@ mod shear_law;
 mod shell3;
 mod shell4;
 mod shell_t3;
+mod staged;
 mod stud_wall;
 mod tri3;
 mod truss;
@@ -37,6 +39,7 @@ pub use diaphragm::{Diaphragm, DiaphragmBayResponse, DiaphragmLayout, DiaphragmR
 pub use disp_beam_column::{DispBeamColumn, DispBeamColumn3};
 pub use elastic_beam_column::{ElasticBeamColumn, ElasticBeamColumn3, ShearDeformation};
 pub use embedded_bar::{EmbeddedBar, EmbeddedBarHost};
+pub use fiber_wall::{FiberWall, WallOutOfPlane};
 pub use force_beam_column::{ForceBeamColumn, ForceBeamColumn3};
 pub use joint_offset::JointOffsets;
 pub use joist_floor::{
@@ -49,6 +52,7 @@ pub use shear_law::WallShearLaw;
 pub use shell3::Shell3;
 pub use shell4::Shell4;
 pub use shell_t3::{ShellT3, ShellT3Integration};
+pub use staged::Staged3;
 pub use stud_wall::{
     ChordDistribution, FloorZone, StudWall, StudWallError, StudWallLayout, StudWallResponse,
     WallAxialResponse, WallBaseResponse, WallBearing, WallChord, WallChordResponse, WallFloorBay,
@@ -720,11 +724,20 @@ pub enum Element3 {
     Diaphragm(Diaphragm<Node3Id>),
     /// One-way joist floor bearing on support lines.
     JoistFloor(JoistFloor<Node3Id>),
+    /// A Perform-3D style shear-wall panel: fibers in plane, elastic shear and out of plane.
+    FiberWall(FiberWall),
+    /// An element that joins the model at an `install` (`Staged3`).
+    Staged(Box<Staged3>),
 }
 
 const SHELL: &str = "shell elements assemble through ElementOps, not the two-node path";
 
 impl Element3 {
+    /// This element left out of the model until `Domain::install_staged_elements` (`Staged3`).
+    pub fn staged(self) -> Self {
+        Element3::Staged(Box::new(Staged3::new(self)))
+    }
+
     /// A beam-column's rigid end offsets, if it has any.
     fn joint_offsets(&self) -> Option<JointOffsets<3>> {
         match self {
@@ -748,6 +761,8 @@ impl Element3 {
             Element3::StudWall(w) => NodeList::Borrowed(w.nodes()),
             Element3::Diaphragm(d) => NodeList::Borrowed(d.nodes()),
             Element3::JoistFloor(f) => NodeList::Borrowed(f.nodes()),
+            Element3::FiberWall(w) => w.nodes.into_iter().collect(),
+            Element3::Staged(s) => s.element.nodes(),
             _ => self.pair().into_iter().collect(),
         }
     }
@@ -760,7 +775,9 @@ impl Element3 {
             | Element3::Shell4(_)
             | Element3::StudWall(_)
             | Element3::Diaphragm(_)
-            | Element3::JoistFloor(_) => unreachable!("{SHELL}"),
+            | Element3::JoistFloor(_)
+            | Element3::FiberWall(_)
+            | Element3::Staged(_) => unreachable!("{SHELL}"),
             Element3::Truss3(t) => [t.node_i, t.node_j],
             Element3::ZeroLength3(z) => [z.node_i, z.node_j],
             Element3::ZeroLengthSection3(z) => [z.node_i, z.node_j],
@@ -810,7 +827,9 @@ impl Element3 {
             | Element3::Shell4(_)
             | Element3::StudWall(_)
             | Element3::Diaphragm(_)
-            | Element3::JoistFloor(_) => unreachable!("{SHELL}"),
+            | Element3::JoistFloor(_)
+            | Element3::FiberWall(_)
+            | Element3::Staged(_) => unreachable!("{SHELL}"),
         }
     }
 
@@ -897,7 +916,9 @@ impl Element3 {
             | Element3::Shell4(_)
             | Element3::StudWall(_)
             | Element3::Diaphragm(_)
-            | Element3::JoistFloor(_) => unreachable!("{SHELL}"),
+            | Element3::JoistFloor(_)
+            | Element3::FiberWall(_)
+            | Element3::Staged(_) => unreachable!("{SHELL}"),
         }
     }
 
@@ -916,7 +937,9 @@ impl Element3 {
             | Element3::Shell4(_)
             | Element3::StudWall(_)
             | Element3::Diaphragm(_)
-            | Element3::JoistFloor(_) => unreachable!("{SHELL}"),
+            | Element3::JoistFloor(_)
+            | Element3::FiberWall(_)
+            | Element3::Staged(_) => unreachable!("{SHELL}"),
         }
     }
 
@@ -936,7 +959,9 @@ impl Element3 {
             | Element3::Shell4(_)
             | Element3::StudWall(_)
             | Element3::Diaphragm(_)
-            | Element3::JoistFloor(_) => unreachable!("{SHELL}"),
+            | Element3::JoistFloor(_)
+            | Element3::FiberWall(_)
+            | Element3::Staged(_) => unreachable!("{SHELL}"),
         }
     }
 
@@ -956,7 +981,9 @@ impl Element3 {
             | Element3::Shell4(_)
             | Element3::StudWall(_)
             | Element3::Diaphragm(_)
-            | Element3::JoistFloor(_) => None,
+            | Element3::JoistFloor(_)
+            | Element3::FiberWall(_)
+            | Element3::Staged(_) => None,
         }
     }
 }
@@ -991,6 +1018,21 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
         }
     }
 
+    fn stage(&mut self) -> bool {
+        if matches!(self, Element3::Staged(_)) {
+            return false;
+        }
+        *self = self.clone().staged();
+        true
+    }
+
+    fn install_staged(&mut self, nodes: &NodeView<'_, SPATIAL_NDIM, SPATIAL_NDF, Node3Id>) -> bool {
+        match self {
+            Element3::Staged(s) => s.install(nodes),
+            _ => false,
+        }
+    }
+
     fn diaphragm_response(
         &self,
         nodes: &NodeView<'_, SPATIAL_NDIM, SPATIAL_NDF, Node3Id>,
@@ -1014,6 +1056,9 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
 
     fn dof_mask(&self, nodes: &NodeView<'_, SPATIAL_NDIM, SPATIAL_NDF, Node3Id>) -> DofMask {
         match self {
+            Element3::Staged(s) => s
+                .active(nodes, |e, v| e.dof_mask(v))
+                .unwrap_or(DofMask::none()),
             Element3::Truss3(_) => DofMask::none().with(0).with(1).with(2),
             Element3::ZeroLength3(z) => z.dof_mask(),
             Element3::ZeroLengthSection3(z) => z.dof_mask(),
@@ -1026,6 +1071,7 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
             Element3::StudWall(w) => w.dof_mask(nodes),
             Element3::Diaphragm(d) => d.dof_mask(nodes),
             Element3::JoistFloor(f) => f.dof_mask(nodes),
+            Element3::FiberWall(w) => w.dof_mask(),
         }
     }
 
@@ -1036,6 +1082,9 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
     ) -> DofMask {
         match self {
             Element3::StudWall(w) => w.node_dof_mask(k, nodes),
+            Element3::Staged(s) => s
+                .active(nodes, |e, v| e.node_dof_mask(k, v))
+                .unwrap_or(DofMask::none()),
             _ => self.dof_mask(nodes),
         }
     }
@@ -1047,6 +1096,9 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
     ) -> DofMask {
         match self {
             Element3::StudWall(w) => w.conditional_dof_mask(k, nodes),
+            Element3::Staged(s) => s
+                .active(nodes, |e, v| e.conditional_dof_mask(k, v))
+                .unwrap_or(DofMask::none()),
             _ => DofMask::none(),
         }
     }
@@ -1062,6 +1114,8 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
             Element3::StudWall(w) => w.validate(nodes),
             Element3::Diaphragm(d) => d.validate(nodes),
             Element3::JoistFloor(f) => f.validate(nodes),
+            Element3::FiberWall(w) => w.validate(nodes),
+            Element3::Staged(s) => s.element.validate(nodes),
             _ => Ok(()),
         }
     }
@@ -1081,6 +1135,10 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
                 !load.has_uniform() && !load.has_body() && !load.has_pressure() && !load.has_wall()
             }
             Element3::JoistFloor(f) => f.accepts_load(load),
+            Element3::FiberWall(_) => {
+                !load.has_uniform() && !load.has_body() && !load.has_pressure() && !load.has_wall()
+            }
+            Element3::Staged(s) => s.element.accepts_load(load),
             _ => !load.has_body() && !load.has_pressure() && !load.has_wall(),
         }
     }
@@ -1092,6 +1150,8 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
             Element3::Shell4(s) => s.prepare(nodes),
             Element3::StudWall(w) => w.prepare(nodes),
             Element3::Diaphragm(d) => d.prepare(nodes),
+            Element3::FiberWall(w) => w.prepare(nodes),
+            Element3::Staged(s) => s.element.prepare(nodes),
             _ => {}
         }
     }
@@ -1100,6 +1160,7 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
         match self {
             Element3::Shell3(_) | Element3::Shell4(_) => 4,
             Element3::ShellT3(_) => 3,
+            Element3::Staged(s) => s.element.gauss_point_count(),
             _ => 0,
         }
     }
@@ -1107,6 +1168,7 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
     fn gauss_component_count(&self) -> usize {
         match self {
             Element3::Shell3(_) | Element3::ShellT3(_) | Element3::Shell4(_) => 8,
+            Element3::Staged(s) => s.element.gauss_component_count(),
             _ => 3,
         }
     }
@@ -1119,6 +1181,7 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
             Element3::Shell3(s) => Some(s.shell_responses(nodes)),
             Element3::ShellT3(s) => Some(s.shell_responses(nodes)),
             Element3::Shell4(s) => Some(s.shell_responses(nodes)),
+            Element3::Staged(s) => s.seen(nodes, |e, v| e.shell_responses(v)),
             _ => None,
         }
     }
@@ -1138,6 +1201,12 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
             }
             Element3::Diaphragm(d) => return d.assemble_tangent(nodes, sink),
             Element3::JoistFloor(f) => return f.assemble_tangent(nodes, sink),
+            Element3::FiberWall(w) => return w.assemble_tangent(nodes, sink),
+            Element3::Staged(s) => {
+                return s
+                    .active(nodes, |e, v| e.assemble_tangent(v, load, sink))
+                    .unwrap_or(())
+            }
             _ => {}
         }
         let [i, j] = Element3::pair(self);
@@ -1170,6 +1239,12 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
             }
             Element3::Diaphragm(d) => return d.assemble_load(nodes, load, sink),
             Element3::JoistFloor(f) => return f.assemble_load(nodes, load, sink),
+            Element3::FiberWall(_) => return,
+            Element3::Staged(s) => {
+                return s
+                    .active(nodes, |e, v| e.assemble_load(v, load, sink))
+                    .unwrap_or(())
+            }
             _ => {}
         }
         let [i, j] = Element3::pair(self);
@@ -1190,6 +1265,12 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
             Element3::ShellT3(s) => return s.assemble_mass(nodes, sink),
             Element3::Shell4(s) => return s.assemble_mass(nodes, sink),
             Element3::StudWall(_) | Element3::Diaphragm(_) | Element3::JoistFloor(_) => return,
+            Element3::FiberWall(w) => return w.assemble_mass(nodes, sink),
+            Element3::Staged(s) => {
+                return s
+                    .active(nodes, |e, v| e.assemble_mass(v, sink))
+                    .unwrap_or(())
+            }
             _ => {}
         }
         let [i, j] = Element3::pair(self);
@@ -1214,6 +1295,10 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
             }
             Element3::Diaphragm(d) => return d.commit(nodes, load),
             Element3::JoistFloor(_) => return,
+            Element3::FiberWall(w) => return w.commit(nodes),
+            Element3::Staged(s) => {
+                return s.active_mut(nodes, |e, v| ElementOps::commit(e, v, load))
+            }
             _ => {}
         }
         let [i, j] = Element3::pair(self);
@@ -1229,6 +1314,9 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
     ) {
         match self {
             Element3::StudWall(w) => w.assemble_tangent(nodes, cases, sink),
+            Element3::Staged(s) => s
+                .active(nodes, |e, v| e.assemble_tangent_cases(v, load, cases, sink))
+                .unwrap_or(()),
             _ => ElementOps::assemble_tangent(self, nodes, load, sink),
         }
     }
@@ -1241,6 +1329,7 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
     ) {
         match self {
             Element3::StudWall(w) => w.commit(nodes, cases),
+            Element3::Staged(s) => s.active_mut(nodes, |e, v| e.commit_cases(v, load, cases)),
             _ => ElementOps::commit(self, nodes, load),
         }
     }
@@ -1252,6 +1341,8 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
             Element3::StudWall(w) => w.local_force_width(),
             Element3::Diaphragm(d) => d.local_force_width(),
             Element3::JoistFloor(f) => f.local_force_width(),
+            Element3::FiberWall(_) => FiberWall::LOCAL_FORCE_WIDTH,
+            Element3::Staged(s) => s.element.local_force_width(),
             _ => SPATIAL_ELEMENT_DOF,
         }
     }
@@ -1267,6 +1358,8 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
             Element3::StudWall(w) => return w.local_force(nodes),
             Element3::Diaphragm(d) => return d.local_force(nodes),
             Element3::JoistFloor(f) => return f.local_force(nodes),
+            Element3::FiberWall(w) => return w.local_force(nodes),
+            Element3::Staged(s) => return s.seen(nodes, |e, v| ElementOps::local_force(e, v)),
             _ => {}
         }
         let [i, j] = Element3::pair(self);
@@ -1299,6 +1392,15 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
             }
             Element3::Diaphragm(d) => return d.local_load_force(nodes, load),
             Element3::JoistFloor(f) => return f.local_load_force(nodes, load),
+            Element3::FiberWall(_) => {
+                return ElementForce::from_vec(vec![0.0; FiberWall::LOCAL_FORCE_WIDTH])
+            }
+            Element3::Staged(s) => {
+                return match s.is_installed() {
+                    true => s.seen(nodes, |e, v| e.local_load_force(v, load)),
+                    false => ElementForce::from_vec(vec![0.0; s.element.local_force_width()]),
+                }
+            }
             _ => {}
         }
         let [i, j] = Element3::pair(self);
@@ -1309,6 +1411,12 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
         &self,
         nodes: &NodeView<'_, SPATIAL_NDIM, SPATIAL_NDF, Node3Id>,
     ) -> Option<Vec<Vec<(f64, f64)>>> {
+        if let Element3::FiberWall(w) = self {
+            return Some(w.fiber_responses(nodes));
+        }
+        if let Element3::Staged(s) = self {
+            return s.seen(nodes, |e, v| ElementOps::fiber_responses(e, v));
+        }
         if let Element3::Shell3(_)
         | Element3::ShellT3(_)
         | Element3::Shell4(_)
@@ -1524,6 +1632,36 @@ mod mask_conformance {
             &nodes,
             true,
         );
+    }
+
+    #[test]
+    fn fiber_wall_declares_all_six_slots_it_stiffens() {
+        let mut nodes = SlotMap::with_key();
+        let ids = [
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [0.0, 0.0, 3.0],
+            [2.0, 0.0, 3.0],
+        ]
+        .map(|c| {
+            let mut node = Node3::new(c);
+            node.displacement = [0.01, -0.02, 0.03, 0.002, -0.003, 0.004];
+            nodes.insert(node)
+        });
+        let section = crate::model::FiberSection::new(vec![
+            crate::model::Fiber::new(-0.5, 0.2, Material::Elastic { e: 3e4 }),
+            crate::model::Fiber::new(0.5, 0.2, Material::Elastic { e: 3e4 }),
+        ]);
+        let oop = WallOutOfPlane {
+            bending_thickness: 0.2,
+            e: 3e4,
+            torsion_thickness: 0.2,
+            nu: 0.2,
+        };
+        let mut wall = FiberWall::new(ids, section, 1e4, 1e4, oop).with_p_delta(true);
+        let view = NodeView::new(&nodes);
+        wall.prepare(&view);
+        check("FiberWall", &Element3::FiberWall(wall), &nodes, true);
     }
 
     #[test]

@@ -168,6 +168,8 @@ pub(super) fn compile_stages<NId: Copy, EId: Copy, Load: Clone>(
                 StageSpec::Reset { .. } => (0, CompiledStageKind::Reset),
                 // Takes no steps: the walls' sheathing is installed when the stage starts.
                 StageSpec::InstallSheathing { .. } => (0, CompiledStageKind::InstallSheathing),
+                // Takes no steps: the staged elements are installed when the stage starts.
+                StageSpec::InstallStaged { .. } => (0, CompiledStageKind::InstallStaged),
                 StageSpec::Transient {
                     steps,
                     dt,

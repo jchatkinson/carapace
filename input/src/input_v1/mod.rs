@@ -152,6 +152,12 @@ pub struct CarapaceInputV1 {
     pub shell4s: Shell4Table,
     #[serde(default)]
     #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub fiber_walls: tables::FiberWallTable,
+    #[serde(default)]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub staged_elements: tables::StagedElementTable,
+    #[serde(default)]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
     pub stud_walls: Vec<StudWallSpec>,
     #[serde(default)]
     #[cfg_attr(feature = "tsify", tsify(optional))]

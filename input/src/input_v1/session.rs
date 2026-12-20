@@ -856,7 +856,9 @@ pub(super) enum CompiledStageKind<NId> {
     },
     /// A single eigensolve, not an iterative loop — `CompiledStage::steps`
     /// is always `1` for this kind (`decode.rs`'s `compile_stages`).
-    Modal { num_modes: usize },
+    Modal {
+        num_modes: usize,
+    },
     /// An eigensolve, then one step per mode (`StageSpec::ResponseSpectrum`).
     ResponseSpectrum {
         num_modes: usize,
@@ -868,6 +870,7 @@ pub(super) enum CompiledStageKind<NId> {
     Reset,
     /// Installs the staged stud walls' sheathing; `steps` is `0`.
     InstallSheathing,
+    InstallStaged,
     Transient {
         algorithm: Algorithm,
         convergence: ConvergenceTest,
@@ -959,14 +962,14 @@ pub struct StepOutcome {
     /// state with `header.recordInitial`), naming the controlling material-limit utilization and
     /// where it is. Always empty for a model with no limit state or for other stage kinds.
     pub limit_history: Vec<LimitSample>,
-    /// For a `Static` stage: one entry per step this call took, in order, with the solver work it
-    /// cost. They line up with the frames of `bulkBatches` and the entries of `limitHistory`,
-    /// except that the initial sample `header.recordInitial` adds has no step. Empty for other
-    /// stage kinds.
+    /// For a `Static` or `Transient` stage: one entry per step this call took, in order, with the
+    /// solver work it cost (`progress` is the load factor or the time). They line up with the frames
+    /// of `bulkBatches` and the entries of `limitHistory`, except that the initial sample
+    /// `header.recordInitial` adds has no step. Empty for other stage kinds.
     pub step_diagnostics: Vec<StepDiagnostic>,
 }
 
-/// What one accepted `Static` step cost.
+/// What one accepted `Static` or `Transient` step cost.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
 #[serde(rename_all = "camelCase")]
@@ -1204,6 +1207,34 @@ impl Session {
             Session::D3(session) => session.current_stage_id(),
         }
     }
+
+    /// Every recorder's columns in a results store (`crate::store`), in recorder order.
+    pub fn store_channels(&self) -> Vec<crate::store::StoreChannel> {
+        match self {
+            Session::D2(session) => session.store_channels(),
+            Session::D3(session) => session.store_channels(),
+        }
+    }
+}
+
+fn scalar_recorder_kind<NId, EId>(recorder: &ResolvedRecorder<NId, EId>) -> &'static str {
+    match recorder {
+        ResolvedRecorder::StudWallPier { .. } => "studWallPier",
+        ResolvedRecorder::StudWallBase { .. } => "studWallBase",
+        ResolvedRecorder::DiaphragmBay { .. } => "diaphragmBay",
+        ResolvedRecorder::NodeDifference { .. } => "nodeDifference",
+        ResolvedRecorder::NodeDisp { .. } => "nodeDisp",
+        ResolvedRecorder::NodeVel { .. } => "nodeVel",
+        ResolvedRecorder::NodeAccel { .. } => "nodeAccel",
+        ResolvedRecorder::ElementForce { .. } => "elementForce",
+        ResolvedRecorder::ElementLoad { .. } => "elementLoad",
+        ResolvedRecorder::ModeShape { .. } => "modeShape",
+        ResolvedRecorder::Reaction { .. } => "reaction",
+        ResolvedRecorder::Fiber { .. } => "fiber",
+        ResolvedRecorder::GaussPoint { .. } => "gaussPoint",
+        ResolvedRecorder::EmbeddedBar { .. } => "embeddedBar",
+        ResolvedRecorder::Bulk { .. } => "bulk",
+    }
 }
 
 pub type Session2 = ModelSession<PLANAR_NDIM, NDF, NodeId, Element>;
@@ -1354,6 +1385,41 @@ where
             }
         }
         (domain, self.node_ids, self.locations)
+    }
+
+    /// Every recorder's columns in a results store, in recorder order: one column per scalar recorder, a bulk recorder's
+    /// `rows × points × components`.
+    pub fn store_channels(&self) -> Vec<crate::store::StoreChannel> {
+        let mut column = 0u32;
+        self.recorders
+            .iter()
+            .enumerate()
+            .map(|(i, recorder)| {
+                let (kind, width, shape) = match *recorder {
+                    ResolvedRecorder::Bulk { bulk } => {
+                        let b = &self.bulks[bulk as usize];
+                        let rows = b.count() as u32;
+                        (
+                            format!("bulk:{:?}", b.quantity),
+                            rows * b.points * b.components,
+                            Some((rows, b.points, b.components)),
+                        )
+                    }
+                    ref other => (scalar_recorder_kind(other).to_string(), 1, None),
+                };
+                let channel = crate::store::StoreChannel {
+                    recorder: i as u32,
+                    kind,
+                    column,
+                    width,
+                    rows: shape.map(|s| s.0),
+                    points: shape.map(|s| s.1),
+                    components: shape.map(|s| s.2),
+                };
+                column += width;
+                channel
+            })
+            .collect()
     }
 
     pub fn modal_results(&self) -> ModalResultsReport {
@@ -1537,6 +1603,20 @@ where
                 }
             }
         }
+        if matches!(stage.kind, CompiledStageKind::InstallStaged) {
+            if after_reset {
+                for &(pattern, factor) in &self.holds {
+                    domain.hold_pattern_constant(pattern, factor);
+                }
+            }
+            domain.install_staged_elements();
+            self.runner = Some(StageRunner::Reset {
+                domain,
+                steps_remaining: 0,
+            });
+            self.load_factor = self.carried_load_factor;
+            return;
+        }
         if matches!(stage.kind, CompiledStageKind::InstallSheathing) {
             // At the committed state, with every pattern at its factor where the next stage starts. A no-step stage, held
             // like a reset's domain until it ends.
@@ -1657,7 +1737,9 @@ where
                 }
                 Err(error) => self.error = Some(error.into()),
             },
-            CompiledStageKind::Reset | CompiledStageKind::InstallSheathing => {
+            CompiledStageKind::Reset
+            | CompiledStageKind::InstallSheathing
+            | CompiledStageKind::InstallStaged => {
                 unreachable!("handled above")
             }
             CompiledStageKind::Transient {
@@ -1791,6 +1873,12 @@ where
             } => {
                 let result = analysis.step()?;
                 self.load_factor = result.time;
+                self.current_steps.push(StepDiagnostic {
+                    progress: result.time,
+                    iterations: result.iterations as u32,
+                    factorizations: result.factorizations as u32,
+                    cutback: None,
+                });
                 *steps_remaining -= 1;
             }
             StageRunner::Modal {
@@ -1840,7 +1928,8 @@ where
             | CompiledStageKind::ResponseSpectrum { .. }
             | CompiledStageKind::Transient { .. }
             | CompiledStageKind::Reset
-            | CompiledStageKind::InstallSheathing => Vec::new(),
+            | CompiledStageKind::InstallSheathing
+            | CompiledStageKind::InstallStaged => Vec::new(),
         };
         let load_factor = self.load_factor;
 
@@ -1867,7 +1956,8 @@ where
             CompiledStageKind::Static { .. } if hold_patterns_after.is_empty() => load_factor,
             CompiledStageKind::Modal { .. }
             | CompiledStageKind::ResponseSpectrum { .. }
-            | CompiledStageKind::InstallSheathing => self.carried_load_factor,
+            | CompiledStageKind::InstallSheathing
+            | CompiledStageKind::InstallStaged => self.carried_load_factor,
             _ => 0.0,
         };
         for pattern in hold_patterns_after {

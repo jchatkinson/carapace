@@ -301,6 +301,12 @@ impl Shell4 {
         validate_quad(&xl)
     }
 
+    /// `validate` without the section: the geometry only (a `FiberWall`'s plate has no membrane, which a section check rejects).
+    pub(super) fn validate_geometry(&self, view: &View<'_>) -> Result<(), &'static str> {
+        let (_, xl) = frame(&self.coords(view))?;
+        validate_quad(&xl)
+    }
+
     pub(super) fn prepare(&mut self, view: &View<'_>) {
         self.cache = self.compute_cache(view).ok();
     }

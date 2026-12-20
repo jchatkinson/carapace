@@ -475,6 +475,9 @@ pub enum StageSpec {
     /// (the stick takedown) and the sheathing carries only what the stages after it apply. Takes no steps and records
     /// nothing; a second one installs nothing more.
     InstallSheathing { id: String },
+    /// Installs every `stagedElements` row not installed yet, stress-free at the committed state (3D only). Takes no steps and
+    /// records nothing; a second one installs nothing more.
+    InstallStaged { id: String },
     /// Newmark-beta time-history analysis (`core::TransientAnalysis`,
     /// fixed at the unconditionally-stable "average acceleration"
     /// parameters — see its own doc comment). `steps` fixed-size `dt`
@@ -504,6 +507,7 @@ impl StageSpec {
             | StageSpec::ResponseSpectrum { id, .. }
             | StageSpec::Reset { id }
             | StageSpec::InstallSheathing { id }
+            | StageSpec::InstallStaged { id }
             | StageSpec::Transient { id, .. } => id,
         }
     }

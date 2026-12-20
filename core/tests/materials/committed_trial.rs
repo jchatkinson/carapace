@@ -4,7 +4,7 @@
 //! `DBL_EPSILON`; displacement-control predictors, element-state
 //! determination and arc-length seeds all evaluate there.
 
-use carapace_core::model::{Material, Pinching4DmgCyc};
+use carapace_core::model::{HystereticSmParams, Material, Pinching4DmgCyc};
 
 fn path(amplitude: f64) -> Vec<f64> {
     let peaks = [
@@ -107,6 +107,24 @@ fn all_materials() -> Vec<(&'static str, bool)> {
         10.0,
         Pinching4DmgCyc::EnergyBased,
     );
+    let hyst_sm = HystereticSmParams {
+        pos: vec![
+            (10.0, 0.002),
+            (14.0, 0.01),
+            (15.0, 0.02),
+            (12.0, 0.03),
+            (4.0, 0.05),
+        ],
+        neg: vec![(-12.0, -0.002), (-16.0, -0.015), (-4.0, -0.04)],
+        pinch_x: 0.7,
+        pinch_y: 0.4,
+        damage1: 0.02,
+        damage2: 0.05,
+        beta: 0.3,
+        deg_env: (0.5, -0.4),
+        rot_y: (0.001, -0.0015),
+    }
+    .build();
     let steel = || Material::steel01(60.0, 29000.0, 0.01, 0.0, 1.0, 0.0, 1.0);
     let cases: Vec<(&'static str, Material, f64)> = vec![
         ("elastic", Material::Elastic { e: 100.0 }, 0.01),
@@ -127,6 +145,7 @@ fn all_materials() -> Vec<(&'static str, bool)> {
         ("hysteretic", hyst, 0.02),
         ("hysteretic_plain", hyst_plain, 0.02),
         ("pinching4", pinch, 0.02),
+        ("hysteretic_sm", hyst_sm, 0.02),
         (
             "parallel",
             Material::parallel(vec![steel(), Material::concrete01(4.0, 0.002, 3.0, 0.006)]),
