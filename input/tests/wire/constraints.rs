@@ -264,8 +264,9 @@ fn decodes_a_rigid_diaphragm3_and_ties_translation_with_no_lever_arm_when_untwis
         // node 0 fully fixed; node 1 free only in ux/uz (rotation about
         // normal=Y stays fixed at zero, so the diaphragm's lever-arm term
         // is exactly zero); node 2 (no element of its own) is the
-        // rigid-diaphragm-constrained node, also free only in ux/uz.
-        fixed: vec![0b111111, 0b111010, 0b111010],
+        // rigid-diaphragm-constrained node, free in ux/uz and in ry, which
+        // the diaphragm ties to node 1's.
+        fixed: vec![0b111111, 0b111010, 0b101010],
         mass_node_index: vec![],
         mass: vec![],
     };

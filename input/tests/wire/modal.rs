@@ -242,9 +242,10 @@ fn modal_shapes_report_a_rigid_diaphragm_slaves_motion_through_the_constraint() 
     let (dx, dz) = (4.0_f64, -6.0_f64);
     let mut input = empty_input(3);
     input.nodes = NodeTable {
-        // node 0: ground; node 1: retained (free ux, uz, ry); node 2: slave (free ux, uz).
+        // node 0: ground; node 1: retained (free ux, uz, ry); node 2: slave (free ux, uz, and ry,
+        // which the diaphragm ties to node 1's).
         coords: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, dx, 0.0, dz],
-        fixed: vec![0b111111, 0b101010, 0b111010],
+        fixed: vec![0b111111, 0b101010, 0b101010],
         mass_node_index: vec![1],
         mass: vec![2.0, 0.0, 2.0, 0.0, 5.0, 0.0],
     };

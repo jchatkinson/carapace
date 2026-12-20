@@ -743,7 +743,10 @@ frequency.
   translation is not exactly 1 on its retained equation).
 
 Massless DOFs (e.g. rotations with no rotational inertia) are statically
-condensed; at least `modes` DOFs must carry mass.
+condensed; at least `modes` DOFs must carry mass, or the stage fails with `invalidModeCount`
+whose `freeDofs` is the number of DOFs that do (it is the number of free DOFs when `modes` exceeds
+that). Repeated frequencies (e.g. the X/Y pairs of a symmetric building with rigid diaphragms) are
+all found. A mechanism (numerically singular stiffness) fails with `singularSystem`.
 
 ### `AnalysisErrorDetail` (`kind`)
 

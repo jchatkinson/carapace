@@ -10,8 +10,10 @@ pub enum AnalysisError {
     /// An `Integrator::DisplacementControl`'s controlled DOF is fixed (not
     /// part of the free-DOF system), so there's no equation to control.
     InvalidConstraint,
-    /// `modal_analysis` was asked for more modes than the model has free
-    /// DOFs (or zero modes) — there's no such Krylov subspace to build.
+    /// `modal_analysis` was asked for zero modes or more modes than the
+    /// model has. `free_dofs` is the number of free DOFs, or, when there are
+    /// enough of those, the number of free DOFs that carry mass (each
+    /// finite-frequency mode needs one).
     InvalidModeCount {
         requested: usize,
         free_dofs: usize,
