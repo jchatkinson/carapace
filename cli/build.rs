@@ -24,6 +24,10 @@ fn main() {
         println!("cargo:rerun-if-changed={}", dir.join("index").display());
         println!("cargo:rerun-if-changed={}", dir.join("refs").display());
     }
+    // Editing the engine's sources changes whether the tree is dirty (git's index only changes on staging or committing).
+    for src in ["src", "../core/src", "../input/src", "../mesh2d/src", "../areamesh/src", "../Cargo.toml", "../Cargo.lock"] {
+        println!("cargo:rerun-if-changed={src}");
+    }
     if std::env::var("CARAPACE_COMMIT").is_err() {
         if let Some(commit) = git(&["rev-parse", "HEAD"]) {
             println!("cargo:rustc-env=CARAPACE_COMMIT={commit}");
