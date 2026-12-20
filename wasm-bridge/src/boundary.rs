@@ -38,7 +38,7 @@ pub struct WasmSession {
 
 #[wasm_bindgen(typescript_custom_section)]
 const STORE_TS: &'static str = r#"
-/** Where a results store's bytes go (`attachStore`). `file` indexes `STORE_FILES`. `write` puts bytes at an offset (the
+/** Where a results store's bytes go (`attachStore`). `file` indexes `storeFiles()`. `write` puts bytes at an offset (the
  * array is a view into wasm memory, valid only during the call); `replace` sets a file's whole content. */
 export interface StoreSink {
   write(file: number, at: number, bytes: Uint8Array): void
@@ -158,6 +158,9 @@ impl WasmSession {
             let js: JsValue = Tsify::into_js(&outcome)
                 .map_err(|error| JsValue::from_str(&error.to_string()))?
                 .into();
+            for key in ["recorderSamples", "bulkBatches"] {
+                js_sys::Reflect::delete_property(&js.clone().into(), &key.into())?;
+            }
             let m = writer.manifest();
             for (key, value) in [
                 ("engineSamples", f64::from(m.engine_samples)),
@@ -260,7 +263,7 @@ impl WasmSession {
         sink: JsStoreSink,
         config: JsStoreConfig,
     ) -> Result<JsValue, JsValue> {
-        let config: StoreConfig = if JsValue::from(config.clone()).is_undefined() {
+        let config: StoreConfig = if config.is_undefined() {
             StoreConfig::default()
         } else {
             serde_wasm_bindgen::from_value(config.into())
