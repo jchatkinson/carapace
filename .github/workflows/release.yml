@@ -21,7 +21,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with: { tool: "wasm-bindgen@0.2.128" }
       - uses: actions/setup-node@v5
-        with: { node-version: 22 }
+        with: { node-version-file: .nvmrc }
       - run: scripts/build-wasm.sh pkg
       - run: node wasm-bridge/tests/boundary-smoke.ts
       - run: node wasm-bridge/tests/section-probe-smoke.ts
