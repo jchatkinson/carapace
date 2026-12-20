@@ -130,8 +130,7 @@ fn cantilever_with_massless_rotation_matches_closed_form() {
 
 /// The square 3-storey, 2×2-bay 3D frame of the PySees rigid-diaphragm
 /// report (5 m bays, 3 m storeys, Z up): each floor is a rigid diaphragm
-/// (`rigid_diaphragm_about` Z, plus `equal_dof` on rz as OpenSees'
-/// `rigidDiaphragm` imposes) retained at its centre node, which alone
+/// (`rigid_diaphragm_about` Z) retained at its centre node, which alone
 /// carries the floor's mass (x, y and the polar inertia about z). Only 9 DOFs
 /// carry mass, and the double symmetry makes the X and Y translational modes
 /// pairwise repeated. Columns 0.4 × 0.4 m, beams 0.3 × 0.5 m, `E` = 25e6,
@@ -211,11 +210,6 @@ fn square_diaphragm_frame() -> carapace_core::model::Domain3 {
             .map(|n| at(n % 3, n / 3, k))
             .collect();
         domain.rigid_diaphragm_about(at(1, 1, k), &slaves, Axis3::Z);
-        // OpenSees' `rigidDiaphragm 3` also ties each constrained node's rz to the retained
-        // node's; `rigid_diaphragm_about` ties only the in-plane translations.
-        for &s in &slaves {
-            domain.equal_dof(at(1, 1, k), s, &[SpatialDof::Rz as usize]);
-        }
     }
     domain
 }

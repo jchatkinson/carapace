@@ -70,7 +70,6 @@ fn asymmetric_shear_walls_reproduce_the_standard_torsional_diaphragm_stiffness_m
             Node3::new([0.0, 0.0, z])
                 .fix(SpatialDof::Uy as usize)
                 .fix(SpatialDof::Rx as usize)
-                .fix(SpatialDof::Ry as usize)
                 .fix(SpatialDof::Rz as usize),
         );
         domain.add_element(Element3::ZeroLength3(
@@ -136,102 +135,92 @@ fn asymmetric_shear_walls_reproduce_the_standard_torsional_diaphragm_stiffness_m
     );
 }
 
-/// Rigid-rotation invariance: a diaphragm-constrained node's *out-of-plane*
-/// translation (`uy`, never tied by `rigid_diaphragm` — see its doc
-/// comment: "never vertical") and every one of its rotational DOFs
-/// (likewise never tied — "never rotational") must be completely
-/// unaffected by the master node's rotation, however large. Only the two
-/// in-plane translations respond to the lever arm. This is the direct
-/// acceptance check for the "translational constraint only, never
-/// rotational, never vertical" scope the constraint is deliberately
-/// limited to.
+/// What the diaphragm ties, for each normal: the two in-plane translations
+/// (with the lever arm) and the rotation about the normal, as OpenSees'
+/// `rigidDiaphragm perpDirn` does; never the translation along the normal or
+/// the two rotations about in-plane axes. The tied rotation follows the
+/// diaphragm's orientation (rx for an X normal, ry for Y, rz for Z), not a
+/// fixed global axis.
 ///
-/// Driven through `TransientAnalysis::new` (public API) rather than the
-/// crate-private `scatter_state` directly: it computes a consistent
-/// initial acceleration from equilibrium, which exercises `Domain::
-/// scatter_state`'s affine-derived-dof pass (`apply_displacement_
-/// increment`'s twin — see its doc comment) with zero stiffness coupling
-/// in play (`ZeroLength3` with no material assigned on any of the DOFs
-/// under test has zero stiffness there), isolating pure kinematics. The
-/// constrained node's untied DOFs (`uy`, `rx`, `ry`, `rz`) start at
-/// distinct nonzero values via `Node3::with_initial_displacement`; if the
-/// diaphragm's affine transform ever touched them, they'd be overwritten
-/// to something derived from the master node's state instead of surviving
-/// unchanged.
+/// Driven through `TransientAnalysis::new` (public API), whose consistent
+/// initial acceleration exercises `Domain::scatter_state`'s affine-derived-dof
+/// pass with zero stiffness coupling in play (no element at all), isolating
+/// pure kinematics. Every master DOF and every untied slave DOF starts at a
+/// distinct nonzero value via `Node3::with_initial_displacement`: tied DOFs are
+/// derived from the master's state, untied ones must survive unchanged.
 #[test]
-fn rigid_diaphragm_never_couples_vertical_translation_or_any_rotation() {
-    let mut domain = Domain3::new();
+fn rigid_diaphragm_ties_in_plane_translations_and_rotation_about_its_normal() {
+    for normal in [Axis3::X, Axis3::Y, Axis3::Z] {
+        let n = normal as usize;
+        let (a, b) = ((n + 1) % 3, (n + 2) % 3);
+        let master_disp = [2.0, -1.5, 0.7, 0.3, -0.2, 0.25];
+        let slave_disp = [5.0, 6.0, 7.0, 1.0, 2.0, 3.0];
+        let coords = [4.0, -6.0, 2.5];
+        let mut master = Node3::new([0.0; 3]);
+        let mut slave = Node3::new(coords);
+        for dof in 0..6 {
+            master = master
+                .with_initial_displacement(dof, master_disp[dof])
+                .with_mass(dof, 1.0);
+            // Untied slave DOFs start displaced and carry mass (so the system stays
+            // well-posed); tied ones must start consistent with the master, at zero.
+            if dof == n || dof == 3 + a || dof == 3 + b {
+                slave = slave
+                    .with_initial_displacement(dof, slave_disp[dof])
+                    .with_mass(dof, 1.0);
+            }
+        }
+        let mut domain = Domain3::new();
+        let master = domain.add_node(master);
+        let slave = domain.add_node(slave);
+        domain.rigid_diaphragm_about(master, &[slave], normal);
 
-    let (u_r, w_r, theta_r) = (2.0, -1.5, 0.3);
-    let master = domain.add_node(
-        Node3::new([0.0, 0.0, 0.0])
-            .with_initial_displacement(SpatialDof::Ux as usize, u_r)
-            .with_initial_displacement(SpatialDof::Uz as usize, w_r)
-            .with_initial_displacement(SpatialDof::Ry as usize, theta_r)
-            .fix(SpatialDof::Uy as usize)
-            .fix(SpatialDof::Rx as usize)
-            .fix(SpatialDof::Rz as usize)
-            .with_mass(SpatialDof::Ux as usize, 1.0)
-            .with_mass(SpatialDof::Uz as usize, 1.0)
-            .with_mass(SpatialDof::Ry as usize, 1.0),
-    );
-    let (x_c, z_c) = (4.0, -6.0);
-    let constrained = domain.add_node(
-        Node3::new([x_c, 0.0, z_c])
-            .with_initial_displacement(SpatialDof::Uy as usize, 7.0)
-            .with_initial_displacement(SpatialDof::Rx as usize, 1.0)
-            .with_initial_displacement(SpatialDof::Ry as usize, 2.0)
-            .with_initial_displacement(SpatialDof::Rz as usize, 3.0)
-            .with_mass(SpatialDof::Uy as usize, 1.0)
-            .with_mass(SpatialDof::Rx as usize, 1.0)
-            .with_mass(SpatialDof::Ry as usize, 1.0)
-            .with_mass(SpatialDof::Rz as usize, 1.0),
-    );
-    domain.rigid_diaphragm(master, &[constrained]);
-
-    let analysis = TransientAnalysis::new(domain, RayleighDamping::NONE, 0.01)
-        .expect("diaphragm-constrained system with mass on every free dof should be well-posed");
-
-    let c = analysis.domain().node(constrained);
-    assert_eq!(
-        c.displacement[SpatialDof::Uy as usize],
-        7.0,
-        "out-of-plane translation must stay untouched"
-    );
-    assert_eq!(
-        c.displacement[SpatialDof::Rx as usize],
-        1.0,
-        "no rotational dof is ever tied"
-    );
-    assert_eq!(
-        c.displacement[SpatialDof::Ry as usize],
-        2.0,
-        "not even rotation about the diaphragm normal itself"
-    );
-    assert_eq!(
-        c.displacement[SpatialDof::Rz as usize],
-        3.0,
-        "no rotational dof is ever tied"
-    );
-
-    // The two in-plane translations *do* respond to the lever arm:
-    // `a = z`, `b = x` for `normal = Y` (see `Domain3::rigid_diaphragm`'s
-    // doc comment), with `lever_a = z_c - z_r`, `lever_b = x_c - x_r`, and
-    // `(x_r, z_r) = (0, 0)` here.
-    let expected_z = w_r - theta_r * x_c;
-    let expected_x = u_r + theta_r * z_c;
-    assert!((c.displacement[SpatialDof::Uz as usize] - expected_z).abs() < 1e-12);
-    assert!((c.displacement[SpatialDof::Ux as usize] - expected_x).abs() < 1e-12);
+        let analysis = TransientAnalysis::new(domain, RayleighDamping::NONE, 0.01)
+            .expect("diaphragm with mass on every free dof should be well-posed");
+        let c = &analysis.domain().node(slave).displacement;
+        let theta = master_disp[3 + n];
+        assert_eq!(
+            c[3 + n],
+            theta,
+            "{normal:?}: rotation about the normal is tied"
+        );
+        assert_eq!(
+            c[n], slave_disp[n],
+            "{normal:?}: translation along the normal is free"
+        );
+        assert_eq!(
+            c[3 + a],
+            slave_disp[3 + a],
+            "{normal:?}: in-plane rotation is free"
+        );
+        assert_eq!(
+            c[3 + b],
+            slave_disp[3 + b],
+            "{normal:?}: in-plane rotation is free"
+        );
+        let expected_a = master_disp[a] - theta * coords[b];
+        let expected_b = master_disp[b] + theta * coords[a];
+        assert!(
+            (c[a] - expected_a).abs() < 1e-12,
+            "{normal:?}: {} vs {expected_a}",
+            c[a]
+        );
+        assert!(
+            (c[b] - expected_b).abs() < 1e-12,
+            "{normal:?}: {} vs {expected_b}",
+            c[b]
+        );
+    }
 }
 
 /// `rigid_diaphragm_about`'s explicit `normal` parameter, checked against
-/// Xara/OpenSees's own documented `RigidDiaphragm` constraint equations for
-/// their default `perpDirn = 3` (z-normal, diaphragm plane `x`-`y`): `Ux_c
-/// = Ux_r - Rz_r*(Yc-Yr)`, `Uy_c = Uy_r + Rz_r*(Xc-Xr)` — literally, not
+/// Xara/OpenSees's own `RigidDiaphragm` constraint equations for their
+/// default `perpDirn = 3` (z-normal, diaphragm plane `x`-`y`): `Ux_c = Ux_r -
+/// Rz_r*(Yc-Yr)`, `Uy_c = Uy_r + Rz_r*(Xc-Xr)`, `Rz_c = Rz_r` — literally, not
 /// via this crate's general `a`/`b`/`normal` formula (`Domain3::
-/// rigid_diaphragm`'s doc comment shows the two agree, but this test
-/// doesn't rely on that derivation being right). Same kinematics-only
-/// approach as the vertical/rotation test above.
+/// rigid_diaphragm`'s doc comment shows the two agree, but this test doesn't
+/// rely on that derivation being right). Same kinematics-only approach as the
+/// test above.
 #[test]
 fn rigid_diaphragm_about_z_normal_matches_opensees_rigid_diaphragm_equations() {
     let mut domain = Domain3::new();
@@ -254,8 +243,7 @@ fn rigid_diaphragm_about_z_normal_matches_opensees_rigid_diaphragm_equations() {
         Node3::new([x_c, y_c, 0.0])
             .fix(SpatialDof::Uz as usize)
             .fix(SpatialDof::Rx as usize)
-            .fix(SpatialDof::Ry as usize)
-            .fix(SpatialDof::Rz as usize),
+            .fix(SpatialDof::Ry as usize),
     );
     domain.rigid_diaphragm_about(master, &[constrained], Axis3::Z);
 
@@ -275,6 +263,22 @@ fn rigid_diaphragm_about_z_normal_matches_opensees_rigid_diaphragm_equations() {
         "expected Uy_c={expected_uy}, got {}",
         c.displacement[SpatialDof::Uy as usize]
     );
+    assert_eq!(c.displacement[SpatialDof::Rz as usize], theta_r);
+}
+
+/// The rotation about the normal is tied, so fixing it on a constrained node
+/// contradicts the diaphragm: `validate` reports `SlaveIsFixed` rather than
+/// dropping either the support or the tie.
+#[test]
+fn fixing_a_constrained_nodes_rotation_about_the_normal_is_an_error() {
+    let mut domain = Domain3::new();
+    let master = domain.add_node(Node3::new([0.0, 0.0, 0.0]));
+    let slave = domain.add_node(Node3::new([1.0, 0.0, 1.0]).fix(SpatialDof::Ry as usize));
+    domain.rigid_diaphragm(master, &[slave]);
+    assert!(matches!(
+        domain.validate(),
+        Err(carapace_core::model::ModelError::SlaveIsFixed { dof: 4, .. })
+    ));
 }
 
 /// Documented limitation: nodal mass directly on a rigid-diaphragm-tied
@@ -304,7 +308,6 @@ fn nodal_mass_on_a_diaphragm_tied_translation_panics_rather_than_silently_droppi
         Node3::new([4.0, 0.0, -6.0])
             .fix(SpatialDof::Uy as usize)
             .fix(SpatialDof::Rx as usize)
-            .fix(SpatialDof::Ry as usize)
             .fix(SpatialDof::Rz as usize)
             .with_mass(SpatialDof::Ux as usize, 2.0), // on a diaphragm-tied dof — not representable
     );

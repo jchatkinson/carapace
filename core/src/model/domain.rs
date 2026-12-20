@@ -2021,24 +2021,19 @@ impl Domain {
 /// Spatial rigid diaphragm: for each node in `constrained`, ties its two
 /// in-plane translational dofs (the two coordinate axes other than
 /// `normal`) to `retained`'s same in-plane translations plus a lever-arm
-/// term from `retained`'s rotation about `normal` — a genuine
-/// general linear constraint (`ConstraintHandler::Transformation`), not a further
-/// identity alias like planar `Domain::rigid_diaphragm` (see its doc
-/// comment for why identity aliasing can't express a real diaphragm's
-/// lever-arm kinematics).
+/// term from `retained`'s rotation about `normal`, and its rotation about
+/// `normal` to `retained`'s — a genuine general linear constraint
+/// (`ConstraintHandler::Transformation`), not a further identity alias like
+/// planar `Domain::rigid_diaphragm` (see its doc comment for why identity
+/// aliasing can't express a real diaphragm's lever-arm kinematics).
 ///
-/// Deliberately narrower than Xara/OpenSees's `rigidDiaphragm`: only the
-/// two in-plane translational dofs of each constrained node are tied.
-/// Every rotational dof of the constrained node — including its rotation
-/// about `normal` itself — and its out-of-plane translation are left
-/// completely free, unconstrained by this call. A floor diaphragm is rigid
-/// in its own plane; it doesn't impose a shared rotation on whatever's
-/// attached to it, and a linear frame model gives it no out-of-plane
-/// (vertical) stiffness of its own. This matches planar `rigid_diaphragm`'s
-/// existing scope (which likewise only ties translation, never `rz`), just
-/// generalized from "the one translational in-plane dof a 2D model has" to
-/// "the two a 3D diaphragm plane has, with the lever-arm term a real 3D
-/// diaphragm needs".
+/// The same three dofs as Xara/OpenSees's `rigidDiaphragm perpDirn`
+/// (`u_c[a]`, `u_c[b]` and `theta_c[normal]` below). The rotation tie follows
+/// the diaphragm's orientation: rx for an X normal, ry for Y, rz for Z. The
+/// out-of-plane translation and the two rotations about in-plane axes are
+/// left free: a floor diaphragm is rigid only in its own plane. Fixing a
+/// constrained node's rotation about `normal` contradicts the tie and is
+/// reported by `validate` (`ModelError::SlaveIsFixed`).
 ///
 /// Kinematics (small-rotation rigid-body motion in the plane perpendicular
 /// to `normal`, at retained node `r`, evaluated at constrained node `c`):
@@ -2050,13 +2045,14 @@ impl Domain {
 /// ```text
 /// u_c[a] = u_r[a] - theta_r[normal] * (coord[b]_c - coord[b]_r)
 /// u_c[b] = u_r[b] + theta_r[normal] * (coord[a]_c - coord[a]_r)
+/// theta_c[normal] = theta_r[normal]
 /// ```
 ///
 /// Cross-checked against Xara/OpenSees's `RigidDiaphragm` constraint
 /// equations for the z-normal case (`perpDirn = 3`, their default: `Ux_c =
-/// Ux_r - Rz_r*(Yc-Yr)`, `Uy_c = Uy_r + Rz_r*(Xc-Xr)`) — substituting
-/// `normal = Z` (`a = X, b = Y`) into the formula above reproduces exactly
-/// those two equations. Verified through the full `Domain3`/`Analysis3`
+/// Ux_r - Rz_r*(Yc-Yr)`, `Uy_c = Uy_r + Rz_r*(Xc-Xr)`, `Rz_c = Rz_r`) —
+/// substituting `normal = Z` (`a = X, b = Y`) into the formula above
+/// reproduces exactly those three equations. Verified through the full `Domain3`/`Analysis3`
 /// stack for rigid-rotation invariance and lever-arm displacement magnitude
 /// (`core/tests/constraints/rigid_diaphragm_3d.rs`), not just asserted by that
 /// cross-check.
@@ -2072,7 +2068,7 @@ impl Domain {
 impl Domain3 {
     /// `rigid_diaphragm_about` with `normal = Axis3::Y`: a rigid floor in the global X-Z plane, for a Y-up model
     /// (a Z-up model such as PySees' passes `Axis3::Z`). The retained node's `ux`, `uz` and `ry` define the floor
-    /// motion; constrained nodes' `ux` and `uz` are slaved with the rigid-body lever arm. Loads may be applied
+    /// motion; constrained nodes' `ux` and `uz` are slaved with the rigid-body lever arm, and their `ry` equals it. Loads may be applied
     /// directly to the retained node, including an offset force for accidental torsion. Vertical motion is not
     /// constrained.
     pub fn rigid_diaphragm(&mut self, retained: Node3Id, constrained: &[Node3Id]) {
@@ -2105,6 +2101,7 @@ impl Domain3 {
                 (c, b),
                 &[(retained, b, 1.0), (retained, rot_normal, lever_a)],
             );
+            self.add_constraint((c, rot_normal), &[(retained, rot_normal, 1.0)]);
         }
     }
 
