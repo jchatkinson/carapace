@@ -6,11 +6,13 @@
 //! [`StoreSink`]. The reader ([`StoreReader`]) reads any [`StoreSource`].
 
 mod crc;
+mod progress;
 mod reader;
 mod sha256;
 mod writer;
 
 pub use crc::crc32;
+pub use progress::{IterationStats, ProgressRecord, ProgressTracker};
 pub use reader::{FrameChunk, StageSummary, StepRecord, StoreReader, StoreSource, Tile};
 pub use sha256::sha256_hex;
 pub use writer::{DirSink, MemorySink, StoreOptions, StoreSink, StoreWriter};

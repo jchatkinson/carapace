@@ -615,6 +615,8 @@ fn run_store(
         }
     };
     let sink = DirSink::create(dir).map_err(std::io::Error::other)?;
+    let mut tracker = store::ProgressTracker::new(stages.clone());
+    let mut last_progress: Option<std::time::Instant> = None;
     let mut writer = StoreWriter::new(sink, &header, session.store_channels(), stages, options)
         .map_err(std::io::Error::other)?;
     let cancel = std::sync::Arc::new(AtomicBool::new(false));
@@ -638,9 +640,11 @@ fn run_store(
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             break ("cancelled", None);
         }
+        let stage_id = session.current_stage_id().map(str::to_owned);
         let outcome = session.advance(step_budget.max(1));
         steps += u64::from(outcome.steps_taken);
         let elapsed = started.elapsed().as_secs_f64();
+        tracker.observe(&outcome, stage_id.as_deref());
         writer
             .push(&outcome, elapsed)
             .map_err(std::io::Error::other)?;
@@ -648,16 +652,14 @@ fn run_store(
             writer.checkpoint().map_err(std::io::Error::other)?;
             last_checkpoint = std::time::Instant::now();
         }
-        if progress {
-            eprintln!(
-                "{}",
-                serde_json::json!({
-                    "stage": session.current_stage_id(), "stepsTaken": outcome.steps_taken, "steps": steps,
-                    "loadFactor": outcome.load_factor, "elapsed": elapsed,
-                    "recordedSamples": writer.manifest().recorded_samples, "storeBytes": writer.bytes_written(),
-                    "done": outcome.done,
-                })
-            );
+        // A progress record at most every 250 ms, and at each stage end and at the end.
+        let due = last_progress.is_none_or(|t| t.elapsed().as_millis() >= 250);
+        if progress && (due || outcome.stage_complete || outcome.done || outcome.error.is_some()) {
+            let mut record = serde_json::to_value(tracker.record(elapsed)).unwrap_or_default();
+            record["recordedSamples"] = writer.manifest().recorded_samples.into();
+            record["storeBytes"] = writer.bytes_written().into();
+            eprintln!("{record}");
+            last_progress = Some(std::time::Instant::now());
         }
         if let Some(error) = &outcome.error {
             break (

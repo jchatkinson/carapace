@@ -86,3 +86,17 @@ carapace store info <dir>
 
 `--input-hash` defaults to the SHA-256 of the model file's bytes. PySees records the same hash for the JSON it exports (File › Export input),
 so it can open such a store with the current model's layout (Results › Runs › Open results folder).
+
+## Progress
+
+A progress record (`store::ProgressRecord`, `ProgressTracker`): native `run --progress` prints one JSON line on stderr at most
+every 250 ms and at each stage end; the wasm session returns one from `progress()` (call it as often as the display refreshes).
+
+```
+{ stageIndex, stageId, kind, stageCount, stageStep, stepsPlanned, pseudoTime, steps,
+  iterations: { last, mean, max }, factorizations, cutbacks, elapsed, stepsPerSecond, done, recordedSamples, storeBytes }
+```
+
+`iterations.mean/max`, `factorizations`, `cutbacks` and `stepsPerSecond` cover the steps since the previous record. Static and
+transient stages report iterations and factorizations (`StepOutcome.stepDiagnostics`, also written to `steps.dat`); `stepsPlanned` is
+0 for a stage that doesn't plan steps (modal).

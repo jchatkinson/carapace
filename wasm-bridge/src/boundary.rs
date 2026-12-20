@@ -33,6 +33,7 @@ pub struct WasmSession {
     header: input_v1::Header,
     stages: Vec<store::StoreStage>,
     store: Option<StoreWriter<JsSink>>,
+    progress: store::ProgressTracker,
     started: f64,
 }
 
@@ -128,9 +129,10 @@ pub fn decode_input(value: Ts<CarapaceInputV1>) -> Result<WasmSession, JsValue> 
     Ok(WasmSession {
         session,
         header,
+        progress: store::ProgressTracker::new(stages.clone()),
         stages,
         store: None,
-        started: 0.0,
+        started: js_sys::Date::now(),
     })
 }
 
@@ -146,7 +148,9 @@ impl WasmSession {
     /// recorder count: an object (or array) per recorder or per sample costs more than the analysis with
     /// tens of thousands of recorders.
     pub fn advance(&mut self, step_budget: u32) -> Result<Ts<input_v1::StepOutcome>, JsValue> {
+        let stage_id = self.session.current_stage_id().map(str::to_owned);
         let mut outcome = self.session.advance(step_budget);
+        self.progress.observe(&outcome, stage_id.as_deref());
         if let Some(writer) = &mut self.store {
             // The store keeps the samples: return only the outcome's progress fields, plus the store's counts.
             let elapsed = (js_sys::Date::now() - self.started) / 1000.0;
@@ -296,6 +300,29 @@ impl WasmSession {
         self.store = Some(writer);
         self.started = js_sys::Date::now();
         Ok(manifest)
+    }
+
+    /// The progress record now (`docs/results-store.md` § Progress), with the store's counts when one is attached.
+    /// Iteration mean/max, factorizations, cutbacks and the step rate are since the last call: call it as often as the
+    /// progress shown is refreshed.
+    #[wasm_bindgen(js_name = progress)]
+    pub fn progress(&mut self) -> Result<JsValue, JsValue> {
+        let elapsed = (js_sys::Date::now() - self.started) / 1000.0;
+        let record = self.progress.record(elapsed);
+        let js =
+            serde_wasm_bindgen::to_value(&record).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        if let Some(writer) = &self.store {
+            for (key, value) in [
+                (
+                    "recordedSamples",
+                    f64::from(writer.manifest().recorded_samples),
+                ),
+                ("storeBytes", writer.bytes_written() as f64),
+            ] {
+                js_sys::Reflect::set(&js, &key.into(), &value.into())?;
+            }
+        }
+        Ok(js)
     }
 
     /// Makes recent samples, the step table and the running summary readable (call every second or two).

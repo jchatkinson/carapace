@@ -962,14 +962,14 @@ pub struct StepOutcome {
     /// state with `header.recordInitial`), naming the controlling material-limit utilization and
     /// where it is. Always empty for a model with no limit state or for other stage kinds.
     pub limit_history: Vec<LimitSample>,
-    /// For a `Static` stage: one entry per step this call took, in order, with the solver work it
-    /// cost. They line up with the frames of `bulkBatches` and the entries of `limitHistory`,
-    /// except that the initial sample `header.recordInitial` adds has no step. Empty for other
-    /// stage kinds.
+    /// For a `Static` or `Transient` stage: one entry per step this call took, in order, with the
+    /// solver work it cost (`progress` is the load factor or the time). They line up with the frames
+    /// of `bulkBatches` and the entries of `limitHistory`, except that the initial sample
+    /// `header.recordInitial` adds has no step. Empty for other stage kinds.
     pub step_diagnostics: Vec<StepDiagnostic>,
 }
 
-/// What one accepted `Static` step cost.
+/// What one accepted `Static` or `Transient` step cost.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
 #[serde(rename_all = "camelCase")]
@@ -1873,6 +1873,12 @@ where
             } => {
                 let result = analysis.step()?;
                 self.load_factor = result.time;
+                self.current_steps.push(StepDiagnostic {
+                    progress: result.time,
+                    iterations: result.iterations as u32,
+                    factorizations: result.factorizations as u32,
+                    cutback: None,
+                });
                 *steps_remaining -= 1;
             }
             StageRunner::Modal {
