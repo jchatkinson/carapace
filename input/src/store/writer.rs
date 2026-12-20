@@ -379,9 +379,10 @@ impl<S: StoreSink> StoreWriter<S> {
                     complete: false,
                 });
             }
-            let times: &[f64] = bulks
-                .first()
-                .map_or(&scalars.progress[..count], |b| &b.progress);
+            let times: &[f64] = match bulks.first() {
+                Some(b) => &b.progress,
+                None => &scalars.progress[..count],
+            };
             for b in bulks {
                 if b.progress.len() != count || b.stage_index as u32 != stage {
                     return Err(format!(
