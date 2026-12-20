@@ -465,6 +465,7 @@ fn execute(cli: Cli) -> std::io::Result<bool> {
                     "storeVersion": store::STORE_VERSION,
                     "release": option_env!("CARAPACE_RELEASE"),
                     "commit": option_env!("CARAPACE_COMMIT"),
+                    "dirty": option_env!("CARAPACE_DIRTY") == Some("true"),
                     "features": ["parallel", "store"],
                 }),
                 false,
