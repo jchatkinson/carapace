@@ -67,9 +67,10 @@ enum Command {
         /// Stored value precision: `f32` or `f64`.
         #[arg(long, default_value = "f32")]
         precision: String,
-        /// Keep every n-th sample's frame (and each stage's first and last); summaries still see every sample.
-        #[arg(long, default_value_t = 1)]
-        record_every: u32,
+        /// Keep every n-th sample's frame (and each stage's first and last); summaries still see every sample. One n for
+        /// every stage, or one per stage separated by commas (`1,1,4,1`).
+        #[arg(long, default_value = "1", value_delimiter = ',')]
+        record_every: Vec<u32>,
         /// Recorded with the store, for a frontend to match results to its model. Default: the SHA-256 of the model file's
         /// bytes (what PySees records for a model it exports).
         #[arg(long)]
@@ -579,7 +580,7 @@ fn run_store(
     step_budget: u32,
     progress: bool,
     precision: Precision,
-    record_every: u32,
+    record_every: Vec<u32>,
     input_hash: Option<String>,
 ) -> std::io::Result<bool> {
     let text = read_source(model)?;
@@ -599,7 +600,10 @@ fn run_store(
     let stages = store::stages_of(&input);
     let options = StoreOptions {
         precision,
-        record_every: vec![record_every; stages.len()],
+        record_every: match record_every.as_slice() {
+            [n] => vec![*n; stages.len()],
+            list => list.to_vec(),
+        },
         input_hash,
         ..StoreOptions::default()
     };
