@@ -122,10 +122,13 @@ A zero `maxIter` is rejected.
 ### Recovering a transient step
 
 A transient stage's `recovery` (input-format) retries a step that fails to converge instead of ending the
-stage: at the same `dt` with each fallback algorithm (each with its own `maxIter`), then in halves, each half
-committed when it converges and retried the same way, down to `dt / 2^maxHalvings`. This is what an
-OpenSees recovery script does with `algorithm`, `test` and `analyze(1, dt/2)`, so an exported script can
-reproduce it. The test type and tolerance stay the stage's own: a looser test would change what converged
+stage: at the same `dt` with each fallback algorithm (each with its own `maxIter`), then in pieces, each
+committed when it converges and retried the same way; a failed piece halves the size (down to
+`dt / 2^maxHalvings`) and two converged pieces double it again. This is what an OpenSees recovery script does
+with `algorithm`, `test` and `analyze(1, h)`, so an exported script can reproduce it. The usual script restarts
+each half at `dt / 2` whatever its first half needed, and on hard steps that repeats every failed size for every
+piece: with eight halvings allowed, one step of a 13k-node tower ran for more than 25 minutes. Carrying the size
+that worked into the rest of the step, and `maxFailedAttempts` as a hard cap, bound that cost. The test type and tolerance stay the stage's own: a looser test would change what converged
 means for those steps. Arc length has no place here: it solves for a load factor, and a transient step has
 none (time fixes the load); halving `dt` is the transient counterpart, and the mass term keeps the effective
 operator well conditioned as `dt` shrinks at DOFs that carry mass. A massless DOF gets no such help: a

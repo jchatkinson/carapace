@@ -508,8 +508,9 @@ pub enum StageSpec {
 
 /// A transient stage's recovery from a step that fails to converge (`core::Recovery`): the step is restored and
 /// retried at the same size with each of `attempts` in turn (each algorithm with its own `maxIter`; same test type
-/// and tolerance), then halved; each half is committed when it converges and gets the same treatment, down to
-/// `dt / 2^maxHalvings`.
+/// and tolerance), then taken in pieces that get the same ladder: a failed piece halves the size (down to
+/// `dt / 2^maxHalvings`), two converged pieces in a row double it (up to `dt / 2`). `maxFailedAttempts` caps the
+/// failed attempts one step may spend (absent: no cap).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -517,6 +518,9 @@ pub enum StageSpec {
 pub struct RecoverySpec {
     pub attempts: Vec<RecoveryAttemptSpec>,
     pub max_halvings: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub max_failed_attempts: Option<u32>,
 }
 
 /// One fallback of `RecoverySpec`: an algorithm (not `linear`) and the iterations it is allowed.

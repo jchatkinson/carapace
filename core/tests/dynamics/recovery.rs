@@ -41,6 +41,7 @@ fn a_fallback_algorithm_takes_a_failed_step_whole() {
     let recovery = Recovery {
         attempts: vec![(NEWTON, 50)],
         max_halvings: 0,
+        max_failed_attempts: None,
     };
     let (mut recovered, node) = build(1);
     recovered = recovered.with_recovery(recovery);
@@ -75,6 +76,7 @@ fn a_fallback_algorithm_takes_a_failed_step_whole() {
 /// iteration: a piece converges only if its displacement increment is below 0.03, so dt = 0.1 and its
 /// halves (0.1, 0.05 moved) fail and quarters (0.025) pass. Each step is then taken in four committed
 /// quarters, which must be bit for bit a run at dt / 4 (on the same time grid at every fourth step).
+/// After two quarters the piece size tries a half again (which fails), then finishes in quarters.
 #[test]
 fn halving_takes_a_step_in_pieces_that_match_running_at_the_smaller_dt() {
     let build = |dt| {
@@ -103,6 +105,7 @@ fn halving_takes_a_step_in_pieces_that_match_running_at_the_smaller_dt() {
     recovered = recovered.with_recovery(Recovery {
         attempts: vec![],
         max_halvings: 3,
+        max_failed_attempts: None,
     });
     let (mut reference, _) = build(0.025);
     for step in 0..5 {
@@ -111,7 +114,7 @@ fn halving_takes_a_step_in_pieces_that_match_running_at_the_smaller_dt() {
             .expect("quarters converge")
             .recovery
             .expect("the full step fails");
-        // dt, then each half (the first half fails, so it is halved before the second is tried).
+        // dt, the first half, and the half tried again after two converged quarters.
         assert_eq!((info.pieces, info.smallest_dt), (4, 0.025), "step {step}");
         assert_eq!(info.failed_attempts, 1 + 1 + 1, "step {step}");
         for _ in 0..4 {
@@ -152,7 +155,83 @@ fn recovery_that_runs_out_of_halvings_fails_and_leaves_the_state() {
         .with_recovery(Recovery {
             attempts: vec![(NEWTON, 1)],
             max_halvings: 1,
+            max_failed_attempts: None,
         });
+    let before = bits(&analysis, node);
+    assert_eq!(
+        analysis.step().unwrap_err(),
+        AnalysisError::FailedToConverge { step: 1 }
+    );
+    assert_eq!(analysis.time(), 0.0);
+    assert_eq!(bits(&analysis, node), before);
+}
+
+/// A coasting mass as above, but where only eighths converge (tol 0.015): the step is taken in eighths,
+/// bit for bit a run at dt / 8. Once pieces are converging, every second one tries twice the size again and
+/// fails, so the step spends dt, a half, a quarter and three regrowths: six failed attempts. (Restarting
+/// each half at dt / 2, as an OpenSees recovery script does, would spend seven.)
+fn coasting(dt: f64, tol: f64) -> (TransientAnalysis, NodeId) {
+    let mut domain = Domain::new();
+    let ground = domain.add_node(Node::new([0.0, 0.0]).fix(0).fix(1).fix(2));
+    let node = domain.add_node(
+        Node::new([1.0, 0.0])
+            .fix(1)
+            .fix(2)
+            .with_mass(0, 1.0)
+            .with_initial_velocity(0, 1.0),
+    );
+    domain.add_element(Element::ZeroLength(
+        ZeroLength::new(ground, node).with_material(0, Material::Elastic { e: 0.01 }),
+    ));
+    let test = ConvergenceTest::NormDispIncr { tol, max_iter: 1 };
+    let analysis = TransientAnalysis::new(domain, RayleighDamping::new(0.0, 0.0), dt)
+        .expect("well-posed")
+        .with_algorithm(NEWTON, test);
+    (analysis, node)
+}
+
+#[test]
+fn pieces_go_on_at_the_size_that_worked() {
+    let (recovered, node) = coasting(0.1, 0.015);
+    let mut recovered = recovered.with_recovery(Recovery {
+        attempts: vec![],
+        max_halvings: 4,
+        max_failed_attempts: None,
+    });
+    let (mut reference, _) = coasting(0.0125, 0.015);
+    for step in 0..3 {
+        let info = recovered
+            .step()
+            .expect("eighths converge")
+            .recovery
+            .expect("the full step fails");
+        assert_eq!(
+            (info.pieces, info.smallest_dt, info.failed_attempts),
+            (8, 0.0125, 6),
+            "step {step}"
+        );
+        for _ in 0..8 {
+            reference.step().expect("eighths converge");
+        }
+        assert!((recovered.time() - reference.time()).abs() < 1e-12);
+        assert_eq!(
+            bits(&recovered, node),
+            bits(&reference, node),
+            "step {step}"
+        );
+    }
+}
+
+/// `max_failed_attempts` ends a step that would otherwise keep halving: with a cap of 2, the step fails after dt and
+/// the first half, before any piece converged, and the analysis is where it was.
+#[test]
+fn a_step_that_spends_its_failed_attempts_fails() {
+    let (analysis, node) = coasting(0.1, 0.03);
+    let mut analysis = analysis.with_recovery(Recovery {
+        attempts: vec![],
+        max_halvings: 8,
+        max_failed_attempts: Some(2),
+    });
     let before = bits(&analysis, node);
     assert_eq!(
         analysis.step().unwrap_err(),

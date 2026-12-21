@@ -28,15 +28,22 @@ pub struct TransientStepResult {
 
 /// What `TransientAnalysis` does when a step fails to converge (`with_recovery`), as an OpenSees script's
 /// recovery loop would: restore the step and retry it at the same size with each of `attempts` in turn
-/// (each algorithm with its own iteration limit, same test type and tolerance), and if all of them fail, halve it. Each
-/// half is a step of its own (committed when it converges, as `analyze(1, dt/2)` would be) and gets the same
-/// treatment, down to `dt / 2^max_halvings`. Only the full step is reported; its time lands on the grid.
+/// (each algorithm with its own iteration limit, same test type and tolerance). If all of them fail, the
+/// step is taken in pieces, each committed when it converges (as `analyze(1, h)` would be) after the same
+/// ladder: a piece that fails halves the piece size (down to `dt / 2^max_halvings`), and two converged
+/// pieces in a row double it again (up to `dt / 2`), so the rest of the step goes on at the size that
+/// worked instead of starting over at `dt / 2`. Only the full step is reported; its time lands on the grid.
 #[derive(Debug, Clone)]
 pub struct Recovery {
     /// Each fallback algorithm and its iteration limit, in the order they are tried.
     pub attempts: Vec<(Algorithm, usize)>,
     pub max_halvings: u32,
+    /// Failed attempts a step may spend (its first one included) before it fails; `None` for no limit.
+    pub max_failed_attempts: Option<u32>,
 }
+
+/// Converged pieces in a row after which a recovering step doubles its piece size again.
+const GROW_AFTER: u32 = 2;
 
 /// How a step got through after its first attempt failed.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -373,7 +380,7 @@ where
                     smallest_dt: self.dt,
                 };
                 let mut work = (0, 0);
-                self.recover(self.dt, 0, true, &recovery, step, &mut info, &mut work)?;
+                self.recover(&recovery, step, &mut info, &mut work)?;
                 // The pieces add up to `dt` up to rounding; land on the grid the unbroken steps use.
                 self.time = start + self.dt;
                 (work.0, work.1, Some(info))
@@ -411,19 +418,61 @@ where
         result
     }
 
-    /// `Recovery`'s ladder over `[time, time + h]`: the stage's own attempt (unless already `tried`), each
-    /// fallback algorithm, then two halves. On failure the domain is left at the last converged piece.
-    #[allow(clippy::too_many_arguments)]
+    /// `Recovery` for a step whose first attempt failed: the fallbacks at `dt`, then adaptive pieces (see
+    /// `Recovery`). On failure the domain is left at the last converged piece.
     fn recover(
         &mut self,
-        h: f64,
-        halvings: u32,
-        tried: bool,
         recovery: &Recovery,
         step: usize,
         info: &mut RecoveryInfo,
         work: &mut (usize, usize),
     ) -> Result<(), AnalysisError> {
+        if self.ladder(self.dt, true, recovery, step, info, work)? {
+            return Ok(());
+        }
+        if recovery.max_halvings == 0 {
+            return Err(AnalysisError::FailedToConverge { step });
+        }
+        // Positions count units of the smallest piece, so every piece is `dt / 2^halvings` exactly (a power-of-two
+        // division) and pieces tile the step without rounding. A piece grows only where twice its size starts.
+        let total = 1u64 << recovery.max_halvings;
+        let mut done = 0u64;
+        let mut halvings = 1;
+        let mut streak = 0;
+        while done < total {
+            let units = total >> halvings;
+            let piece = self.dt / f64::from(1u32 << halvings);
+            if self.ladder(piece, false, recovery, step, info, work)? {
+                done += units;
+                streak += 1;
+                if streak >= GROW_AFTER && halvings > 1 && done.is_multiple_of(2 * units) {
+                    halvings -= 1;
+                    streak = 0;
+                }
+            } else {
+                if halvings >= recovery.max_halvings {
+                    return Err(AnalysisError::FailedToConverge { step });
+                }
+                halvings += 1;
+                streak = 0;
+            }
+        }
+        Ok(())
+    }
+
+    /// One piece of size `h` from the committed state: the stage's own attempt (unless already `tried`), then each
+    /// fallback. `Ok(true)` when one converged (committed), `Ok(false)` when all failed (state restored), and
+    /// `FailedToConverge` once the step has spent `max_failed_attempts`.
+    #[allow(clippy::too_many_arguments)]
+    fn ladder(
+        &mut self,
+        h: f64,
+        tried: bool,
+        recovery: &Recovery,
+        step: usize,
+        info: &mut RecoveryInfo,
+        work: &mut (usize, usize),
+    ) -> Result<bool, AnalysisError> {
         let test = self.test;
         let attempts = (!tried)
             .then_some(None)
@@ -442,18 +491,21 @@ where
                     work.1 += factorizations;
                     info.pieces += 1;
                     info.smallest_dt = info.smallest_dt.min(h);
-                    return Ok(());
+                    return Ok(true);
                 }
-                Err(error) if retryable(&error) => info.failed_attempts += 1,
+                Err(error) if retryable(&error) => {
+                    info.failed_attempts += 1;
+                    if recovery
+                        .max_failed_attempts
+                        .is_some_and(|max| info.failed_attempts >= max)
+                    {
+                        return Err(AnalysisError::FailedToConverge { step });
+                    }
+                }
                 Err(error) => return Err(error),
             }
         }
-        if halvings >= recovery.max_halvings {
-            return Err(AnalysisError::FailedToConverge { step });
-        }
-        let half = h / 2.0;
-        self.recover(half, halvings + 1, false, recovery, step, info, work)?;
-        self.recover(half, halvings + 1, false, recovery, step, info, work)
+        Ok(false)
     }
 
     /// Forms and solves one Newmark step of size `h`. The stage's own cached factorization serves only its

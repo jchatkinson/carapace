@@ -513,7 +513,7 @@ Stages run in order.
 | `reset` | `id` |
 | `installSheathing` | `id` |
 | `installStaged` | `id` |
-| `transient` | `id`, `steps`, `dt`, `damping: { alphaM, betaK, betaKComm?, betaKInit?, modalAnchors? }`, `groundMotions: GroundMotionSpec[]`, `algorithm?` (default `{ kind: "newton", tangent: "current" }`), `initialAcceleration?: "committed" \| "equilibrium"`, `convergence?`, `recovery?: { attempts: { algorithm: AlgorithmSpec, maxIter }[], maxHalvings }` |
+| `transient` | `id`, `steps`, `dt`, `damping: { alphaM, betaK, betaKComm?, betaKInit?, modalAnchors? }`, `groundMotions: GroundMotionSpec[]`, `algorithm?` (default `{ kind: "newton", tangent: "current" }`), `initialAcceleration?: "committed" \| "equilibrium"`, `convergence?`, `recovery?: { attempts: { algorithm: AlgorithmSpec, maxIter }[], maxHalvings, maxFailedAttempts? }` |
 
 `damping` is OpenSees' `rayleigh alphaM betaK betaKinit betaKcomm`:
 `C = alphaM*M + betaK*K_t + betaKComm*K_c`. `K_t` is the current (trial) tangent and `K_c` the tangent
@@ -534,11 +534,14 @@ solves `M a0 = F(0) - R(u0) - C v0` instead, for a load that is suddenly applied
 does. The step is restored and retried at the same `dt` with each of `attempts` in turn: its `algorithm` (not
 `linear`) allowed its `maxIter` iterations, with the stage's test type and tolerance. A full Newton attempt
 converges in a few iterations or not at all, so a small `maxIter` keeps a failing one cheap on a large model.
-If all of them fail, the step is halved:
-each half is a Newmark step of its own, committed when it converges (as `analyze(1, dt/2)` would be), and a
-half that fails gets the same ladder, down to `dt / 2^maxHalvings` (`maxHalvings` at most 20). Only the full
-step is recorded, at its time on the stage's grid. If the smallest pieces fail too, the stage fails with
-`failedToConverge`, with the model at the last converged piece. A retry factors its own tangent, so an
+If all of them fail, the step is taken in pieces, starting at `dt / 2`: each piece is a Newmark step of its
+own, committed when it converges (as `analyze(1, h)` would be) after the same ladder. A piece that fails halves
+the piece size, down to `dt / 2^maxHalvings` (`maxHalvings` at most 20); two converged pieces in a row double it
+again (up to `dt / 2`, and only where the larger piece starts on its own grid), so the rest of the step goes on at
+the size that worked instead of starting over. Pieces are exact powers of two of `dt` and tile it. Only the full
+step is recorded, at its time on the stage's grid. `maxFailedAttempts` (optional, at least 1) caps the failed
+attempts one step may spend, its first included, so a hopeless step fails in bounded time. If the smallest pieces
+fail, or the cap is reached, the stage fails with `failedToConverge`, with the model at the last converged piece. A retry factors its own tangent, so an
 `initial` tangent is formed again for it at the state it starts from. Without `recovery` the stage fails at
 the step.
 

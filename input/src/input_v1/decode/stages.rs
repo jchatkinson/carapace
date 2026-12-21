@@ -283,9 +283,13 @@ fn recovery_of(spec: &RecoverySpec, stage: &str) -> Result<Recovery, DecodeError
     if spec.max_halvings > MAX_HALVINGS {
         return Err(invalid_option(stage, "recovery.maxHalvings"));
     }
+    if spec.max_failed_attempts == Some(0) {
+        return Err(invalid_option(stage, "recovery.maxFailedAttempts"));
+    }
     Ok(Recovery {
         attempts,
         max_halvings: spec.max_halvings,
+        max_failed_attempts: spec.max_failed_attempts,
     })
 }
 

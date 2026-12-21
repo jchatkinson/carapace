@@ -70,6 +70,7 @@ fn halving(max_halvings: u32) -> RecoverySpec {
     RecoverySpec {
         attempts: vec![],
         max_halvings,
+        max_failed_attempts: None,
     }
 }
 
@@ -82,12 +83,24 @@ fn recovery_wire_format() {
             max_iter: 10,
         }],
         max_halvings: 4,
+        max_failed_attempts: None,
     };
     let value = json!({
         "attempts": [{ "algorithm": { "kind": "newton", "tangent": "current" }, "maxIter": 10 }],
         "maxHalvings": 4
     });
     assert_eq!(from_value::<RecoverySpec>(value.clone()).unwrap(), spec);
+    let capped = json!({ "attempts": [], "maxHalvings": 2, "maxFailedAttempts": 30 });
+    assert_eq!(
+        from_value::<RecoverySpec>(capped.clone())
+            .unwrap()
+            .max_failed_attempts,
+        Some(30)
+    );
+    assert_eq!(
+        to_value(from_value::<RecoverySpec>(capped.clone()).unwrap()).unwrap(),
+        capped
+    );
     assert_eq!(
         from_value::<RecoverySpec>(to_value(&spec).unwrap()).unwrap(),
         spec
@@ -123,6 +136,13 @@ fn invalid_recovery_is_rejected() {
             "recovery.attempts.maxIter",
         ),
         (halving(21), "recovery.maxHalvings"),
+        (
+            RecoverySpec {
+                max_failed_attempts: Some(0),
+                ..halving(1)
+            },
+            "recovery.maxFailedAttempts",
+        ),
     ] {
         assert_eq!(
             decode(coarse_step_response(Some(recovery))).err(),
