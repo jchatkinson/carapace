@@ -499,7 +499,34 @@ pub enum StageSpec {
         #[serde(default)]
         #[cfg_attr(feature = "tsify", tsify(optional))]
         initial_acceleration: InitialAccelerationSpec,
+        /// What to do when a step fails to converge; omitted means the stage fails at that step.
+        #[serde(default)]
+        #[cfg_attr(feature = "tsify", tsify(optional))]
+        recovery: Option<RecoverySpec>,
     },
+}
+
+/// A transient stage's recovery from a step that fails to converge (`core::Recovery`): the step is restored and
+/// retried at the same size with each of `attempts` in turn (each algorithm with its own `maxIter`; same test type
+/// and tolerance), then halved; each half is committed when it converges and gets the same treatment, down to
+/// `dt / 2^maxHalvings`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecoverySpec {
+    pub attempts: Vec<RecoveryAttemptSpec>,
+    pub max_halvings: u32,
+}
+
+/// One fallback of `RecoverySpec`: an algorithm (not `linear`) and the iterations it is allowed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecoveryAttemptSpec {
+    pub algorithm: AlgorithmSpec,
+    pub max_iter: u32,
 }
 
 /// `committed`: the node accelerations the stage starts from (zero after a static stage, the last step's after

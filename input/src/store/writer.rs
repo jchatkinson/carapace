@@ -428,7 +428,7 @@ impl<S: StoreSink> StoreWriter<S> {
                 let keep = self.stage_samples.is_multiple_of(every);
                 let diagnostic = (f >= first_step).then(|| diagnostics[f - first_step]);
                 let mut flags = if keep { STEP_RECORDED } else { 0 };
-                if diagnostic.is_some_and(|d| d.cutback.is_some()) {
+                if diagnostic.is_some_and(|d| d.cutback.is_some() || d.recovery.is_some()) {
                     flags |= STEP_CUTBACK;
                 }
                 if diagnostic.is_none() && self.stage_samples == 0 && !diagnostics.is_empty() {
@@ -440,13 +440,8 @@ impl<S: StoreSink> StoreWriter<S> {
                     -1
                 };
                 let record_at = self.steps_flushed + self.steps.len() as u64;
-                let d = diagnostic.map_or((0, 0, 0), |d| {
-                    (
-                        d.iterations,
-                        d.factorizations,
-                        d.cutback.map_or(0, |c| c.retries),
-                    )
-                });
+                let d =
+                    diagnostic.map_or((0, 0, 0), |d| (d.iterations, d.factorizations, d.retries()));
                 self.push_step(stage, flags, times[f], recorded, d, elapsed);
                 if keep {
                     self.pending = None;

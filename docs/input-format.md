@@ -513,7 +513,7 @@ Stages run in order.
 | `reset` | `id` |
 | `installSheathing` | `id` |
 | `installStaged` | `id` |
-| `transient` | `id`, `steps`, `dt`, `damping: { alphaM, betaK, betaKComm?, betaKInit?, modalAnchors? }`, `groundMotions: GroundMotionSpec[]`, `algorithm?` (default `{ kind: "newton", tangent: "current" }`), `initialAcceleration?: "committed" \| "equilibrium"`, `convergence?` |
+| `transient` | `id`, `steps`, `dt`, `damping: { alphaM, betaK, betaKComm?, betaKInit?, modalAnchors? }`, `groundMotions: GroundMotionSpec[]`, `algorithm?` (default `{ kind: "newton", tangent: "current" }`), `initialAcceleration?: "committed" \| "equilibrium"`, `convergence?`, `recovery?: { attempts: { algorithm: AlgorithmSpec, maxIter }[], maxHalvings }` |
 
 `damping` is OpenSees' `rayleigh alphaM betaK betaKinit betaKcomm`:
 `C = alphaM*M + betaK*K_t + betaKComm*K_c`. `K_t` is the current (trial) tangent and `K_c` the tangent
@@ -529,6 +529,18 @@ other value fails decoding (`InvalidAnalysisOption`, field `damping.betaKInit`).
 static stage or at the start, the last committed values after a preceding `transient` stage. `"equilibrium"`
 solves `M a0 = F(0) - R(u0) - C v0` instead, for a load that is suddenly applied at the stage's start
 (a step response from rest); a model without mass at every free DOF it touches then fails to solve.
+
+`recovery` keeps a step that fails to converge from ending the stage, as an OpenSees script's recovery loop
+does. The step is restored and retried at the same `dt` with each of `attempts` in turn: its `algorithm` (not
+`linear`) allowed its `maxIter` iterations, with the stage's test type and tolerance. A full Newton attempt
+converges in a few iterations or not at all, so a small `maxIter` keeps a failing one cheap on a large model.
+If all of them fail, the step is halved:
+each half is a Newmark step of its own, committed when it converges (as `analyze(1, dt/2)` would be), and a
+half that fails gets the same ladder, down to `dt / 2^maxHalvings` (`maxHalvings` at most 20). Only the full
+step is recorded, at its time on the stage's grid. If the smallest pieces fail too, the stage fails with
+`failedToConverge`, with the model at the last converged piece. A retry factors its own tangent, so an
+`initial` tangent is formed again for it at the state it starts from. Without `recovery` the stage fails at
+the step.
 
 Optional `damping.modalAnchors: { mode1, mode2, ratio, stiffness? }` uses positive, 1-based
 mode numbers and a damping ratio in `[0, 1]`. At transient-stage entry, the engine
@@ -713,15 +725,18 @@ report checks crushing at `|eps_cu2| = 0.0035` and rupture only; the other two a
 `modelOutput()`). The list is empty for a model with no `csfmConcrete` or `csfmRebar`, and for
 `transient` and `modal` stages.
 
-`StepDiagnostic`: `{ progress, iterations, factorizations, cutback? }` for each step a `static` or `transient` stage took in
+`StepDiagnostic`: `{ progress, iterations, factorizations, cutback?, recovery? }` for each step a `static` or `transient` stage took in
 the call, in order, so entry `k` belongs with frame `k` of every `bulkBatches` entry and with `limitHistory[k]`
 (`header.recordInitial`'s initial sample has a frame and a limit entry but no step, so it shifts them by one).
 `progress` is the load factor (`transient`: the time) the step ended at; `iterations` the Newton iterations (corrector solves under arc
 length) of the accepted attempt; `factorizations` the tangent factorizations over the step, failed attempts
 included. Under `loadControlCutbacks`, `cutback` is `{ nominalIncrement, acceptedIncrement, retries }`: the step
 asked for `nominalIncrement`, halved `retries` times, and landed `acceptedIncrement`, the rest being asked again
-by the next step. `cutback` is absent for any other integrator and for `transient` steps. The list is empty for `modal`
-stages.
+by the next step. `cutback` is absent for any other integrator and for `transient` steps. A `transient` step that
+failed at first and `recovery` got through has `recovery: { failedAttempts, pieces, smallestDt }`: the attempts
+that failed (the first included), the converged pieces it was taken in (`1` when a fallback algorithm took it
+whole) and the smallest piece's size; its `iterations` and `factorizations` add up the converged pieces. The
+list is empty for `modal` stages.
 
 `ContinuationDetail`: `radius, `nextRadius`, `retries`, `correctorSolves`,
 `factorizations`, `forceMeasure`, `arcError`, `chordLength`, `detSign`,
