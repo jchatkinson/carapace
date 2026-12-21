@@ -680,6 +680,10 @@ pub enum BulkQuantity {
     /// maxDeflection]` per joist piece (`JoistFloorResponse`; moments sagging positive, deflection downward relative to the
     /// supports). `1 + 5 · joists` components; record one floor per recorder unless they have as many joists.
     Joists,
+    /// `elements` (any `elementKind`) or `zeroLengths`: the element's nonlinear state (convergence diagnostics),
+    /// `[tangentRatio, regime]`: the smallest tangent over initial tangent among its nonlinear materials or fibers, and
+    /// that ratio's regime (0 elastic, 1 hardening, 2 flat, 3 softening). `NaN` for an element with nothing nonlinear.
+    Nonlinearity,
 }
 
 /// What a [`RecorderSpec::EmbeddedBar`] reads.

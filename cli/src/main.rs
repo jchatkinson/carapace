@@ -11,6 +11,7 @@ use std::sync::atomic::AtomicBool;
 
 use carapace_core::analysis::{set_parallelism, Parallelism};
 use carapace_input::building::{expand, BuildingSpec, ExpandOptions, UpAxis};
+use carapace_input::input_v1::diagnostics::DiagnosticsSpec;
 use carapace_input::input_v1::{decode, run_many, CarapaceInputV1, RunOptions, Session};
 use carapace_input::store::{
     self, DirSink, Precision, StoreFile, StoreOptions, StoreReader, StoreWriter,
@@ -75,6 +76,9 @@ enum Command {
         /// bytes (what PySees records for a model it exports).
         #[arg(long)]
         input_hash: Option<String>,
+        /// Convergence diagnostics: `normal` or `high` (overrides the model's `header.diagnostics`).
+        #[arg(long)]
+        diagnostics: Option<String>,
     },
     /// Inspect a results store.
     Store {
@@ -236,10 +240,22 @@ fn read_source(path: &PathBuf) -> std::io::Result<String> {
     }
 }
 
-fn load(path: &PathBuf) -> Result<Result<Session, Diagnostic>, std::io::Error> {
+/// Seconds since the first call: the clock convergence diagnostics measure attempts and steps on.
+fn clock() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
+}
+
+fn load(
+    path: &PathBuf,
+    diagnostics: Option<DiagnosticsSpec>,
+) -> Result<Result<Session, Diagnostic>, std::io::Error> {
     let text = read_source(path)?;
     let mut de = serde_json::Deserializer::from_str(&text);
-    let input: CarapaceInputV1 = match serde_path_to_error::deserialize(&mut de) {
+    let mut input: CarapaceInputV1 = match serde_path_to_error::deserialize(&mut de) {
         Ok(input) => input,
         Err(e) => {
             return Ok(Err(Diagnostic {
@@ -249,6 +265,9 @@ fn load(path: &PathBuf) -> Result<Result<Session, Diagnostic>, std::io::Error> {
             }))
         }
     };
+    if diagnostics.is_some() {
+        input.header.diagnostics = diagnostics;
+    }
     Ok(decode(input).map_err(|e| Diagnostic {
         stage: "decode",
         path: None,
@@ -395,7 +414,7 @@ fn execute(cli: Cli) -> std::io::Result<bool> {
             }
             Ok(true)
         }
-        Command::Validate { model } => match load(&model)? {
+        Command::Validate { model } => match load(&model, None)? {
             Ok(session) => {
                 let ndm = if matches!(session, Session::D2(_)) {
                     2
@@ -403,7 +422,7 @@ fn execute(cli: Cli) -> std::io::Result<bool> {
                     3
                 };
                 emit(
-                    &serde_json::json!({ "valid": true, "ndm": ndm }),
+                    &serde_json::json!({ "valid": true, "ndm": ndm, "warnings": session.model_output().warnings }),
                     false,
                     None,
                 )?;
@@ -509,7 +528,18 @@ fn execute(cli: Cli) -> std::io::Result<bool> {
             precision,
             record_every,
             input_hash,
+            diagnostics,
         } => {
+            let diagnostics = match diagnostics.as_deref() {
+                None => None,
+                Some("normal") => Some(DiagnosticsSpec::Normal),
+                Some("high") => Some(DiagnosticsSpec::High),
+                Some(other) => {
+                    return Err(std::io::Error::other(format!(
+                        "--diagnostics {other}: normal or high"
+                    )))
+                }
+            };
             if threads != 1 {
                 set_parallelism(Parallelism::Threads(threads));
             }
@@ -531,9 +561,10 @@ fn execute(cli: Cli) -> std::io::Result<bool> {
                     precision,
                     record_every,
                     input_hash,
+                    diagnostics,
                 );
             }
-            let mut session = match load(&model)? {
+            let mut session = match load(&model, diagnostics)? {
                 Ok(session) => session,
                 Err(diagnostic) => {
                     emit(
@@ -544,6 +575,7 @@ fn execute(cli: Cli) -> std::io::Result<bool> {
                     return Ok(false);
                 }
             };
+            session.set_diagnostics_clock(clock);
             let cancel = AtomicBool::new(false);
             let options = RunOptions {
                 step_budget,
@@ -574,6 +606,7 @@ fn execute(cli: Cli) -> std::io::Result<bool> {
 
 /// `run --store`: steps the session, writing every outcome to a results store, checkpointing every two seconds so a reader
 /// can follow the run. Prints one JSON summary on stdout; `--progress` writes a JSON line per slice to stderr.
+#[allow(clippy::too_many_arguments)]
 fn run_store(
     model: &PathBuf,
     dir: &PathBuf,
@@ -582,10 +615,11 @@ fn run_store(
     precision: Precision,
     record_every: Vec<u32>,
     input_hash: Option<String>,
+    diagnostics: Option<DiagnosticsSpec>,
 ) -> std::io::Result<bool> {
     let text = read_source(model)?;
     let input_hash = input_hash.unwrap_or_else(|| store::sha256_hex(text.as_bytes()));
-    let input: CarapaceInputV1 = match serde_json::from_str(&text) {
+    let mut input: CarapaceInputV1 = match serde_json::from_str(&text) {
         Ok(input) => input,
         Err(e) => {
             emit(
@@ -596,6 +630,9 @@ fn run_store(
             return Ok(false);
         }
     };
+    if diagnostics.is_some() {
+        input.header.diagnostics = diagnostics;
+    }
     let header = input.header.clone();
     let stages = store::stages_of(&input);
     let options = StoreOptions {
@@ -622,7 +659,11 @@ fn run_store(
     let sink = DirSink::create(dir).map_err(std::io::Error::other)?;
     let mut tracker = store::ProgressTracker::new(stages.clone());
     let mut last_progress: Option<std::time::Instant> = None;
+    session.set_diagnostics_clock(clock);
     let mut writer = StoreWriter::new(sink, &header, session.store_channels(), stages, options)
+        .map_err(std::io::Error::other)?;
+    writer
+        .describe_session(session.diagnostics().name(), session.model_output())
         .map_err(std::io::Error::other)?;
     let cancel = std::sync::Arc::new(AtomicBool::new(false));
     if model.as_os_str() != "-" {
@@ -686,7 +727,7 @@ fn run_store(
         &serde_json::json!({
             "valid": true, "status": status, "error": error, "store": dir, "steps": steps,
             "engineSamples": m.engine_samples, "recordedSamples": m.recorded_samples,
-            "elapsed": started.elapsed().as_secs_f64(),
+            "elapsed": started.elapsed().as_secs_f64(), "warnings": session.model_output().warnings,
         }),
         false,
         None,

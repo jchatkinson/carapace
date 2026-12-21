@@ -242,7 +242,14 @@ fn run_threads_flag_is_accepted() {
     let (a, one) = run(&["run", EXAMPLE]);
     let (b, many) = run(&["run", EXAMPLE, "--threads", "4"]);
     assert!(a.status.success() && b.status.success());
-    assert_eq!(one, many);
+    // Each step's wall time differs from run to run.
+    let timeless = |mut v: serde_json::Value| {
+        for d in v["report"]["stepDiagnostics"].as_array_mut().unwrap() {
+            d["seconds"] = serde_json::Value::Null;
+        }
+        v
+    };
+    assert_eq!(timeless(one), timeless(many));
 }
 
 /// `mesh-areas` meshes PySees' 4 x 3 rectangle at size 1 (the `autoMesh.test.ts` fixture in

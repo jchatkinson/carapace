@@ -136,6 +136,35 @@ none (time fixes the load); halving `dt` is the transient counterpart, and the m
 operator well conditioned as `dt` shrinks at DOFs that carry mass. A massless DOF gets no such help: a
 local mechanism among massless nodes (members whose hinges have all gone flat) fails at any `dt`.
 
+Recovery is a state machine (`TransientAnalysis::advance_attempt`): the step under way, its piece size, streak and
+ladder rung live in the analysis, so a caller can take one attempt at a time and report between them (`in_step`)
+without changing a bit of the solution. `step` is the loop over it.
+
+### Convergence diagnostics
+
+The shared Newton loop writes one record per iteration into a caller-owned log that keeps its capacity across attempts:
+the correction norm the test saw, the residual norm at the accepted state (computed once more for a displacement test,
+an O(n) pass against the solve), the line-search factor and whether the tangent was factored. A failed attempt's record
+is classified (`analysis::classify`, unit-tested on synthetic sequences):
+
+| verdict | signature | usual remedy |
+|---|---|---|
+| `diverging` | the correction grows: the rate (geometric mean of the last three ratios of successive norms) is above 1.2, the last is ten times the first, or it went non-finite | a smaller step; a mechanism or missing mass |
+| `oscillating` | the last three differences alternate in sign and each is over 5% of its value, or every other value repeats (within 10%) while neighbours differ | a line search or another algorithm; often a material flipping between branches |
+| `stalling` | rate between 0.8 and 1.2 | refresh the tangent (Newton instead of a reused one) |
+| `slow` | rate below 0.8, out of iterations | more iterations |
+| `singular` | the tangent would not factor, or solved to non-finite values | constraints, released DOFs, a massless mechanism |
+
+`normal` stops there: two clock reads per attempt and per step, the record, the verdict, nothing per element. `high` adds,
+behind one level test per iteration: the last two iterations' corrections and (scaled) residuals, from which the
+twenty equations that moved most are chosen on failure; a probe of every nonlinear element (those with a material that
+can leave its initial stiffness) at each iteration, counting regime flips; and the time split of assembly,
+factorization, solve and commit. After each step it probes the nonlinear elements once more for that step's events.
+The probe takes the tangent just beyond the current strain, outward: at a committed point on the yield surface the
+tangent at the point itself is still the elastic one, while the next load step sees the yielded one.
+
+Measured overhead (benchmark gate, `bench/convergence-diagnostics`): see the table below.
+
 ## Examples
 
 These objects go in `sequence.stages` or `sequence3.stages` of an otherwise

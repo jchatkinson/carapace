@@ -52,6 +52,11 @@ impl Truss {
     /// Axial elongation from current nodal displacements, projected onto
     /// the (undeformed) bar axis — small-displacement theory. Shared by
     /// `form_tangent_and_resistance` (trial) and `commit`.
+    /// The material's tangent ratio at the trial strain (diagnostics).
+    pub(super) fn min_tangent_ratio(&self, node_i: &Node, node_j: &Node) -> Option<f64> {
+        self.material.tangent_ratio(self.strain(node_i, node_j))
+    }
+
     fn strain(&self, node_i: &Node, node_j: &Node) -> f64 {
         let (length, cx, cy) = self.geometry(node_i, node_j);
         ((node_j.displacement[0] - node_i.displacement[0]) * cx
@@ -148,6 +153,12 @@ impl Truss3 {
         let length = (dx * dx + dy * dy + dz * dz).sqrt();
         assert!(length > 0.0, "Truss3 endpoints must not coincide");
         (length, [dx / length, dy / length, dz / length])
+    }
+
+    /// See `Truss::min_tangent_ratio`.
+    pub(super) fn min_tangent_ratio(&self, node_i: &Node3, node_j: &Node3) -> Option<f64> {
+        self.material
+            .tangent_ratio(self.axial_strain(node_i, node_j))
     }
 
     fn axial_strain(&self, node_i: &Node3, node_j: &Node3) -> f64 {

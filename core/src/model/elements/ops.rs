@@ -476,6 +476,21 @@ pub trait ElementOps<const NDIM: usize, const NDOF: usize, NId: NodeKey>: Send +
         None
     }
 
+    /// Whether the element is staged and still waiting for its `install_staged` (it stiffens nothing yet).
+    fn is_waiting(&self) -> bool {
+        false
+    }
+
+    /// The element's nonlinear state at the trial displacements (convergence diagnostics, `High`): the smallest
+    /// tangent ratio over its materials or fibers and its regime. `None` for an element with nothing nonlinear to
+    /// report (the default).
+    fn probe(
+        &self,
+        _nodes: &NodeView<'_, NDIM, NDOF, NId>,
+    ) -> Option<crate::analysis::ElementProbe> {
+        None
+    }
+
     /// A zero-length element's `(deformation, force)` along its first material direction (`None` for every other
     /// element, and for a zero-length with no material).
     fn zero_length_response(&self, _nodes: &NodeView<'_, NDIM, NDOF, NId>) -> Option<(f64, f64)> {

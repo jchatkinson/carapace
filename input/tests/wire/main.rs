@@ -7,6 +7,7 @@ mod continuum;
 mod csfm;
 mod cutbacks;
 mod damping;
+mod diagnostics;
 mod element_loads;
 mod elements;
 mod fiber_walls;

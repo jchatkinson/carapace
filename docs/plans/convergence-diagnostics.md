@@ -1,7 +1,13 @@
 # Convergence diagnostics (plan)
 
-Status: proposed. PySees' side (progress card, Convergence section, viewport, Run options) is
-`pysees/docs/convergence-diagnostics-plan.md`.
+Status: implemented on branch `convergence-diagnostics` (one release with the adaptive recovery work). Where the build
+differs from the proposal below: the attempt and event logs are JSON lines (`attempts.jsonl`, `events.jsonl`: small, appended,
+read whole); the element state is one bulk quantity, `nonlinearity`, with two components (tangent ratio, regime) instead of two
+channels; regimes are elastic, hardening, flat and softening (returning to elastic is an event, `unloaded`, not a regime); a step's
+attempts reach the caller as `StepOutcome.attempts` (not `StepDiagnostic.failures`); first yield is read from the events
+(high) rather than a summary entry; pre-flight warnings also go in the store manifest (`warnings`). Reference: `input-format.md`
+(Convergence diagnostics, Pre-flight), `results-store.md`, `algorithms.md`. PySees' side (progress card, Convergence section,
+Run options) is PySees' `docs/convergence-diagnostics-plan.md`.
 
 ## Goal
 
@@ -93,7 +99,7 @@ diagnosis aid, not a decision the solver acts on.
 
 ### Failed-attempt log (new store file)
 
-`attempts.dat`: one variable-length record per failed attempt (step index, attempt index, piece halving, algorithm, verdict,
+`attempts.jsonl`: one variable-length record per failed attempt (step index, attempt index, piece halving, algorithm, verdict,
 seconds, the iteration record, and the high-level blocks below, empty at normal). Written only for failed attempts, so a clean run
 writes nothing. Optional file: readers that don't know it ignore it; a new manifest field `diagnostics` (the level) says what to
 expect. No `storeVersion` change.
@@ -118,7 +124,7 @@ element loops are not touched (no flag test inside them).
 
 On the last two iterations of each failed attempt: the top-N (N = 20) equations by `|du_i|` and by scaled `|r_i|` (the scaling
 `ForceTolerance` uses, so moments and forces compare), mapped to `(node, dof)` through the DOF table. A partial selection over n
-values: tens of microseconds. Stored in the attempt's `attempts.dat` record.
+values: tens of microseconds. Stored in the attempt's `attempts.jsonl` record.
 
 ### Element blame and chatter
 
@@ -138,12 +144,12 @@ values: tens of microseconds. Stored in the attempt's `attempts.dat` record.
 At each **recorded** step's commit, `probe` over nonlinear elements gives one `tangentRatio` and one `state` per element: two new
 element-table channels (`nonlinearity`, `regime`) in the ordinary frames/tiles, so the viewport can contour and scrub them like any
 result and summaries give the step and the element where each first left the elastic range. Also per step (all steps, in
-`attempts.dat`'s sibling `events.dat`): counts of elements that newly yielded, reversed, reached a cap or started softening.
+`attempts.jsonl`'s sibling `events.jsonl`): counts of elements that newly yielded, reversed, reached a cap or started softening.
 
 ### Cost split
 
 Per step: seconds in assembly, factorization, solve and element commit (four `Instant` reads per iteration), in the step record's
-high-mode extension (`StepDiagnostic.timing`) and `events.dat`.
+high-mode extension (`StepDiagnostic.timing`) and `events.jsonl`.
 
 ## Pre-flight checks (both levels)
 
@@ -166,8 +172,8 @@ can draw it offset by its partner's displacement at installation (PySees' staged
 
 - `header.diagnostics?: "normal" | "high"` (absent = normal). Native: `carapace run --diagnostics high`. Wasm: the same header.
 - `StepOutcome.inStep`, the progress fields, `RecoveryDetail` fields, the summary's per-algorithm costs, the manifest's
-  `diagnostics` and `installState`, `attempts.dat` / `events.dat` and the two channels: all defined in milestone 1.
-- `docs/input-format.md`, `docs/results-store.md` (flag bits, `recoveryDetail`, `attempts.dat`, `events.dat`, the channels, the
+  `diagnostics` and `installState`, `attempts.jsonl` / `events.jsonl` and the two channels: all defined in milestone 1.
+- `docs/input-format.md`, `docs/results-store.md` (flag bits, `recoveryDetail`, `attempts.jsonl`, `events.jsonl`, the channels, the
   progress fields) and `docs/algorithms.md` (verdicts and what each suggests, resumable recovery, high's measured cost).
 
 ## Benchmark gate
@@ -184,10 +190,10 @@ A `bench/convergence-diagnostics` script (checked in), run at each milestone and
 ## Milestones (commits on the one branch)
 
 1. **Format and normal.** Wire, store and progress format for both levels; resumable recovery and `inStep`; iteration record,
-   verdict, step-record bits, `attempts.dat`, per-algorithm costs, progress fields; pre-flight checks and `installState`. After
+   verdict, step-record bits, `attempts.jsonl`, per-algorithm costs, progress fields; pre-flight checks and `installState`. After
    this, PySees can build every normal-level view and the readers for high's data.
 2. **High, solver side.** Hot DOFs and the cost split (no element changes).
-3. **High, elements.** `ElementOps::probe`, material `regime`, flips and blame, the nonlinearity channels and `events.dat`.
+3. **High, elements.** `ElementOps::probe`, material `regime`, flips and blame, the nonlinearity channels and `events.jsonl`.
 4. **Close.** Docs, the high overhead number, PySees' checklist against this branch's wasm, full suite, gate, PR, merge, release.
 
 ## Tests
@@ -201,4 +207,4 @@ A `bench/convergence-diagnostics` script (checked in), run at each milestone and
   and counts flips (core).
 - Each pre-flight check fires on a minimal model and stays quiet on the verification cases (input).
 - Normal and high runs bit-identical to a run with diagnostics off (core and wire).
-- Store: `attempts.dat` absent on a clean run, present and readable after a recovered step; old readers ignore it (input).
+- Store: `attempts.jsonl` absent on a clean run, present and readable after a recovered step; old readers ignore it (input).

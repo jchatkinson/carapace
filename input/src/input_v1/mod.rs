@@ -10,6 +10,7 @@
 //! actually produce `CarapaceInputV1` bytes; see each table's doc comment
 //! for the exact correspondence once it does.
 
+pub mod diagnostics;
 pub mod error;
 pub mod materials;
 pub mod model_output;
@@ -18,6 +19,7 @@ pub mod tables;
 pub mod walls;
 
 mod decode;
+mod preflight;
 mod run;
 #[cfg(feature = "parallel")]
 mod run_many;
@@ -67,6 +69,10 @@ pub struct Header {
     #[serde(default)]
     #[cfg_attr(feature = "tsify", tsify(optional))]
     pub record_initial: bool,
+    /// How much the run records about convergence (`normal` when absent; `docs/input-format.md`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub diagnostics: Option<diagnostics::DiagnosticsSpec>,
 }
 
 /// The full wire payload: header plus one table per entity kind, mirroring

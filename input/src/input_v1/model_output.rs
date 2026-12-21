@@ -3,7 +3,7 @@
 //! segment table, which `embedded_bars` rows are discretized into, with the TCM/POM routing and
 //! crack spacing each bar's `csfmRebar` material resolved to.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::tables::ElementKind;
 
@@ -86,4 +86,43 @@ pub struct BondPointInfo {
 #[serde(rename_all = "camelCase")]
 pub struct ModelOutput {
     pub embedded_bars: Vec<EmbeddedBarGroup>,
+    /// Nodes that join the model at an `installStaged` stage: their displacements are measured from the state they
+    /// join at, so a frontend draws them offset by their partner's displacement then.
+    #[serde(default)]
+    pub install_state: Vec<InstallState>,
+    /// Pre-flight warnings (`docs/input-format.md` § Pre-flight): model features that often defeat convergence.
+    #[serde(default)]
+    pub warnings: Vec<PreflightWarning>,
+}
+
+/// A node that joins the model at stage `stage` (an `installStaged` stage), and the node it is coincident with and
+/// joined to by a staged zero-length element, when it has one (`partner`, a `nodes` row).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[serde(rename_all = "camelCase")]
+pub struct InstallState {
+    pub node: u32,
+    pub stage: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "tsify", tsify(optional))]
+    pub partner: Option<u32>,
+}
+
+/// A pre-flight warning: `kind` (`masslessNonlinear`, `masslessSpringPair`, `penaltySpring`, `flatBranch`,
+/// `stagedNodeMass`), a sentence, and the rows it names.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[serde(rename_all = "camelCase")]
+pub struct PreflightWarning {
+    pub kind: String,
+    pub message: String,
+    /// `nodes` rows.
+    #[serde(default)]
+    pub nodes: Vec<u32>,
+    /// Elements as `(kind, row)`.
+    #[serde(default)]
+    pub elements: Vec<(ElementKind, u32)>,
+    /// `materials` rows.
+    #[serde(default)]
+    pub materials: Vec<u32>,
 }

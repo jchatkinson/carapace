@@ -7,8 +7,10 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
 use super::{
-    crc32, Manifest, Precision, StoreChannel, StoreFile, StoreStage, SummaryEntry, INDEX_RECORD,
-    MAX_TILE_SAMPLES, STEP_CUTBACK, STEP_INITIAL, STEP_RECORDED, STORE_VERSION, TILE_COLUMNS,
+    crc32, pack_recovery_detail, AlgorithmCostEntry, Manifest, Precision, StageConvergence,
+    StoreChannel, StoreFile, StoreStage, SummaryEntry, INDEX_RECORD, MAX_TILE_SAMPLES,
+    STEP_CARRIED, STEP_CUTBACK, STEP_INITIAL, STEP_RECORDED, STEP_VERDICT_SHIFT, STORE_VERSION,
+    TILE_COLUMNS,
 };
 use crate::input_v1::StepOutcome;
 
@@ -202,6 +204,8 @@ struct Pending {
     row: Vec<f64>,
     stage: u32,
     step_record: u64,
+    /// Its step record's flags, rewritten with `STEP_RECORDED` once it is kept.
+    flags: u32,
 }
 
 /// Writes a run's results store. Feed it every `advance()` outcome with [`StoreWriter::push`]; call
@@ -234,6 +238,10 @@ pub struct StoreWriter<S: StoreSink> {
     bytes: Vec<u8>,
     channel_of: Vec<Option<(usize, usize)>>,
     error: Option<String>,
+    /// Bytes written to `attempts.jsonl` and `events.jsonl`.
+    attempts_at: u64,
+    events_at: u64,
+    line: Vec<u8>,
 }
 
 impl<S: StoreSink> StoreWriter<S> {
@@ -288,6 +296,10 @@ impl<S: StoreSink> StoreWriter<S> {
             status: "running".into(),
             error: None,
             modal: false,
+            diagnostics: None,
+            convergence: Vec::new(),
+            install_state: Vec::new(),
+            warnings: Vec::new(),
         };
         let mut writer = StoreWriter {
             sink,
@@ -316,6 +328,9 @@ impl<S: StoreSink> StoreWriter<S> {
             bytes: Vec::new(),
             channel_of,
             error: None,
+            attempts_at: 0,
+            events_at: 0,
+            line: Vec::new(),
         };
         writer.write_manifest()?;
         Ok(writer)
@@ -323,6 +338,21 @@ impl<S: StoreSink> StoreWriter<S> {
 
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
+    }
+
+    /// Records the run's diagnostics level, the nodes staged stages install and the pre-flight warnings
+    /// (`Session::diagnostics`, `ModelOutput`), and rewrites the manifest.
+    pub fn describe_session(
+        &mut self,
+        diagnostics: &str,
+        output: &crate::input_v1::ModelOutput,
+    ) -> Result<(), String> {
+        self.check()?;
+        self.manifest.diagnostics = Some(diagnostics.into());
+        self.manifest.install_state = output.install_state.clone();
+        self.manifest.warnings = output.warnings.clone();
+        let result = self.write_manifest();
+        self.sticky(result)
     }
 
     pub fn sink(&self) -> &S {
@@ -357,6 +387,7 @@ impl<S: StoreSink> StoreWriter<S> {
     }
 
     fn push_inner(&mut self, outcome: &StepOutcome, elapsed: f64) -> Result<(), String> {
+        self.push_convergence(outcome)?;
         let scalars = &outcome.recorder_samples;
         let bulks = &outcome.bulk_batches;
         let count = match bulks.first() {
@@ -402,6 +433,11 @@ impl<S: StoreSink> StoreWriter<S> {
             }
             let diagnostics = &outcome.step_diagnostics;
             let first_step = count.saturating_sub(diagnostics.len());
+            // With step seconds (a clock), each step's elapsed time is the push's less the steps after it.
+            let mut later = vec![0.0; diagnostics.len() + 1];
+            for i in (0..diagnostics.len()).rev() {
+                later[i] = later[i + 1] + diagnostics[i].seconds;
+            }
             let every = self
                 .record_every
                 .get(stage as usize)
@@ -431,6 +467,20 @@ impl<S: StoreSink> StoreWriter<S> {
                 if diagnostic.is_some_and(|d| d.cutback.is_some() || d.recovery.is_some()) {
                     flags |= STEP_CUTBACK;
                 }
+                let recovery = diagnostic.and_then(|d| d.recovery);
+                if let Some(r) = recovery {
+                    flags |= r.verdict.map_or(0, |v| v.code()) << STEP_VERDICT_SHIFT;
+                    if r.carried {
+                        flags |= STEP_CARRIED;
+                    }
+                }
+                let detail = recovery.map_or(0, |r| {
+                    pack_recovery_detail(r.deepest_halving, r.end_halving, r.converged_rung)
+                });
+                let step_elapsed = match diagnostic {
+                    Some(_) if later[0] > 0.0 => elapsed - later[f - first_step + 1],
+                    _ => elapsed,
+                };
                 if diagnostic.is_none() && self.stage_samples == 0 && !diagnostics.is_empty() {
                     flags |= STEP_INITIAL;
                 }
@@ -442,7 +492,7 @@ impl<S: StoreSink> StoreWriter<S> {
                 let record_at = self.steps_flushed + self.steps.len() as u64;
                 let d =
                     diagnostic.map_or((0, 0, 0), |d| (d.iterations, d.factorizations, d.retries()));
-                self.push_step(stage, flags, times[f], recorded, d, elapsed);
+                self.push_step(stage, flags, times[f], recorded, d, detail, step_elapsed);
                 if keep {
                     self.pending = None;
                     let row = std::mem::take(&mut self.row);
@@ -454,11 +504,13 @@ impl<S: StoreSink> StoreWriter<S> {
                         row: Vec::new(),
                         stage,
                         step_record: 0,
+                        flags: 0,
                     });
                     pending.row.clear();
                     pending.row.extend_from_slice(&self.row);
                     pending.stage = stage;
                     pending.step_record = record_at;
+                    pending.flags = flags;
                 }
                 self.manifest.engine_samples += 1;
                 self.stage_samples += 1;
@@ -470,6 +522,108 @@ impl<S: StoreSink> StoreWriter<S> {
         Ok(())
     }
 
+    /// Appends the outcome's failed attempts and events to their logs and adds every attempt to its stage's totals.
+    fn push_convergence(&mut self, outcome: &StepOutcome) -> Result<(), String> {
+        if outcome.attempts.is_empty()
+            && outcome.events.is_empty()
+            && outcome.step_diagnostics.is_empty()
+        {
+            return Ok(());
+        }
+        // The stage the `advance` call ran in (a call never runs past a stage's end).
+        let stage = outcome.recorder_samples.stage_index as u32;
+        if outcome.attempts.is_empty() && outcome.events.is_empty() {
+            // Steps without attempts (static) carry no convergence totals.
+            if outcome
+                .step_diagnostics
+                .iter()
+                .all(|d| d.recovery.is_none())
+            {
+                return Ok(());
+            }
+        }
+        let entry = match self
+            .manifest
+            .convergence
+            .iter()
+            .position(|c| c.stage == stage)
+        {
+            Some(i) => i,
+            None => {
+                self.manifest.convergence.push(StageConvergence {
+                    stage,
+                    ..Default::default()
+                });
+                self.manifest.convergence.len() - 1
+            }
+        };
+        let totals = &mut self.manifest.convergence[entry];
+        for d in &outcome.step_diagnostics {
+            if let Some(r) = d.recovery {
+                totals.recovered_steps += 1;
+                totals.failed_attempts += r.failed_attempts;
+                totals.deepest_halving = totals.deepest_halving.max(r.deepest_halving);
+                if let Some(v) = r.verdict {
+                    totals.verdicts[v.code() as usize - 1] += 1;
+                }
+            }
+        }
+        for a in &outcome.attempts {
+            let cost = match totals
+                .algorithms
+                .iter()
+                .position(|c| c.algorithm == a.algorithm)
+            {
+                Some(i) => &mut totals.algorithms[i],
+                None => {
+                    totals.algorithms.push(AlgorithmCostEntry {
+                        algorithm: a.algorithm.clone(),
+                        ..Default::default()
+                    });
+                    totals.algorithms.last_mut().unwrap()
+                }
+            };
+            cost.attempts += 1;
+            if a.converged {
+                cost.converged += 1;
+                cost.seconds_converged += a.seconds;
+            } else {
+                cost.seconds_failed += a.seconds;
+            }
+        }
+        #[derive(serde::Serialize)]
+        struct Line<'a, T: serde::Serialize> {
+            stage: u32,
+            #[serde(flatten)]
+            item: &'a T,
+        }
+        let mut line = std::mem::take(&mut self.line);
+        line.clear();
+        for a in outcome.attempts.iter().filter(|a| !a.converged) {
+            serde_json::to_writer(&mut line, &Line { stage, item: a })
+                .map_err(|e| e.to_string())?;
+            line.push(b'\n');
+        }
+        if !line.is_empty() {
+            self.sink
+                .write(StoreFile::Attempts, self.attempts_at, &line)?;
+            self.attempts_at += line.len() as u64;
+        }
+        line.clear();
+        for e in &outcome.events {
+            serde_json::to_writer(&mut line, &Line { stage, item: e })
+                .map_err(|e| e.to_string())?;
+            line.push(b'\n');
+        }
+        if !line.is_empty() {
+            self.sink.write(StoreFile::Events, self.events_at, &line)?;
+            self.events_at += line.len() as u64;
+        }
+        self.line = line;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn push_step(
         &mut self,
         stage: u32,
@@ -477,6 +631,7 @@ impl<S: StoreSink> StoreWriter<S> {
         time: f64,
         recorded: i32,
         d: (u32, u32, u32),
+        detail: u16,
         elapsed: f64,
     ) {
         let s = &mut self.steps;
@@ -487,7 +642,7 @@ impl<S: StoreSink> StoreWriter<S> {
         s.extend_from_slice(&(d.0.min(u16::MAX as u32) as u16).to_le_bytes());
         s.extend_from_slice(&(d.1.min(u16::MAX as u32) as u16).to_le_bytes());
         s.extend_from_slice(&(d.2.min(u16::MAX as u32) as u16).to_le_bytes());
-        s.extend_from_slice(&0u16.to_le_bytes());
+        s.extend_from_slice(&detail.to_le_bytes());
         s.extend_from_slice(&(elapsed as f32).to_le_bytes());
     }
 
@@ -602,8 +757,9 @@ impl<S: StoreSink> StoreWriter<S> {
         Ok(())
     }
 
-    /// Patches the `recorded` field of the step record at `at` (an absolute offset in `steps.dat`).
-    fn patch_step(&mut self, at: u64, recorded: i32) -> Result<(), String> {
+    /// Patches the `recorded` field of the step record at `at` (an absolute offset in `steps.dat`), whose flags were
+    /// `flags`.
+    fn patch_step(&mut self, at: u64, recorded: i32, flags_before: u32) -> Result<(), String> {
         let field = at + 16;
         if field >= self.steps_flushed {
             let i = (field - self.steps_flushed) as usize;
@@ -616,10 +772,11 @@ impl<S: StoreSink> StoreWriter<S> {
         } else {
             self.sink
                 .write(StoreFile::Steps, field, &recorded.to_le_bytes())?;
-            let mut flags = [0u8; 4];
-            flags.copy_from_slice(&(STEP_RECORDED).to_le_bytes());
-            // The flags of a flushed record are rewritten whole: a held sample has no other flag but possibly a cutback.
-            self.sink.write(StoreFile::Steps, at + 4, &flags)
+            self.sink.write(
+                StoreFile::Steps,
+                at + 4,
+                &(flags_before | STEP_RECORDED).to_le_bytes(),
+            )
         }
     }
 
@@ -644,7 +801,7 @@ impl<S: StoreSink> StoreWriter<S> {
         }
         if let Some(pending) = self.pending.take() {
             let recorded = self.manifest.recorded_samples as i32;
-            self.patch_step(pending.step_record, recorded)?;
+            self.patch_step(pending.step_record, recorded, pending.flags)?;
             self.record(&pending.row, pending.stage)?;
         }
         self.write_tiles()?;

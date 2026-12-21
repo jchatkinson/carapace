@@ -21,6 +21,8 @@ All integers and floats are little-endian. Values are f32 (default) or f64 (`pre
 | `tiles.dat` / `tiles.idx` | appended per tile group | column tiles (`columns × samples`, column-major, 64 columns) and their index |
 | `summary.dat` | one block per stage, rewritten while the stage runs | per-column initial, last, min, max, argmin, argmax |
 | `modal.json` | at the end | modal stages' frequencies, mass ratios, participation and mode shapes |
+| `attempts.jsonl` | appended per failed attempt | one JSON object per line: `AttemptDetail` plus `stage` (`input-format.md`); absent on a clean run |
+| `events.jsonl` | appended per transient step, `high` only | one JSON object per line: `StepEventDetail` plus `stage` |
 
 A sink receives files by number: their position in the table above (`StoreFile::ALL`, wasm `storeFiles()`).
 
@@ -32,19 +34,33 @@ columns C, chunkSamples, tileSamples, tileColumns 64,
 channels: [{ recorder, kind, column, width, rows?, points?, components? }],   // a recorder's values are columns column..column+width
 stages:   [{ index, id, kind, plannedSteps, recordEvery }],
 summaries: [{ stage, block, complete }],                                      // block = index into summary.dat
-engineSamples, recordedSamples, status "running"|"complete"|"failed"|"cancelled", error?, modal
+engineSamples, recordedSamples, status "running"|"complete"|"failed"|"cancelled", error?, modal,
+diagnostics? "normal"|"high",
+convergence?: [{ stage, recoveredSteps, failedAttempts, deepestHalving, verdicts: [5],   // by verdict code 1..5
+                 algorithms: [{ algorithm, attempts, converged, secondsConverged, secondsFailed }] }],
+installState?: [{ node, stage, partner? }],                                    // modelOutput().installState
+warnings?: [{ kind, message, nodes, elements, materials }]                     // modelOutput().warnings (pre-flight)
 ```
+
+`convergence` has an entry per transient stage that made attempts: its recovery totals and, per algorithm, what it cost in
+seconds converged and seconds failed (which fallback earns its keep). The two `.jsonl` files and these fields are optional:
+a reader that doesn't know them ignores them, and a store without them reads as before (no `storeVersion` change).
 
 Readers refuse a `storeVersion` they don't know. A reader may see a manifest while it is being replaced: retry a parse failure.
 
 ### `steps.dat` (32 bytes per engine sample)
 
-`u32 stage, u32 flags, f64 time, i32 recorded, u16 iterations, u16 factorizations, u16 retries, u16 pad, f32 elapsed`
+`u32 stage, u32 flags, f64 time, i32 recorded, u16 iterations, u16 factorizations, u16 retries, u16 recoveryDetail, f32 elapsed`
 
 - flags: 1 = recorded (it has a row), 2 = cutback (a `loadControlCutbacks` halving, or a transient step that
-  `recovery` got through; `retries` counts the failed attempts), 4 = initial (`recordInitial`'s sample before the stage's first step);
+  `recovery` took; `retries` counts the failed attempts), 4 = initial (`recordInitial`'s sample before the stage's first step);
+  bits 8–10 = the verdict on the step's last failed attempt (1 diverging, 2 oscillating, 3 stalling, 4 slow, 5 singular;
+  0 when none failed); bit 11 (2048) = carried: the step went on in the previous step's pieces;
 - `recorded` is the row index in frames/tiles, −1 when the sample was not kept;
-- `elapsed` is the engine's seconds for the step.
+- `recoveryDetail` (a step `recovery` took, else 0): bits 0–4 the deepest halving, 5–9 the halving it ended at (the piece
+  size carried into the next step), 10–15 the ladder rung of the attempt that converged last;
+- `elapsed` is the run's seconds when the step finished (with a host clock, each step's own finish time, so differences between
+  consecutive records are step costs; without one, the finish time of the `advance()` call that took it).
 
 Every engine sample has a step record, so convergence and timing histories are complete whatever the recording interval.
 
@@ -95,8 +111,14 @@ every 250 ms and at each stage end; the wasm session returns one from `progress(
 
 ```
 { stageIndex, stageId, kind, stageCount, stageStep, stepsPlanned, pseudoTime, steps,
-  iterations: { last, mean, max }, factorizations, cutbacks, elapsed, stepsPerSecond, done, recordedSamples, storeBytes }
+  iterations: { last, mean, max }, factorizations, cutbacks, elapsed, stepsPerSecond, done, recordedSamples, storeBytes,
+  inStep?, recovered, lastFailure?: { stageId, stageStep, time, verdict?, failedAttempts, deepestHalving },
+  worst?: { stageId, stageStep, time, seconds }, pieceHalvings }
 ```
+
+`inStep` is the transient step under way between the attempts of its recovery (`StepOutcome.inStep`), so the record moves
+during a long step; `recovered` counts the steps recovery took, `lastFailure` is the last step with a failed attempt,
+`worst` the costliest step so far and `pieceHalvings` the recovery piece size being carried.
 
 `iterations.mean/max`, `factorizations`, `cutbacks` and `stepsPerSecond` cover the steps since the previous record. Static and
 transient stages report iterations and factorizations (`StepOutcome.stepDiagnostics`, also written to `steps.dat`); `stepsPlanned` is

@@ -1,6 +1,6 @@
 use carapace_core::analysis::{
-    Algorithm, AnalysisError, ConvergenceTest, RayleighDamping, Recovery, TangentStrategy,
-    TransientAnalysis,
+    Algorithm, AnalysisError, ConvergenceTest, Diagnostics, DiagnosticsLevel, RayleighDamping,
+    Recovery, TangentStrategy, TransientAnalysis,
 };
 use carapace_core::model::{Domain, Element, Material, Node, NodeId, ZeroLength};
 
@@ -280,4 +280,81 @@ fn carried_pieces_grow_back_to_whole_steps() {
         (2, 0, 0.05)
     );
     assert!(analysis.step().expect("whole").recovery.is_none());
+}
+
+/// Advancing one attempt at a time gives exactly what whole steps give, and between attempts `in_step` says where
+/// the step stands; every attempt leaves a report, failed ones with their iteration record and a verdict.
+#[test]
+fn attempts_one_at_a_time_match_whole_steps_and_report_where_they_are() {
+    let recovery = || Recovery {
+        attempts: vec![],
+        max_halvings: 3,
+        max_failed_attempts: None,
+    };
+    let (whole, node) = coasting(0.1, 0.03);
+    let mut whole = whole.with_recovery(recovery());
+    let (resumed, _) = coasting(0.1, 0.03);
+    let mut resumed = resumed.with_recovery(recovery());
+    let mut fractions = Vec::new();
+    for step in 0..4 {
+        let expected = whole.step().expect("quarters converge");
+        let result = loop {
+            match resumed.advance_attempt().expect("quarters converge") {
+                Some(result) => break result,
+                None => {
+                    let at = resumed.in_step().expect("a step under way");
+                    assert_eq!(at.step, step + 1);
+                    fractions.push(at.fraction);
+                }
+            }
+        };
+        assert!(resumed.in_step().is_none());
+        assert_eq!(result.recovery, expected.recovery, "step {step}");
+        assert_eq!(bits(&resumed, node), bits(&whole, node), "step {step}");
+        assert_eq!(resumed.time().to_bits(), whole.time().to_bits());
+        let reports = resumed.take_reports();
+        let info = result.recovery.expect("taken in pieces");
+        assert_eq!(reports.len() as u32, info.pieces + info.failed_attempts);
+        assert_eq!(
+            reports.iter().filter(|r| r.converged).count() as u32,
+            info.pieces
+        );
+        for r in reports.iter().filter(|r| !r.converged) {
+            assert_eq!(r.record.len(), 1, "{r:?}");
+            assert!(r.verdict.is_some());
+        }
+        assert_eq!(info.deepest_halving, 2);
+        assert_eq!(info.carried, step > 0);
+    }
+    // Fractions climb within each step: 0, quarter by quarter.
+    assert!(fractions.contains(&0.25) && fractions.contains(&0.5) && fractions.contains(&0.75));
+}
+
+/// At `High` a failed attempt names the equations that moved most (the coasting node's) and its time split.
+#[test]
+fn high_diagnostics_name_the_hot_equation() {
+    let (analysis, node) = coasting(0.1, 0.03);
+    let mut analysis = analysis
+        .with_recovery(Recovery {
+            attempts: vec![],
+            max_halvings: 3,
+            max_failed_attempts: None,
+        })
+        .with_diagnostics(Diagnostics {
+            level: DiagnosticsLevel::High,
+            clock: Some(|| 0.0),
+        });
+    analysis.step().expect("quarters converge");
+    let reports = analysis.take_reports();
+    let failed = reports
+        .iter()
+        .find(|r| !r.converged)
+        .expect("a failed attempt");
+    let eq = analysis.domain().equation_of(node, 0).unwrap();
+    assert_eq!(
+        failed.hot.first().map(|h| h.equation),
+        Some(eq),
+        "{failed:?}"
+    );
+    assert!(failed.cost.is_some());
 }

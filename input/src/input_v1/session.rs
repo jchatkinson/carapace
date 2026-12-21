@@ -15,8 +15,8 @@
 
 use carapace_core::analysis::{
     modal_analysis, Algorithm, Analysis, AnalysisBuilder, AnalysisError, ArcFailure, ArcStepInfo,
-    ConstraintHandler, ConvergenceTest, GroundMotion, InitialAcceleration, Integrator, Mode,
-    RayleighDamping, Recovery, StopReason, TransientAnalysis,
+    Clock, ConstraintHandler, ConvergenceTest, Diagnostics, GroundMotion, InitialAcceleration,
+    Integrator, Mode, RayleighDamping, Recovery, Regime, StopReason, TransientAnalysis,
 };
 use carapace_core::model::NodeKey;
 use carapace_core::model::{
@@ -26,6 +26,10 @@ use carapace_core::model::{
 use serde::Serialize;
 use std::collections::HashMap;
 
+use super::diagnostics::{
+    algorithm_name, attempt_detail, AttemptDetail, CostDetail, DiagnosticsSpec, InStepDetail,
+    StepEventDetail, VerdictDetail,
+};
 use super::error::ModelErrorDetail;
 use super::model_output::ModelOutput;
 use super::sequence::{
@@ -362,6 +366,15 @@ fn append_bulk_values<const NDIM: usize, const NDOF: usize, NId, E>(
                         }
                     }
                     _ => nan_frame(out),
+                }
+            }
+        }
+        BulkSource::Nonlinearity => {
+            let probes = domain.probe_elements(&bulk.elements);
+            for probe in probes {
+                match probe {
+                    Some(p) => out.extend([p.tangent_ratio, f64::from(p.regime as u8)]),
+                    None => out.extend([f64::NAN, f64::NAN]),
                 }
             }
         }
@@ -827,6 +840,8 @@ pub(super) enum BulkSource {
     WallMembers,
     /// Joist floor joists (`BulkQuantity::Joists`).
     Joists,
+    /// `ElementOps::probe` (`BulkQuantity::Nonlinearity`).
+    Nonlinearity,
 }
 
 impl<NId, EId> ResolvedBulk<NId, EId> {
@@ -968,6 +983,15 @@ pub struct StepOutcome {
     /// of `bulkBatches` and the entries of `limitHistory`, except that the initial sample
     /// `header.recordInitial` adds has no step. Empty for other stage kinds.
     pub step_diagnostics: Vec<StepDiagnostic>,
+    /// Every attempt at a transient step this call made, in order (`AttemptDetail`): converged ones with their cost
+    /// only, failed ones with their iteration record and verdict.
+    pub attempts: Vec<AttemptDetail>,
+    /// The transient step under way when the call returned: a recovering step returns between its attempts, so a
+    /// long one is never silent. `None` between steps.
+    pub in_step: Option<InStepDetail>,
+    /// At `header.diagnostics: high`, one entry per transient step this call took: what changed among the nonlinear
+    /// elements, and the step's time split.
+    pub events: Vec<StepEventDetail>,
 }
 
 /// What one accepted `Static` or `Transient` step cost.
@@ -985,6 +1009,8 @@ pub struct StepDiagnostic {
     pub cutback: Option<CutbackDetail>,
     /// Present for a transient step that `recovery` took: it failed at first, or went on in the pieces the step before ended with.
     pub recovery: Option<RecoveryDetail>,
+    /// Seconds the step took (0 without a clock: `Session::set_diagnostics_clock`).
+    pub seconds: f64,
 }
 
 impl StepDiagnostic {
@@ -1006,6 +1032,16 @@ pub struct RecoveryDetail {
     pub pieces: u32,
     /// The smallest piece's size.
     pub smallest_dt: f64,
+    /// The deepest halving reached (0: no pieces).
+    pub deepest_halving: u32,
+    /// The halving the step ended at, carried into the next step (0: whole steps again).
+    pub end_halving: u32,
+    /// The ladder rung of the attempt that converged last (0: the stage's own algorithm, `k`: the `k`-th fallback).
+    pub converged_rung: u32,
+    /// The step went on in the previous step's pieces, without a whole-step attempt.
+    pub carried: bool,
+    /// The verdict on the step's last failed attempt.
+    pub verdict: Option<VerdictDetail>,
 }
 
 /// `loadControlCutbacks` substepping of one step: it asked for `nominalIncrement` and halved
@@ -1239,6 +1275,26 @@ impl Session {
             Session::D3(session) => session.store_channels(),
         }
     }
+
+    /// The clock attempt and step seconds are measured on (the host's: `core` reads none). Without one they are 0.
+    pub fn set_diagnostics_clock(&mut self, clock: Clock) {
+        match self {
+            Session::D2(session) => session.diagnostics.clock = Some(clock),
+            Session::D3(session) => session.diagnostics.clock = Some(clock),
+        }
+    }
+
+    /// The level `header.diagnostics` asked for.
+    pub fn diagnostics(&self) -> DiagnosticsSpec {
+        let level = match self {
+            Session::D2(session) => session.diagnostics.level,
+            Session::D3(session) => session.diagnostics.level,
+        };
+        match level {
+            carapace_core::analysis::DiagnosticsLevel::High => DiagnosticsSpec::High,
+            carapace_core::analysis::DiagnosticsLevel::Normal => DiagnosticsSpec::Normal,
+        }
+    }
 }
 
 fn scalar_recorder_kind<NId, EId>(recorder: &ResolvedRecorder<NId, EId>) -> &'static str {
@@ -1310,6 +1366,13 @@ where
     locations: HashMap<E::Id, (ElementKind, u32)>,
     // Per-advance only, like `current_batch`.
     current_limits: Vec<LimitSample>,
+    pub(super) diagnostics: Diagnostics,
+    // Per-advance only: every transient attempt, and (high) each step's events.
+    current_attempts: Vec<AttemptDetail>,
+    current_events: Vec<StepEventDetail>,
+    // High, per transient stage: equation -> (node row, dof), and the nonlinear elements with their last regime.
+    equation_nodes: Vec<(u32, u8)>,
+    regimes: Vec<(E::Id, Option<Regime>)>,
 }
 
 impl<const NDIM: usize, const NDOF: usize, NId, E> std::fmt::Debug
@@ -1342,9 +1405,31 @@ where
     }
 
     pub(super) fn set_model_output(&mut self, model_output: ModelOutput) {
-        self.model_output = model_output;
+        self.model_output.embedded_bars = model_output.embedded_bars;
     }
 
+    /// Runs the pre-flight checks on the decoded model (`preflight`) into `model_output`.
+    pub(super) fn run_preflight(&mut self, facts: &super::preflight::WireFacts) {
+        let Some(domain) = self.domain.as_ref() else {
+            return;
+        };
+        let install_stage = self
+            .stages
+            .iter()
+            .position(|s| matches!(s.kind, CompiledStageKind::InstallStaged))
+            .map(|i| i as u32);
+        let (warnings, install) = super::preflight::check(
+            facts,
+            domain,
+            &self.node_ids,
+            &self.locations,
+            install_stage,
+        );
+        self.model_output.warnings = warnings;
+        self.model_output.install_state = install;
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         domain: Domain<NDIM, NDOF, NId, E>,
         node_ids: Vec<NId>,
@@ -1353,6 +1438,7 @@ where
         bulks: Vec<ResolvedBulk<NId, E::Id>>,
         locations: HashMap<E::Id, (ElementKind, u32)>,
         record_initial: bool,
+        diagnostics: DiagnosticsSpec,
     ) -> Self {
         let pristine = stages
             .iter()
@@ -1389,6 +1475,14 @@ where
             locations,
             current_limits: Vec::new(),
             current_steps: Vec::new(),
+            diagnostics: Diagnostics {
+                level: diagnostics.level(),
+                clock: None,
+            },
+            current_attempts: Vec::new(),
+            current_events: Vec::new(),
+            equation_nodes: Vec::new(),
+            regimes: Vec::new(),
         }
     }
 
@@ -1473,6 +1567,8 @@ where
         }
         self.current_limits.clear();
         self.current_steps.clear();
+        self.current_attempts.clear();
+        self.current_events.clear();
         self.continuation = None;
 
         if self.error.is_none() && self.runner.is_none() && self.current_stage < self.stages.len() {
@@ -1490,6 +1586,9 @@ where
                 bulk_batches: Vec::new(),
                 limit_history: Vec::new(),
                 step_diagnostics: Vec::new(),
+                attempts: Vec::new(),
+                in_step: None,
+                events: Vec::new(),
             };
         }
 
@@ -1506,13 +1605,15 @@ where
                 break;
             }
             match self.step_once() {
-                Ok(()) => {
+                Ok(true) => {
                     steps_taken += 1;
                     if self.steps_remaining() == 0 {
                         stage_complete = true;
                         break;
                     }
                 }
+                // A recovering step returns between its attempts, so the caller can report it and cancel.
+                Ok(false) => break,
                 Err(error) => {
                     self.error = Some(error.into());
                     break;
@@ -1520,6 +1621,20 @@ where
             }
         }
 
+        let in_step = match self.runner.as_ref() {
+            Some(StageRunner::Transient { analysis, .. }) => {
+                analysis.in_step().map(|at| InStepDetail {
+                    stage_step: at.step as u32,
+                    attempts: at.attempts,
+                    failed_attempts: at.failed_attempts,
+                    halvings: at.halvings,
+                    fraction: at.fraction,
+                    next_algorithm: algorithm_name(&at.next_algorithm),
+                    seconds: self.diagnostics.now() - at.started,
+                })
+            }
+            _ => None,
+        };
         if stage_complete {
             self.finish_current_stage();
         }
@@ -1581,6 +1696,9 @@ where
             bulk_batches,
             limit_history: self.current_limits.clone(),
             step_diagnostics: self.current_steps.clone(),
+            attempts: std::mem::take(&mut self.current_attempts),
+            in_step,
+            events: std::mem::take(&mut self.current_events),
         }
     }
 
@@ -1824,6 +1942,28 @@ where
                         if let Some(recovery) = recovery {
                             analysis = analysis.with_recovery(recovery.clone());
                         }
+                        analysis = analysis.with_diagnostics(self.diagnostics);
+                        if self.diagnostics.high() {
+                            let d = analysis.domain();
+                            let mut equations = vec![(u32::MAX, 0u8); d.num_free_dofs()];
+                            for (row, &node) in self.node_ids.iter().enumerate() {
+                                for dof in 0..NDOF {
+                                    if let Some(eq) = d.equation_of(node, dof) {
+                                        if equations[eq].0 == u32::MAX {
+                                            equations[eq] = (row as u32, dof as u8);
+                                        }
+                                    }
+                                }
+                            }
+                            self.equation_nodes = equations;
+                            let ids = d.probed_elements();
+                            let probes = d.probe_elements(&ids);
+                            self.regimes = ids
+                                .into_iter()
+                                .zip(probes)
+                                .map(|(id, p)| (id, p.map(|p| p.regime)))
+                                .collect();
+                        }
                         self.runner = Some(StageRunner::Transient {
                             analysis,
                             steps_remaining: stage.steps,
@@ -1873,13 +2013,17 @@ where
     /// `Modal`, whose eigensolve already ran in `start_current_stage`) just
     /// consuming its one always-available "step" — then records a sample
     /// for every recorder this runner kind supports.
-    fn step_once(&mut self) -> Result<(), AnalysisError> {
+    /// `Ok(false)` when a transient step is still under way after one of its recovery attempts (nothing recorded).
+    fn step_once(&mut self) -> Result<bool, AnalysisError> {
+        let clock = self.diagnostics;
         match self.runner.as_mut().expect("stage started above") {
             StageRunner::Static {
                 analysis,
                 steps_remaining,
             } => {
+                let t0 = clock.now();
                 let result = analysis.step()?;
+                let seconds = clock.now() - t0;
                 self.load_factor = result.load_factor;
                 self.current_steps.push(StepDiagnostic {
                     progress: result.load_factor,
@@ -1891,6 +2035,7 @@ where
                         retries: info.retries,
                     }),
                     recovery: None,
+                    seconds,
                 });
                 // Under `loadControlCutbacks` a call accepts one substep; the nominal increment
                 // only counts as done once its uncovered remainder has been taken too.
@@ -1912,7 +2057,18 @@ where
                 analysis,
                 steps_remaining,
             } => {
-                let result = analysis.step()?;
+                let outcome = analysis.advance_attempt();
+                let first_attempt = self.current_attempts.len();
+                for report in analysis.take_reports() {
+                    self.current_attempts.push(attempt_detail(
+                        &report,
+                        &self.locations,
+                        &self.equation_nodes,
+                    ));
+                }
+                let Some(result) = outcome? else {
+                    return Ok(false);
+                };
                 self.load_factor = result.time;
                 self.current_steps.push(StepDiagnostic {
                     progress: result.time,
@@ -1923,9 +2079,57 @@ where
                         failed_attempts: info.failed_attempts,
                         pieces: info.pieces,
                         smallest_dt: info.smallest_dt,
+                        deepest_halving: info.deepest_halving,
+                        end_halving: info.end_halving,
+                        converged_rung: info.converged_rung,
+                        carried: info.carried,
+                        verdict: info.verdict.map(Into::into),
                     }),
+                    seconds: result.seconds,
                 });
                 *steps_remaining -= 1;
+                if clock.high() {
+                    // Attempts of this step made in earlier calls carried their cost then; the step's events count
+                    // the cost of the attempts reported with its last one.
+                    let mut cost = CostDetail::default();
+                    for a in &self.current_attempts[first_attempt..] {
+                        if let Some(c) = &a.cost {
+                            cost.add(c);
+                        }
+                    }
+                    let ids: Vec<E::Id> = self.regimes.iter().map(|(id, _)| *id).collect();
+                    let probes = analysis.domain().probe_elements(&ids);
+                    let mut event = StepEventDetail {
+                        stage_step: result.step as u32,
+                        cost,
+                        ..Default::default()
+                    };
+                    for ((_, last), probe) in self.regimes.iter_mut().zip(probes) {
+                        let now = probe.map(|p| p.regime);
+                        let before = last.unwrap_or(Regime::Elastic);
+                        if let Some(now) = now {
+                            if now != before {
+                                match now {
+                                    Regime::Elastic => event.unloaded += 1,
+                                    Regime::Hardening if before == Regime::Elastic => {
+                                        event.yielded += 1
+                                    }
+                                    Regime::Flat => event.flat += 1,
+                                    Regime::Softening => event.softening += 1,
+                                    Regime::Hardening => {}
+                                }
+                                if before == Regime::Elastic
+                                    && now != Regime::Hardening
+                                    && now != Regime::Elastic
+                                {
+                                    event.yielded += 1;
+                                }
+                            }
+                        }
+                        *last = now;
+                    }
+                    self.current_events.push(event);
+                }
             }
             StageRunner::Modal {
                 steps_remaining, ..
@@ -1954,7 +2158,7 @@ where
             StageRunner::Reset { .. } => {}
         }
         self.record_sample();
-        Ok(())
+        Ok(true)
     }
 
     /// `Analysis::into_domain`/fresh-`AnalysisBuilder` multi-phase pattern

@@ -454,6 +454,42 @@ where
         self.elements[id].embedded_bar_response(&self.node_view())
     }
 
+    /// `ElementOps::probe` of each of `ids` at the current trial displacements.
+    pub fn probe_elements(&self, ids: &[E::Id]) -> Vec<Option<crate::analysis::ElementProbe>> {
+        let view = self.node_view();
+        ids.iter()
+            .map(|&id| self.elements[id].probe(&view))
+            .collect()
+    }
+
+    /// The diagonal of the tangent stiffness at the committed state, per free equation (pre-flight checks compare
+    /// penalty springs against it).
+    pub fn tangent_diagonal(&self) -> DVector<f64> {
+        let (k, _) = self.assemble_tangent_and_resistance(self.committed_time);
+        let mut d = DVector::zeros(self.num_free_dofs);
+        for t in k.triplet_iter() {
+            if t.row == t.col {
+                d[t.row] += *t.val;
+            }
+        }
+        d
+    }
+
+    /// Whether element `id` is staged and still waiting for its install.
+    pub fn element_waiting(&self, id: E::Id) -> bool {
+        self.elements[id].is_waiting()
+    }
+
+    /// The elements that report a probe (`ElementOps::probe`): the nonlinear ones, probed during iterations at `High`.
+    pub fn probed_elements(&self) -> Vec<E::Id> {
+        let view = self.node_view();
+        self.elements
+            .iter()
+            .filter(|(_, e)| e.probe(&view).is_some())
+            .map(|(id, _)| id)
+            .collect()
+    }
+
     /// `(deformation, force)` of the zero-length element `id` along its first material direction (`None` for any
     /// other element kind).
     pub fn element_zero_length_response(&self, id: E::Id) -> Option<(f64, f64)> {
