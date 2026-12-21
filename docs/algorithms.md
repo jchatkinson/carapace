@@ -93,6 +93,12 @@ the input format are `u32`. Absolute residual tolerances should account for
 the force scale and floating-point cancellation in the effective dynamic
 system. A tighter tolerance is not necessarily achievable for every model.
 
+`"normDispIncr"` needs no residual, so without a line search the iteration stops as soon as the
+increment passes (`||du|| <= tol`, the raw correction under transient `krylovNewton`), before the
+system is formed again at the accepted state: commit recomputes each element's state from the
+node displacements anyway. That saves one assembly per step (per load step in a static stage);
+the iteration count and the accepted state are the same as forming the system and then testing.
+
 `{ kind: "combined", forceTol, momentTol?, relativeTol?, displacementTol?,
 maxIter }` checks force equilibrium on every equation, and every configured
 criterion must pass:
