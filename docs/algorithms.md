@@ -128,7 +128,9 @@ committed when it converges and retried the same way; a failed piece halves the 
 with `algorithm`, `test` and `analyze(1, h)`, so an exported script can reproduce it. The usual script restarts
 each half at `dt / 2` whatever its first half needed, and on hard steps that repeats every failed size for every
 piece: with eight halvings allowed, one step of a 13k-node tower ran for more than 25 minutes. Carrying the size
-that worked into the rest of the step, and `maxFailedAttempts` as a hard cap, bound that cost. The test type and tolerance stay the stage's own: a looser test would change what converged
+that worked into the rest of the step and into the steps after it (which grow back to whole steps once pieces
+converge), and `maxFailedAttempts` as a hard cap, bound that cost: on that tower's hard stretch, restarting every
+step at `dt` still cost 35–40 failed attempts (about 140 s) per step. The test type and tolerance stay the stage's own: a looser test would change what converged
 means for those steps. Arc length has no place here: it solves for a load factor, and a transient step has
 none (time fixes the load); halving `dt` is the transient counterpart, and the mass term keeps the effective
 operator well conditioned as `dt` shrinks at DOFs that carry mass. A massless DOF gets no such help: a

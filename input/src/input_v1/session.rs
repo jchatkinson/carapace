@@ -983,7 +983,7 @@ pub struct StepDiagnostic {
     pub factorizations: u32,
     /// Present under `loadControlCutbacks` only.
     pub cutback: Option<CutbackDetail>,
-    /// Present for a transient step that failed at first and `recovery` got through.
+    /// Present for a transient step that `recovery` took: it failed at first, or went on in the pieces the step before ended with.
     pub recovery: Option<RecoveryDetail>,
 }
 
@@ -995,7 +995,7 @@ impl StepDiagnostic {
     }
 }
 
-/// How a transient step got through after its first attempt failed (`core::RecoveryInfo`).
+/// How `recovery` took a transient step (`core::RecoveryInfo`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
 #[serde(rename_all = "camelCase")]

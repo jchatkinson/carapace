@@ -76,7 +76,9 @@ fn a_fallback_algorithm_takes_a_failed_step_whole() {
 /// iteration: a piece converges only if its displacement increment is below 0.03, so dt = 0.1 and its
 /// halves (0.1, 0.05 moved) fail and quarters (0.025) pass. Each step is then taken in four committed
 /// quarters, which must be bit for bit a run at dt / 4 (on the same time grid at every fourth step).
-/// After two quarters the piece size tries a half again (which fails), then finishes in quarters.
+/// After two quarters the piece size tries a half again (which fails), then finishes in quarters. Later steps
+/// go on from the quarters the step before ended with: they try a half at the start and after two quarters,
+/// never the whole step.
 #[test]
 fn halving_takes_a_step_in_pieces_that_match_running_at_the_smaller_dt() {
     let build = |dt| {
@@ -113,10 +115,11 @@ fn halving_takes_a_step_in_pieces_that_match_running_at_the_smaller_dt() {
             .step()
             .expect("quarters converge")
             .recovery
-            .expect("the full step fails");
-        // dt, the first half, and the half tried again after two converged quarters.
+            .expect("taken in pieces");
         assert_eq!((info.pieces, info.smallest_dt), (4, 0.025), "step {step}");
-        assert_eq!(info.failed_attempts, 1 + 1 + 1, "step {step}");
+        // dt, the first half and the half tried again after two quarters; then the two halves only.
+        let failed = if step == 0 { 1 + 1 + 1 } else { 1 + 1 };
+        assert_eq!(info.failed_attempts, failed, "step {step}");
         for _ in 0..4 {
             reference.step().expect("quarters converge");
         }
@@ -168,8 +171,9 @@ fn recovery_that_runs_out_of_halvings_fails_and_leaves_the_state() {
 
 /// A coasting mass as above, but where only eighths converge (tol 0.015): the step is taken in eighths,
 /// bit for bit a run at dt / 8. Once pieces are converging, every second one tries twice the size again and
-/// fails, so the step spends dt, a half, a quarter and three regrowths: six failed attempts. (Restarting
-/// each half at dt / 2, as an OpenSees recovery script does, would spend seven.)
+/// fails, so the first step spends dt, a half, a quarter and three regrowths: six failed attempts. (Restarting
+/// each half at dt / 2, as an OpenSees recovery script does, would spend seven.) The next steps start in
+/// eighths and spend only the four regrowths.
 fn coasting(dt: f64, tol: f64) -> (TransientAnalysis, NodeId) {
     let mut domain = Domain::new();
     let ground = domain.add_node(Node::new([0.0, 0.0]).fix(0).fix(1).fix(2));
@@ -204,10 +208,11 @@ fn pieces_go_on_at_the_size_that_worked() {
             .step()
             .expect("eighths converge")
             .recovery
-            .expect("the full step fails");
+            .expect("taken in pieces");
+        let failed = if step == 0 { 6 } else { 4 };
         assert_eq!(
             (info.pieces, info.smallest_dt, info.failed_attempts),
-            (8, 0.0125, 6),
+            (8, 0.0125, failed),
             "step {step}"
         );
         for _ in 0..8 {
@@ -239,4 +244,40 @@ fn a_step_that_spends_its_failed_attempts_fails() {
     );
     assert_eq!(analysis.time(), 0.0);
     assert_eq!(bits(&analysis, node), before);
+}
+
+/// A step that needed pieces only because of a passing difficulty: once pieces converge, the carried size grows
+/// back at each step start and the analysis returns to whole steps (no recovery reported) without failing again.
+#[test]
+fn carried_pieces_grow_back_to_whole_steps() {
+    let (analysis, _) = coasting(0.1, 0.03);
+    let mut analysis = analysis.with_recovery(Recovery {
+        attempts: vec![],
+        max_halvings: 3,
+        max_failed_attempts: None,
+    });
+    let first = analysis
+        .step()
+        .expect("quarters converge")
+        .recovery
+        .expect("taken in pieces");
+    assert_eq!(first.smallest_dt, 0.025);
+    // Loosen the test so whole steps converge from here on.
+    analysis = analysis.with_algorithm(
+        NEWTON,
+        ConvergenceTest::NormDispIncr {
+            tol: 1.0,
+            max_iter: 1,
+        },
+    );
+    let second = analysis
+        .step()
+        .expect("halves converge")
+        .recovery
+        .expect("goes on in pieces");
+    assert_eq!(
+        (second.pieces, second.failed_attempts, second.smallest_dt),
+        (2, 0, 0.05)
+    );
+    assert!(analysis.step().expect("whole").recovery.is_none());
 }

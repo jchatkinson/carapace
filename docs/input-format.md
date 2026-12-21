@@ -538,9 +538,11 @@ If all of them fail, the step is taken in pieces, starting at `dt / 2`: each pie
 own, committed when it converges (as `analyze(1, h)` would be) after the same ladder. A piece that fails halves
 the piece size, down to `dt / 2^maxHalvings` (`maxHalvings` at most 20); two converged pieces in a row double it
 again (up to `dt / 2`, and only where the larger piece starts on its own grid), so the rest of the step goes on at
-the size that worked instead of starting over. Pieces are exact powers of two of `dt` and tile it. Only the full
+the size that worked instead of starting over. The next steps go on at the size the last one ended with, without
+trying the whole step, and grow the same way (back to whole steps after two converged `dt / 2` pieces), so a hard
+stretch of the record does not pay for the failing sizes on every step. Pieces are exact powers of two of `dt` and tile it. Only the full
 step is recorded, at its time on the stage's grid. `maxFailedAttempts` (optional, at least 1) caps the failed
-attempts one step may spend, its first included, so a hopeless step fails in bounded time. If the smallest pieces
+attempts one step may spend, its first included (a step that goes on in pieces starts at none), so a hopeless step fails in bounded time. If the smallest pieces
 fail, or the cap is reached, the stage fails with `failedToConverge`, with the model at the last converged piece. A retry factors its own tangent, so an
 `initial` tangent is formed again for it at the state it starts from. Without `recovery` the stage fails at
 the step.
@@ -736,8 +738,9 @@ length) of the accepted attempt; `factorizations` the tangent factorizations ove
 included. Under `loadControlCutbacks`, `cutback` is `{ nominalIncrement, acceptedIncrement, retries }`: the step
 asked for `nominalIncrement`, halved `retries` times, and landed `acceptedIncrement`, the rest being asked again
 by the next step. `cutback` is absent for any other integrator and for `transient` steps. A `transient` step that
-failed at first and `recovery` got through has `recovery: { failedAttempts, pieces, smallestDt }`: the attempts
-that failed (the first included), the converged pieces it was taken in (`1` when a fallback algorithm took it
+`recovery` took (it failed at first, or went on in the pieces the step before ended with) has
+`recovery: { failedAttempts, pieces, smallestDt }`: the attempts that failed (the first included; possibly none
+for a step that went on in pieces), the converged pieces it was taken in (`1` when a fallback algorithm took it
 whole) and the smallest piece's size; its `iterations` and `factorizations` add up the converged pieces. The
 list is empty for `modal` stages.
 

@@ -22,7 +22,8 @@ pub struct TransientStepResult {
     /// step — see `StepResult::factorizations`' doc comment for what this
     /// proves about `TangentStrategy`.
     pub factorizations: usize,
-    /// Present when the step's first attempt failed and `Recovery` got it through.
+    /// Present when `Recovery` took the step: its first attempt failed, or it went on in the pieces the step
+    /// before ended with.
     pub recovery: Option<RecoveryInfo>,
 }
 
@@ -32,7 +33,9 @@ pub struct TransientStepResult {
 /// step is taken in pieces, each committed when it converges (as `analyze(1, h)` would be) after the same
 /// ladder: a piece that fails halves the piece size (down to `dt / 2^max_halvings`), and two converged
 /// pieces in a row double it again (up to `dt / 2`), so the rest of the step goes on at the size that
-/// worked instead of starting over at `dt / 2`. Only the full step is reported; its time lands on the grid.
+/// worked instead of starting over at `dt / 2`. The next steps start at the size the last one ended with (and
+/// grow from there the same way, back to whole steps), so a hard stretch of the record does not pay for the
+/// full-size failures again on every step. Only the full step is reported; its time lands on the grid.
 #[derive(Debug, Clone)]
 pub struct Recovery {
     /// Each fallback algorithm and its iteration limit, in the order they are tried.
@@ -45,10 +48,10 @@ pub struct Recovery {
 /// Converged pieces in a row after which a recovering step doubles its piece size again.
 const GROW_AFTER: u32 = 2;
 
-/// How a step got through after its first attempt failed.
+/// How `Recovery` took a step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RecoveryInfo {
-    /// Attempts that failed (the first one included).
+    /// Attempts that failed (the first one included; `0` when the step went on in pieces and none failed).
     pub failed_attempts: u32,
     /// Converged pieces the step was taken in: `1` when a fallback algorithm took it whole.
     pub pieces: u32,
@@ -123,6 +126,9 @@ pub struct TransientAnalysis<
     lumped_mass: slotmap::SecondaryMap<NId, [f64; NDOF]>,
     initial_acceleration: InitialAcceleration,
     recovery: Option<Recovery>,
+    /// The piece size (as halvings of `dt`) and converged pieces in a row the last recovered step ended with, so
+    /// the next step goes on from there (`Recovery`). `None` once steps are whole again.
+    carry: Option<(u32, u32)>,
     /// The node accelerations the domain arrived with, for `InitialAcceleration::Committed`.
     committed_acceleration: DVector<f64>,
 }
@@ -199,6 +205,7 @@ where
             initial_acceleration: InitialAcceleration::Equilibrium,
             committed_acceleration: DVector::zeros(0),
             recovery: None,
+            carry: None,
         };
         analysis.committed_acceleration = analysis.domain.gather_acceleration();
         analysis.recompute_initial_acceleration();
@@ -368,22 +375,45 @@ where
     pub fn step(&mut self) -> Result<TransientStepResult, AnalysisError> {
         let step = self.step_count + 1;
         let start = self.time;
-        let (iterations, factorizations, recovery) = match self.attempt(self.dt, None, step) {
-            Ok((iterations, factorizations)) => (iterations, factorizations, None),
-            Err(error) => {
-                let Some(recovery) = self.recovery.clone().filter(|_| retryable(&error)) else {
-                    return Err(error);
-                };
+        // A step starts on every piece grid, so a carried size may grow here (back to whole steps after two
+        // converged pieces at dt / 2).
+        let carried = match self.carry.take() {
+            Some((halvings, streak)) if streak >= GROW_AFTER => Some((halvings - 1, 0)),
+            carried => carried,
+        }
+        .filter(|&(halvings, _)| halvings > 0);
+        let recovery = self.recovery.clone();
+        let (iterations, factorizations, info) = match (carried, recovery) {
+            (Some(from), Some(recovery)) => {
                 let mut info = RecoveryInfo {
-                    failed_attempts: 1,
+                    failed_attempts: 0,
                     pieces: 0,
                     smallest_dt: self.dt,
                 };
                 let mut work = (0, 0);
-                self.recover(&recovery, step, &mut info, &mut work)?;
-                // The pieces add up to `dt` up to rounding; land on the grid the unbroken steps use.
+                self.carry = Some(self.pieces(from, &recovery, step, &mut info, &mut work)?);
                 self.time = start + self.dt;
                 (work.0, work.1, Some(info))
+            }
+            (_, recovery) => {
+                match self.attempt(self.dt, None, step) {
+                    Ok((iterations, factorizations)) => (iterations, factorizations, None),
+                    Err(error) => {
+                        let Some(recovery) = recovery.filter(|_| retryable(&error)) else {
+                            return Err(error);
+                        };
+                        let mut info = RecoveryInfo {
+                            failed_attempts: 1,
+                            pieces: 0,
+                            smallest_dt: self.dt,
+                        };
+                        let mut work = (0, 0);
+                        self.carry = self.recover(&recovery, step, &mut info, &mut work)?;
+                        // The pieces add up to `dt` up to rounding; land on the grid the unbroken steps use.
+                        self.time = start + self.dt;
+                        (work.0, work.1, Some(info))
+                    }
+                }
             }
         };
         self.step_count = step;
@@ -392,7 +422,7 @@ where
             time: self.time,
             iterations,
             factorizations,
-            recovery,
+            recovery: info,
         })
     }
 
@@ -419,26 +449,40 @@ where
     }
 
     /// `Recovery` for a step whose first attempt failed: the fallbacks at `dt`, then adaptive pieces (see
-    /// `Recovery`). On failure the domain is left at the last converged piece.
+    /// `Recovery`). Returns the piece size to carry into the next step (`None` when a fallback took the step
+    /// whole). On failure the domain is left at the last converged piece.
     fn recover(
         &mut self,
         recovery: &Recovery,
         step: usize,
         info: &mut RecoveryInfo,
         work: &mut (usize, usize),
-    ) -> Result<(), AnalysisError> {
+    ) -> Result<Option<(u32, u32)>, AnalysisError> {
         if self.ladder(self.dt, true, recovery, step, info, work)? {
-            return Ok(());
+            return Ok(None);
         }
         if recovery.max_halvings == 0 {
             return Err(AnalysisError::FailedToConverge { step });
         }
+        self.pieces((1, 0), recovery, step, info, work).map(Some)
+    }
+
+    /// Takes the step in adaptive pieces starting at `dt / 2^halvings` with `streak` converged pieces in a row
+    /// behind it, and returns the size and streak it ended with.
+    fn pieces(
+        &mut self,
+        (mut halvings, mut streak): (u32, u32),
+        recovery: &Recovery,
+        step: usize,
+        info: &mut RecoveryInfo,
+        work: &mut (usize, usize),
+    ) -> Result<(u32, u32), AnalysisError> {
         // Positions count units of the smallest piece, so every piece is `dt / 2^halvings` exactly (a power-of-two
         // division) and pieces tile the step without rounding. A piece grows only where twice its size starts.
-        let total = 1u64 << recovery.max_halvings;
+        let halvings_max = recovery.max_halvings.max(1);
+        halvings = halvings.clamp(1, halvings_max);
+        let total = 1u64 << halvings_max;
         let mut done = 0u64;
-        let mut halvings = 1;
-        let mut streak = 0;
         while done < total {
             let units = total >> halvings;
             let piece = self.dt / f64::from(1u32 << halvings);
@@ -457,7 +501,7 @@ where
                 streak = 0;
             }
         }
-        Ok(())
+        Ok((halvings, streak))
     }
 
     /// One piece of size `h` from the committed state: the stage's own attempt (unless already `tried`), then each
