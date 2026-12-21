@@ -188,6 +188,12 @@ where
         after_increment(domain);
         outcome.iterations += 1;
         iteration += 1;
+        // A test on the increment alone needs no residual: stop before reassembling (the caller commits
+        // from the node state, which recomputes every element's state anyway).
+        if line_search.is_none() && test.passes_on_increment(raw_for_test.as_ref().unwrap_or(&du)) {
+            converged = true;
+            break;
+        }
         (k, residual) = form_system(domain, scalar);
 
         if test.check(&IterationContext {

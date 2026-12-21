@@ -325,8 +325,7 @@ fn append_bulk_values<const NDIM: usize, const NDOF: usize, NId, E>(
             }
         },
         BulkSource::EndForce => {
-            for &element in &bulk.elements {
-                let force = domain.element_end_force(element, progress);
+            for force in domain.element_end_forces(&bulk.elements, progress) {
                 let force = force.as_slice();
                 if force.len() == bulk.components as usize {
                     out.extend_from_slice(force);

@@ -1,10 +1,9 @@
 use crate::model::NodeKey;
-use faer::sparse::Triplet;
 use nalgebra::DVector;
 
 use crate::model::{
-    multiply_triplets, Domain, Element, Element3, ElementOps, Node3Id, NodeId, TripletPattern, NDF,
-    PLANAR_NDIM, SPATIAL_NDF, SPATIAL_NDIM,
+    multiply_sparse, Domain, Element, Element3, ElementOps, Node3Id, NodeId, NDF, PLANAR_NDIM,
+    SPATIAL_NDF, SPATIAL_NDIM,
 };
 
 use super::{
@@ -90,12 +89,6 @@ pub struct TransientAnalysis<
     /// masses never change during the analysis, so one pass at construction replaces a sweep over
     /// every element per recorded reaction.
     lumped_mass: slotmap::SecondaryMap<NId, [f64; NDOF]>,
-    /// With `beta_k_comm` and a Newton-family algorithm: the stiffness triplets of the last system the
-    /// previous step formed, which is the converged (and then committed) state, so they are the next
-    /// step's `Kc` without another assembly. `None` before the first step and after a failed one.
-    next_committed_k: Option<Vec<Triplet<usize, usize, f64>>>,
-    /// The effective operator's sorted sparsity pattern, reused across iterations and steps.
-    pattern: TripletPattern,
     initial_acceleration: InitialAcceleration,
     /// The node accelerations the domain arrived with, for `InitialAcceleration::Committed`.
     committed_acceleration: DVector<f64>,
@@ -170,8 +163,6 @@ where
                 max_iter: 0,
             },
             cached_factorization: None,
-            next_committed_k: None,
-            pattern: TripletPattern::default(),
             initial_acceleration: InitialAcceleration::Equilibrium,
             committed_acceleration: DVector::zeros(0),
         };
@@ -341,7 +332,6 @@ where
         let result = self.try_step();
 
         if result.is_err() {
-            self.next_committed_k = None;
             self.domain.restore_kinematics(&snapshot);
             self.time = snapshot_time;
             self.step_count = snapshot_step_count;
@@ -371,16 +361,16 @@ where
 
         let mass_coeff = a1 + a4 * self.damping.alpha_m;
         let stiffness_coeff = 1.0 + a4 * self.damping.beta_k;
-        // OpenSees' `Kc`: the tangent at the last committed state (`u_n`, at `time_n`), assembled once and
-        // fixed for the whole step. Empty when `beta_k_comm` is zero.
+        // OpenSees' `Kc`: the tangent at the last committed state (`u_n`, at `time_n`), fixed for the whole
+        // step; `None` when `beta_k_comm` is zero. Every step's first assembly is at `u_n` with the trial
+        // state equal to the committed one, so it is that tangent whenever element loads (which load-dependent
+        // elements fold into their tangent) are the same at `time_n` and `time`: then it is taken from there
+        // (`take_first`) instead of assembled separately.
         let beta_k_comm = self.damping.beta_k_comm;
-        let committed_k = match self.next_committed_k.take() {
-            Some(k) if beta_k_comm != 0.0 => k,
-            _ if beta_k_comm != 0.0 => self.domain.assemble_stiffness_triplets(time_n).0,
-            _ => Vec::new(),
-        };
-        let committed = (committed_k.as_slice(), a4 * beta_k_comm);
         let time = self.time;
+        let take_first = beta_k_comm != 0.0 && self.domain.element_loads_equal(time_n, time);
+        let mut committed_k = (beta_k_comm != 0.0 && !take_first)
+            .then(|| self.domain.assemble_tangent_and_resistance(time_n).0);
         let external = self.domain.assemble_reference_load(time) + self.ground_force(time);
 
         let (iterations, factorizations) = match self.algorithm {
@@ -393,19 +383,20 @@ where
                 let v_p = &v_n * (-a5) - &a_n * a6;
                 let a_p = &v_n * (-a2) - &a_n * a3;
                 self.domain.scatter_state(&u_n, &v_p, &a_p);
-                let (k_eff, resistance, _) = self.domain.assemble_newmark_system(
+                // One assembly at `u_n` serves the operator and both stiffness-damping forces.
+                let (k, resistance) = self.domain.assemble_tangent_and_resistance(time);
+                if take_first {
+                    committed_k = Some(k.clone());
+                }
+                let k_v = (self.damping.beta_k != 0.0).then(|| multiply_sparse(&k, &v_p));
+                let kc_v = committed_k.as_ref().map(|kc| multiply_sparse(kc, &v_p));
+                let k_eff = self.domain.newmark_operator(
+                    k,
                     &self.mass,
                     mass_coeff,
                     stiffness_coeff,
-                    committed,
-                    self.time,
-                    &mut self.pattern,
+                    committed_k.as_ref().map(|kc| (kc, a4 * beta_k_comm)),
                 );
-                // Each stiffness-damping force only when its coefficient is nonzero (the current-tangent
-                // one costs a whole assembly).
-                let k_v = (self.damping.beta_k != 0.0)
-                    .then(|| self.domain.multiply_stiffness(&v_p, self.time));
-                let kc_v = (beta_k_comm != 0.0).then(|| multiply_triplets(&committed_k, &v_p));
                 let n = self.domain.num_free_dofs();
                 let mut residual = external;
                 for i in 0..n {
@@ -436,7 +427,6 @@ where
                 let algorithm = self.algorithm;
                 let solver = &self.solver;
                 let mass = &self.mass;
-                let pattern = &mut self.pattern;
                 let (alpha_m, beta_k) = (self.damping.alpha_m, self.damping.beta_k);
 
                 // `v_trial`/`a_trial` at the domain's current cumulative
@@ -466,8 +456,6 @@ where
                     })
                     .flatten();
 
-                // The stiffness of the latest system formed; after convergence, that of the accepted state.
-                let mut last_k = None;
                 let (outcome, _) = iterate_to_equilibrium(
                     self.step_count,
                     &algorithm,
@@ -479,23 +467,21 @@ where
                     |domain, _scalar| {
                         let u_trial = domain.gather_displacement();
                         let (v_trial, a_trial) = newmark_state(&u_trial);
-                        let (k_eff, resistance, k) = domain.assemble_newmark_system(
+                        let (k, resistance) = domain.assemble_tangent_and_resistance(time);
+                        // The step's first assembly (at `u_n`) is `Kc` when `take_first`.
+                        if take_first && committed_k.is_none() {
+                            committed_k = Some(k.clone());
+                        }
+                        // Both stiffness-damping forces reuse this assembly's tangent.
+                        let k_v = (beta_k != 0.0).then(|| multiply_sparse(&k, &v_trial));
+                        let kc_v = committed_k.as_ref().map(|kc| multiply_sparse(kc, &v_trial));
+                        let k_eff = domain.newmark_operator(
+                            k,
                             mass,
                             mass_coeff,
                             stiffness_coeff,
-                            committed,
-                            time,
-                            pattern,
+                            committed_k.as_ref().map(|kc| (kc, a4 * beta_k_comm)),
                         );
-                        if beta_k_comm != 0.0 {
-                            last_k = Some(k);
-                        }
-                        // Each stiffness-damping force only when its coefficient is nonzero (the
-                        // current-tangent one costs a whole extra assembly).
-                        let k_v =
-                            (beta_k != 0.0).then(|| domain.multiply_stiffness(&v_trial, time));
-                        let kc_v =
-                            (beta_k_comm != 0.0).then(|| multiply_triplets(&committed_k, &v_trial));
 
                         let n = resistance.len();
                         let mut residual = external.clone();
@@ -524,7 +510,6 @@ where
                     force_tolerance.as_ref(),
                     true,
                 )?;
-                self.next_committed_k = last_k;
                 (outcome.iterations, outcome.factorizations)
             }
         };

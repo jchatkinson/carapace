@@ -127,6 +127,17 @@ impl ConvergenceTest {
         )
     }
 
+    /// Whether a test that reads only the increment (`NormDispIncr`) passes on `du`, so the caller can stop
+    /// without reassembling the residual. `false` for every other test.
+    pub(crate) fn passes_on_increment(&self, du: &DVector<f64>) -> bool {
+        match self {
+            ConvergenceTest::NormDispIncr { tol, .. } => {
+                du.iter().all(|value| value.is_finite()) && du.norm() <= *tol
+            }
+            _ => false,
+        }
+    }
+
     /// Whether the iteration described by `ctx` has converged.
     pub(crate) fn check(&self, ctx: &IterationContext<'_>) -> bool {
         if !ctx.residual.iter().all(|value| value.is_finite())
