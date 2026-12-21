@@ -782,7 +782,7 @@ element's state comes from its probe: the smallest tangent ratio (tangent just b
 initial tangent) among its nonlinear materials or fibers, and its regime (0 elastic: ≥ 0.95; 1 hardening; 2 flat:
 within 0.05 of zero; 3 softening: negative). Zero-length, zero-length-section (its direction materials), truss and
 fiber beam elements report one; a force beam's is at its committed section state. The same probe is the `nonlinearity`
-bulk quantity, so a run can record it at every step at either level. `high` costs a few percent of run time (see
+bulk quantity, so a run can record it at every step at either level. `high` costs about 10% of run time (see
 `algorithms.md`); `normal` records only what the solver computes anyway and gives bit-identical results to `high`.
 
 ### Pre-flight

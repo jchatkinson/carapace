@@ -163,7 +163,9 @@ factorization, solve and commit. After each step it probes the nonlinear element
 The probe takes the tangent just beyond the current strain, outward: at a committed point on the yield surface the
 tangent at the point itself is still the elastic one, while the next load step sees the yielded one.
 
-Measured overhead (benchmark gate, `bench/convergence-diagnostics`): see the table below.
+Measured overhead (`bench/convergence-diagnostics.sh`, the first 192 steps of a 13k-node tower's earthquake record with
+recovery in its last steps, two runs each): `normal` took 365–382 s against 399–401 s without diagnostics (within noise),
+`high` about 9% more (436 s). Stored results were bit-identical in every run.
 
 ## Examples
 
