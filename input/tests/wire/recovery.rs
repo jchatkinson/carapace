@@ -156,7 +156,7 @@ fn invalid_recovery_is_rejected() {
 }
 
 /// Without recovery the run fails at the first step that moves too far; with three halvings it runs
-/// through, and each step that needed them says how (the pieces add up to the step, all at least dt / 8).
+/// through, and each step taken in pieces says how (the pieces add up to the step, all at least dt / 8).
 #[test]
 fn recovery_gets_a_run_through_and_reports_it_per_step() {
     let mut failing = decode(coarse_step_response(None)).unwrap();
@@ -175,7 +175,8 @@ fn recovery_gets_a_run_through_and_reports_it_per_step() {
         assert!((d.progress - 0.1 * (i + 1) as f64).abs() < 1e-12, "{d:?}");
         if let Some(r) = d.recovery {
             recovered += 1;
-            assert!(r.pieces >= 2 && r.failed_attempts >= 1, "{d:?}");
+            // A step that went on in the previous step's pieces may have failed nothing.
+            assert!(r.pieces >= 2, "{d:?}");
             assert!(r.smallest_dt >= 0.1 / 8.0 - 1e-15, "{d:?}");
             assert_eq!(d.retries(), r.failed_attempts);
         }
