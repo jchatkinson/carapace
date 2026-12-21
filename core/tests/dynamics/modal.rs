@@ -79,9 +79,9 @@ fn requesting_fewer_modes_than_free_dofs_returns_the_lowest_ones() {
 /// Massless free DOFs are statically condensed, so they alone are not an error; but requesting
 /// more modes than there are massive DOFs is — the eigenproblem cannot produce them. Here the only
 /// free DOF carries no mass, so asking for one mode must be rejected as
-/// `AnalysisError::SingularSystem` rather than silently dividing by zero.
+/// `AnalysisError::InvalidModeCount` (no massive DOFs) rather than silently dividing by zero.
 #[test]
-fn requesting_more_modes_than_massive_dofs_is_reported_as_a_singular_system() {
+fn requesting_a_mode_with_no_massive_dofs_is_an_invalid_mode_count() {
     let mut domain = Domain::new();
     let ground = domain.add_node(Node::new([0.0, 0.0]).fix(0).fix(1).fix(2));
     let m1 = domain.add_node(Node::new([1.0, 0.0]).fix(1).fix(2)); // no mass assigned
@@ -92,8 +92,14 @@ fn requesting_more_modes_than_massive_dofs_is_reported_as_a_singular_system() {
 
     let result = modal_analysis(&mut domain, 1);
     assert!(
-        matches!(result, Err(AnalysisError::SingularSystem)),
-        "requesting more modes than massive DOFs should be SingularSystem, got {result:?}"
+        matches!(
+            result,
+            Err(AnalysisError::InvalidModeCount {
+                requested: 1,
+                free_dofs: 0
+            })
+        ),
+        "requesting a mode with no massive DOFs should be InvalidModeCount, got {result:?}"
     );
 }
 
