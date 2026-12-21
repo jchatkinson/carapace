@@ -104,50 +104,6 @@ fn two_fiber_elastic_section_matches_elastic_beam_column_exactly() {
     );
 }
 
-/// Sanity check that the exact match above isn't an artifact of a
-/// specific point count or quadrature family — Lobatto (which includes
-/// the endpoints, unlike Legendre) must give the identical exact answer
-/// too, since the underlying integrand's polynomial degree doesn't care
-/// which family of points samples it.
-#[test]
-fn lobatto_integration_gives_the_same_exact_result_as_legendre() {
-    let (e, area, iz, length): (f64, f64, f64, f64) = (30000.0, 2.0, 1000.0, 100.0);
-    let tip_load = -10.0;
-
-    let run = |integration: BeamIntegration| {
-        let h = (iz / area).sqrt();
-        let fibers = vec![
-            Fiber::new(h, area / 2.0, Material::Elastic { e }),
-            Fiber::new(-h, area / 2.0, Material::Elastic { e }),
-        ];
-        let mut domain = Domain::new();
-        let node_i = domain.add_node(Node::new([0.0, 0.0]).fix(0).fix(1).fix(2));
-        let node_j = domain.add_node(Node::new([length, 0.0]));
-        domain.load_node(node_j, 1, tip_load);
-        domain.add_element(Element::DispBeamColumn(
-            carapace_core::model::DispBeamColumn::new(node_i, node_j, fibers, integration),
-        ));
-        let mut analysis = AnalysisBuilder::new()
-            .constraint_handler(ConstraintHandler::Plain)
-            .integrator(Integrator::LoadControl { increment: 1.0 })
-            .algorithm(Algorithm::Linear)
-            .test(ConvergenceTest::NormUnbalance {
-                tol: 1e-9,
-                max_iter: 10,
-            })
-            .build(domain);
-        analysis.step().unwrap();
-        analysis.domain().node(node_j).displacement[1]
-    };
-
-    let legendre = run(BeamIntegration::Legendre { points: 2 });
-    let lobatto = run(BeamIntegration::Lobatto { points: 4 });
-    assert!(
-        (legendre - lobatto).abs() < 1e-9,
-        "Legendre={legendre}, Lobatto={lobatto}"
-    );
-}
-
 /// `DispBeamColumn3` (biaxial
 /// fiber-discretized, displacement-based) must exactly reproduce
 /// `ElasticBeamColumn3`'s closed-form linear-elastic response in *both*

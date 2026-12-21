@@ -41,45 +41,46 @@ fn fixed_free_truss_reaction_exactly_opposes_the_applied_load() {
         "expected reaction={}, got {reaction}",
         -load
     );
-
-    // Global equilibrium: this DOF's only load and only support must sum to zero.
-    assert!((reaction + load).abs() < 1e-9);
 }
 
-/// A fixed node shared by *two* elements (a two-span beam continuous over
-/// its middle support) sums each element's own contribution to that node's
-/// reaction — proves `reaction` iterates every element touching the node,
-/// not just the first (or last) one found, by checking the fixed end's
-/// reaction against simple statics: with a point load at the free tip of a
-/// cantilever built from two collinear elements in series, the root
-/// reaction moment must equal `-load * total_length` regardless of where
-/// the elements are split, and the root shear must equal `-load` — neither
-/// of which could be right if only one of the two elements were being
-/// summed.
+/// A fixed node genuinely shared by *two* elements: two cantilevers of
+/// different lengths meeting at one fixed node in the middle, each carrying
+/// its own tip load. `reaction` must sum both elements' contributions at that
+/// node. Statics (each cantilever is statically determinate, so the closed
+/// form needs no stiffness):
+///
+/// - left tip at x = -L1 with load (P1x, P1y), right tip at x = +L2 with load
+///   (P2x, P2y);
+/// - Rx = -(P1x + P2x), Ry = -(P1y + P2y);
+/// - Mz = -(sum of x * Fy about the fixed node) = -(-L1 * P1y + L2 * P2y).
+///
+/// With L1 = 60, L2 = 100, P1 = (3, -10), P2 = (5, -4): Rx = -8, Ry = 14,
+/// Mz = -(600 - 400) = -200. Summing only the left element would give
+/// (-3, 10, -600) and only the right one (-5, 4, 400), so every component
+/// fails unless both are summed.
 #[test]
 fn a_shared_fixed_node_sums_every_touching_elements_contribution() {
-    let (e, a, iz, length, load) = (30_000.0_f64, 10.0, 1000.0, 100.0, -10.0);
+    let (e, a, iz) = (30_000.0_f64, 10.0, 1000.0);
+    let (l1, l2) = (60.0, 100.0);
+    let (p1x, p1y, p2x, p2y) = (3.0, -10.0, 5.0, -4.0);
     let mut domain = Domain::new();
+    let left = domain.add_node(Node::new([-l1, 0.0]));
     let fixed = domain.add_node(Node::new([0.0, 0.0]).fix(0).fix(1).fix(2));
-    let mid = domain.add_node(Node::new([length / 2.0, 0.0]));
-    let tip = domain.add_node(Node::new([length, 0.0]));
-    domain.load_node(tip, 1, load);
-    domain.add_element(Element::ElasticBeamColumn(ElasticBeamColumn::new(
-        fixed,
-        mid,
-        e,
-        a,
-        iz,
-        GeomTransf::Linear,
-    )));
-    domain.add_element(Element::ElasticBeamColumn(ElasticBeamColumn::new(
-        mid,
-        tip,
-        e,
-        a,
-        iz,
-        GeomTransf::Linear,
-    )));
+    let right = domain.add_node(Node::new([l2, 0.0]));
+    domain.load_node(left, 0, p1x);
+    domain.load_node(left, 1, p1y);
+    domain.load_node(right, 0, p2x);
+    domain.load_node(right, 1, p2y);
+    for (i, j) in [(left, fixed), (fixed, right)] {
+        domain.add_element(Element::ElasticBeamColumn(ElasticBeamColumn::new(
+            i,
+            j,
+            e,
+            a,
+            iz,
+            GeomTransf::Linear,
+        )));
+    }
 
     let mut analysis = AnalysisBuilder::new()
         .constraint_handler(ConstraintHandler::Plain)
@@ -92,20 +93,17 @@ fn a_shared_fixed_node_sums_every_touching_elements_contribution() {
         .build(domain);
     analysis
         .step()
-        .expect("linear elastic two-span cantilever should solve");
+        .expect("linear elastic double cantilever should solve");
 
-    let shear = analysis.domain().reaction(fixed, 1, 1.0);
-    let moment = analysis.domain().reaction(fixed, 2, 1.0);
-    assert!(
-        (shear - (-load)).abs() < 1e-6,
-        "expected shear={}, got {shear}",
-        -load
-    );
-    assert!(
-        (moment - (-load * length)).abs() < 1e-6,
-        "expected moment={}, got {moment}",
-        -load * length
-    );
+    let expected = [-(p1x + p2x), -(p1y + p2y), -(-l1 * p1y + l2 * p2y)];
+    assert_eq!(expected, [-8.0, 14.0, -200.0]);
+    for (dof, &want) in expected.iter().enumerate() {
+        let got = analysis.domain().reaction(fixed, dof, 1.0);
+        assert!(
+            (got - want).abs() < 1e-9,
+            "dof {dof}: expected reaction {want}, got {got}"
+        );
+    }
 }
 
 /// `Domain::reactions_all` is the one-pass form of `reaction`: on a two-span cantilever carrying a

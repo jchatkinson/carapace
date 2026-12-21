@@ -1,20 +1,18 @@
-//! The `material_limit` stop criterion (`docs/csfm-plan.md` §2.5 point 3)
-//! on `Integrator::ArcLength`, and the equivalent per-step diagnostic
-//! (`StepResult::material_limit`) on plain `Integrator::LoadControl`. A
+//! The per-step material-limit diagnostic (`StepResult::material_limit`,
+//! `docs/csfm-plan.md` §2.5 point 3) on plain `Integrator::LoadControl`. A
 //! minimal one-`Tri3`/one-`EmbeddedBar` fixture, pulled in tension until
-//! the rebar's rupture utilization reaches `1`. The thorough exit-criterion
-//! coverage (one model per `LimitKind`, exact landing checked just below
-//! and above) is `arclength.rs`'s own material-limit tests; this file
-//! covers the mechanism itself.
+//! the rebar's rupture utilization reaches `1`. The `material_limit` stop
+//! criterion on `Integrator::ArcLength` (one model per `LimitKind`, exact
+//! landing checked just below and above, including this same tie) is
+//! covered by `material_limits.rs`.
 
 use carapace_core::analysis::{
-    Algorithm, AnalysisBuilder, AnalysisError, ArcDirection, ArcLength, ArcScales, ArcStopCriteria,
-    ConstraintHandler, ConvergenceTest, Integrator, MaterialLimitTarget, StopReason,
+    Algorithm, AnalysisBuilder, AnalysisError, ConstraintHandler, ConvergenceTest, Integrator,
     TangentStrategy,
 };
 use carapace_core::model::{
-    CsfmConcreteLaw, Domain, Element, EmbeddedBar, LimitKind, LimitStateConfig, Material, Node,
-    NodeId, PlaneMaterial, Tri3,
+    CsfmConcreteLaw, Domain, Element, EmbeddedBar, LimitKind, Material, Node, NodeId,
+    PlaneMaterial, Tri3,
 };
 
 const LEG_LENGTH: f64 = 100.0;
@@ -37,7 +35,7 @@ const LEG_LENGTH: f64 = 100.0;
 /// state — no tensile regularization is needed to keep this fixture
 /// well-posed.
 ///
-/// Closed form (used only to calibrate the test schedules below, not
+/// Closed form (used only to calibrate the test schedule below, not
 /// asserted as a tolerance): the bar's own coefficient already folds in
 /// `1 / LEG_LENGTH` (`EmbeddedBar`'s `coeffs`), and its resistance is
 /// `stress * area * LEG_LENGTH * coeffs`, so that `LEG_LENGTH` cancels
@@ -46,7 +44,7 @@ const LEG_LENGTH: f64 = 100.0;
 /// past cracking). Equilibrium with the unit reference load therefore
 /// gives `stress_bar = lambda` directly, so rupture (`stress_bar = ft =
 /// 540`) is at `lambda = 540`.
-fn build() -> (Domain, f64, f64) {
+fn build() -> Domain {
     let coords = [[0.0, 0.0], [LEG_LENGTH, 0.0], [0.0, LEG_LENGTH]];
     let mut domain: Domain = Domain::new();
     let ids: [NodeId; 3] = std::array::from_fn(|i| {
@@ -70,10 +68,6 @@ fn build() -> (Domain, f64, f64) {
         200_000.0, 500.0, 540.0, 0.05, 2.9, 32000.0, 16.0, 0.02, 0.67, true,
     )
     .unwrap();
-    let Material::CsfmRebar(fields) = &rebar else {
-        panic!()
-    };
-    let eps_m_at_ft = fields.eps_m_at_ft;
     domain.add_element(Element::EmbeddedBar(EmbeddedBar::in_tri3(
         ids,
         [1.0, 0.0, 0.0],
@@ -84,7 +78,7 @@ fn build() -> (Domain, f64, f64) {
         rebar,
     )));
     domain.load_node(ids[1], 0, 1.0);
-    (domain, eps_m_at_ft, LEG_LENGTH)
+    domain
 }
 
 fn combined() -> ConvergenceTest {
@@ -95,66 +89,6 @@ fn combined() -> ConvergenceTest {
         displacement_tol: None,
         max_iter: 30,
     }
-}
-
-/// `Integrator::ArcLength` with `material_limit: Some({ exact: true })`
-/// stops exactly when the rebar's rupture utilization reaches `1`
-/// (closed-form at `lambda = 540`, per `build`'s doc comment).
-#[test]
-fn arc_length_lands_exactly_on_the_rebar_rupture_utilization() {
-    let (domain, eps_m_at_ft, length) = build();
-    let displacement_scale = eps_m_at_ft * length; // u1x at rupture.
-    let mut arc = ArcLength::fixed(
-        0.1,
-        ArcScales::Explicit {
-            displacement: displacement_scale,
-            rotation: None,
-            load: 540.0,
-        },
-    );
-    arc.direction = ArcDirection::Increasing;
-    arc.stop = ArcStopCriteria {
-        material_limit: Some(Box::new(MaterialLimitTarget {
-            limits: LimitStateConfig::default(),
-            exact: true,
-        })),
-        ..Default::default()
-    };
-    let mut analysis = AnalysisBuilder::new()
-        .constraint_handler(ConstraintHandler::Plain)
-        .integrator(Integrator::ArcLength(arc))
-        .algorithm(Algorithm::Newton {
-            tangent: TangentStrategy::Current,
-            line_search: None,
-        })
-        .test(combined())
-        .build(domain);
-
-    let mut stopped = false;
-    for _ in 0..200 {
-        let result = analysis.step().expect("arc-length step should converge");
-        let arc_info = result.arc.expect("ArcLength reports continuation info");
-        let (utilization, kind) = result
-            .material_limit
-            .expect("the model has a CSFM limit state throughout");
-        assert_eq!(kind, LimitKind::RebarRupture);
-        if let Some(stop) = arc_info.stop {
-            assert_eq!(stop.reason, StopReason::MaterialLimit);
-            assert!(stop.landed_exactly, "exact landing was requested");
-            assert!(
-                (utilization - 1.0).abs() < 1e-6,
-                "landed utilization {utilization}"
-            );
-            assert!(
-                (result.load_factor - 540.0).abs() < 1.0,
-                "landed lambda {} should be near the closed-form 540",
-                result.load_factor
-            );
-            stopped = true;
-            break;
-        }
-    }
-    assert!(stopped, "the phase must stop once utilization reaches 1");
 }
 
 /// Plain `Integrator::LoadControl` reports the same controlling
@@ -170,7 +104,7 @@ fn arc_length_lands_exactly_on_the_rebar_rupture_utilization() {
 /// mechanism §2.5 point 4's arc-length-past-the-peak criterion exists for.
 #[test]
 fn load_control_approaches_but_cannot_land_on_or_pass_rupture() {
-    let (domain, _eps_m_at_ft, _length) = build();
+    let domain = build();
     let mut analysis = AnalysisBuilder::new()
         .constraint_handler(ConstraintHandler::Plain)
         .integrator(Integrator::LoadControl { increment: 5.0 })

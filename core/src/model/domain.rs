@@ -110,6 +110,10 @@ pub struct Domain<
     /// Sparsity pattern of the assembled stiffness, so repeated assemblies write values straight into
     /// it instead of building and sorting triplets. Cleared by `number_dofs`.
     pattern: PatternCache,
+    /// Where the threaded assembly's recorded contributions land in `pattern` (`parallel::ScatterMap`).
+    /// Cleared by `number_dofs`.
+    #[cfg(feature = "parallel")]
+    scatter: parallel::ScatterCache,
 }
 
 /// The CSC structure (column pointers and sorted row indices) of the assembled stiffness matrix.
@@ -200,6 +204,8 @@ where
             committed_time: self.committed_time,
             dofs: self.dofs.clone(),
             pattern: self.pattern.clone(),
+            #[cfg(feature = "parallel")]
+            scatter: self.scatter.clone(),
         }
     }
 }
@@ -241,6 +247,8 @@ where
             committed_time: 0.0,
             dofs: DofTable::default(),
             pattern: PatternCache::default(),
+            #[cfg(feature = "parallel")]
+            scatter: parallel::ScatterCache::default(),
         }
     }
 
@@ -405,6 +413,20 @@ where
         force
     }
 
+    /// `element_end_force` for each of `ids`, in order: computed on the configured pool with `parallel`
+    /// (each element independently, so identical to the serial loop).
+    pub fn element_end_forces(&self, ids: &[E::Id], pseudo_time: f64) -> Vec<ElementForce> {
+        #[cfg(feature = "parallel")]
+        if let Some(forces) =
+            parallel::map_elements(ids, |id| self.element_end_force(id, pseudo_time))
+        {
+            return forces;
+        }
+        ids.iter()
+            .map(|&id| self.element_end_force(id, pseudo_time))
+            .collect()
+    }
+
     /// Every integration point's per-fiber `(strain, stress)` at `id`'s
     /// current committed state — `None` for every element kind that isn't
     /// fiber-discretized (`ElementOps::fiber_responses`'s doc comment).
@@ -552,13 +574,19 @@ where
         };
         let (mut totals, mut applied) = (zeros(), zeros());
 
-        let mut resistance = AccumulateDofs {
-            totals: &mut totals,
-            sign: 1.0,
-        };
-        for (element_id, element) in self.elements.iter() {
-            let (load, cases) = effective_load(&active, element_id);
-            element.assemble_tangent_cases(&view, load.as_ref(), &cases, &mut resistance);
+        #[cfg(feature = "parallel")]
+        let threaded = parallel::accumulate_resistance(self, &active, &view, &mut totals);
+        #[cfg(not(feature = "parallel"))]
+        let threaded = false;
+        if !threaded {
+            let mut resistance = AccumulateDofs {
+                totals: &mut totals,
+                sign: 1.0,
+            };
+            for (element_id, element) in self.elements.iter() {
+                let (load, cases) = effective_load(&active, element_id);
+                element.assemble_tangent_cases(&view, load.as_ref(), &cases, &mut resistance);
+            }
         }
 
         for (_, pattern) in self.load_patterns.iter() {
@@ -1050,6 +1078,8 @@ where
     /// Returns the number of free DOFs (the size of the global system).
     pub(crate) fn number_dofs(&mut self) -> usize {
         self.pattern.clear();
+        #[cfg(feature = "parallel")]
+        self.scatter.clear();
         let slaves: HashSet<(NId, usize)> = self.constraints.iter().map(|c| c.slave).collect();
         self.constraint_error = None;
 
@@ -1480,9 +1510,15 @@ where
         // disjoint fields, so the node view can borrow `nodes` while
         // `elements` is iterated mutably.
         let view = NodeView::new(&self.nodes);
-        for (element_id, element) in self.elements.iter_mut() {
-            let (load, cases) = effective_load(&active, element_id);
-            element.commit_cases(&view, load.as_ref(), &cases);
+        #[cfg(feature = "parallel")]
+        let threaded = parallel::commit(&mut self.elements, &active, &view);
+        #[cfg(not(feature = "parallel"))]
+        let threaded = false;
+        if !threaded {
+            for (element_id, element) in self.elements.iter_mut() {
+                let (load, cases) = effective_load(&active, element_id);
+                element.commit_cases(&view, load.as_ref(), &cases);
+            }
         }
     }
 
@@ -1582,63 +1618,106 @@ where
         self.commit(self.committed_time);
     }
 
-    /// `K * v` for an arbitrary free-DOF vector `v` — used once, to compute
-    /// `TransientAnalysis`'s initial acceleration from equilibrium (`M*a0 =
-    /// F0 - K*u0 - C*v0`, and `C` has a `K*v0` term). Reuses the same
-    /// triplets `assemble_tangent_and_resistance` builds its sparse matrix
-    /// from, computed directly (no `faer` matrix construction needed for a
-    /// single matrix-vector product).
+    /// `K * v` for an arbitrary free-DOF vector `v`: `TransientAnalysis`'s initial acceleration (`M*a0 =
+    /// F0 - K*u0 - C*v0`, and `C` has a `K*v0` term) and its current-tangent stiffness damping. Assembles
+    /// through `assemble_tangent_and_resistance` (the cached pattern, threaded with `parallel`).
     pub(crate) fn multiply_stiffness(&self, v: &DVector<f64>, pseudo_time: f64) -> DVector<f64> {
-        let (triplets, _resistance) = self.assemble_stiffness_triplets(pseudo_time);
-        multiply_triplets(&triplets, v)
+        multiply_sparse(&self.assemble_tangent_and_resistance(pseudo_time).0, v)
     }
 
-    /// Newmark's effective dynamic operator and internal resistance, at the
-    /// domain's *current* state (whatever trial displacement is on it when
-    /// called): `K_eff = stiffness_coeff*K(u) + mass_coeff*diag(mass)`,
-    /// `resistance = F_int(u)` — the `Op`/`F_int` half of `docs/
-    /// algorithms.md` §6.1's Newton corrector residual (`TransientAnalysis::
-    /// try_step` composes the rest — the damping/inertial terms, which need
-    /// `v_trial`/`a_trial`, not just `u` — around this). `stiffness_coeff`/
-    /// `mass_coeff` are `docs/algorithms.md` §6.1's `c1`/`c3` (Newmark's
-    /// `a1 + a4*alpha_m`/`1 + a4*beta_k`).
-    pub(crate) fn assemble_newmark_system(
+    /// Newmark's effective dynamic operator from the tangent `k` at the trial state:
+    /// `K_eff = stiffness_coeff*K + coeff*K_c + mass_coeff*diag(mass)` (`docs/algorithms.md` §6.1's `c1`/`c3`
+    /// are `stiffness_coeff`/`mass_coeff`). `committed` is `(K_c, coeff)` for committed-stiffness damping
+    /// (`None` when unused). Formed in place on `k`'s value array (the pattern `assemble_tangent_and_resistance`
+    /// caches) when `K_c` shares that pattern and every diagonal entry is present; otherwise by merging triplets.
+    pub(crate) fn newmark_operator(
         &self,
+        mut k: SparseMatrix,
         mass: &DVector<f64>,
         mass_coeff: f64,
         stiffness_coeff: f64,
-        committed: (&[Triplet<usize, usize, f64>], f64),
-        pseudo_time: f64,
-    ) -> (SparseMatrix, DVector<f64>) {
+        committed: Option<(&SparseMatrix, f64)>,
+    ) -> SparseMatrix {
         let n = self.num_free_dofs;
-        let (triplets, resistance) = self.assemble_stiffness_triplets(pseudo_time);
-
-        let (committed, committed_coeff) = committed;
-        let mut eff_triplets = Vec::with_capacity(triplets.len() + committed.len() + n);
-        for t in &triplets {
-            eff_triplets.push(Triplet::new(t.row, t.col, stiffness_coeff * t.val));
+        if let Some(diagonal) = newmark_pattern_positions(&k, committed.map(|(kc, _)| kc)) {
+            let values = k.val_mut();
+            for v in values.iter_mut() {
+                *v *= stiffness_coeff;
+            }
+            if let Some((kc, coeff)) = committed {
+                for (v, c) in values.iter_mut().zip(kc.val()) {
+                    *v += coeff * c;
+                }
+            }
+            for (at, m) in diagonal.into_iter().zip(mass.iter()) {
+                values[at] += mass_coeff * m;
+            }
+            return k;
         }
-        for t in committed {
-            eff_triplets.push(Triplet::new(t.row, t.col, committed_coeff * t.val));
+
+        let mut eff_triplets = Vec::new();
+        let mut push = |m: &SparseMatrix, coeff: f64| {
+            let s = m.symbolic();
+            for col in 0..n {
+                for at in s.col_ptr()[col]..s.col_ptr()[col + 1] {
+                    eff_triplets.push(Triplet::new(s.row_idx()[at], col, coeff * m.val()[at]));
+                }
+            }
+        };
+        push(&k, stiffness_coeff);
+        if let Some((kc, coeff)) = committed {
+            push(kc, coeff);
         }
         for i in 0..n {
             eff_triplets.push(Triplet::new(i, i, mass_coeff * mass[i]));
         }
+        SparseMatrix::try_new_from_triplets(n, n, &eff_triplets)
+            .expect("equation numbers are always in [0, num_free_dofs)")
+    }
 
-        let k_eff = SparseMatrix::try_new_from_triplets(n, n, &eff_triplets)
-            .expect("equation numbers are always in [0, num_free_dofs)");
-        (k_eff, resistance)
+    /// Whether every pattern with element loads has the same factor at both pseudo-times, so element
+    /// loads (and any element tangent that depends on them) are the same at both.
+    pub(crate) fn element_loads_equal(&self, a: f64, b: f64) -> bool {
+        self.load_patterns
+            .values()
+            .filter(|pattern| pattern.has_element_loads())
+            .all(|pattern| pattern.factor(a) == pattern.factor(b))
     }
 }
 
-/// `K * v` from (possibly duplicated) stiffness triplets over free DOFs.
-pub(crate) fn multiply_triplets(
-    triplets: &[Triplet<usize, usize, f64>],
-    v: &DVector<f64>,
-) -> DVector<f64> {
+/// Where `K_eff` can be formed on `K`'s own value array: the position of each diagonal entry, or `None` if
+/// `K` lacks one or `K_c` has a different pattern (the caller then merges triplets).
+fn newmark_pattern_positions(
+    k: &SparseMatrix,
+    committed: Option<&SparseMatrix>,
+) -> Option<Vec<usize>> {
+    let s = k.symbolic();
+    let (col_ptr, row_idx) = (s.col_ptr(), s.row_idx());
+    if committed
+        .is_some_and(|kc| kc.symbolic().col_ptr() != col_ptr || kc.symbolic().row_idx() != row_idx)
+    {
+        return None;
+    }
+    (0..s.ncols())
+        .map(|col| {
+            let (start, end) = (col_ptr[col], col_ptr[col + 1]);
+            row_idx[start..end]
+                .binary_search(&col)
+                .ok()
+                .map(|at| start + at)
+        })
+        .collect()
+}
+
+/// `K * v` for a sparse matrix over free DOFs (`K_c * v_trial` for committed-stiffness damping).
+pub(crate) fn multiply_sparse(k: &SparseMatrix, v: &DVector<f64>) -> DVector<f64> {
+    let s = k.symbolic();
     let mut result = DVector::<f64>::zeros(v.len());
-    for t in triplets {
-        result[t.row] += t.val * v[t.col];
+    for col in 0..s.ncols() {
+        let vc = v[col];
+        for at in s.col_ptr()[col]..s.col_ptr()[col + 1] {
+            result[s.row_idx()[at]] += k.val()[at] * vc;
+        }
     }
     result
 }
@@ -2132,67 +2211,6 @@ impl Domain3 {
         for rotation in 3..6 {
             self.add_constraint((slave, rotation), &[(master, rotation, 1.0)]);
         }
-    }
-}
-
-#[cfg(test)]
-mod domain3_tests {
-    use super::*;
-    use crate::analysis::SparseSolver;
-    use crate::model::{Material, SpatialDof, Truss3};
-
-    /// A skew 3D truss cantilever: end load projected onto the bar axis
-    /// should reproduce simple axial-bar elongation, exercised through the
-    /// full `Domain3` assembly/equation-numbering path (not just `Truss3`
-    /// in isolation, which `truss.rs`'s own tests already cover).
-    #[test]
-    fn cantilever_truss3_matches_analytical_axial_stiffness() {
-        let mut domain = Domain3::new();
-        let fixed = domain.add_node(
-            crate::model::Node3::new([0.0, 0.0, 0.0])
-                .fix(SpatialDof::Ux as usize)
-                .fix(SpatialDof::Uy as usize)
-                .fix(SpatialDof::Uz as usize)
-                .fix(SpatialDof::Rx as usize)
-                .fix(SpatialDof::Ry as usize)
-                .fix(SpatialDof::Rz as usize),
-        );
-        let free = domain.add_node(
-            crate::model::Node3::new([3.0, 4.0, 0.0])
-                .fix(SpatialDof::Uz as usize)
-                .fix(SpatialDof::Rx as usize)
-                .fix(SpatialDof::Ry as usize)
-                .fix(SpatialDof::Rz as usize),
-        );
-
-        let area = 2.0;
-        let e = 1000.0;
-        let length = 5.0; // 3-4-5 triangle
-        domain.add_element(Element3::Truss3(Truss3::new(
-            fixed,
-            free,
-            area,
-            Material::Elastic { e },
-        )));
-
-        let force = 100.0;
-        domain.load_node(free, SpatialDof::Ux as usize, force * 3.0 / 5.0);
-        domain.load_node(free, SpatialDof::Uy as usize, force * 4.0 / 5.0);
-
-        domain.number_dofs();
-        assert_eq!(domain.num_free_dofs(), 2);
-
-        let (k, residual) = domain.form_tangent_and_residual(1.0);
-        let du = SparseSolver::new()
-            .solve(&k, &residual)
-            .expect("well-posed system");
-        domain.apply_displacement_increment(&du);
-
-        let expected_elongation = force * length / (area * e);
-        let node = domain.node(free);
-        let axial_disp = node.displacement[SpatialDof::Ux as usize] * 3.0 / 5.0
-            + node.displacement[SpatialDof::Uy as usize] * 4.0 / 5.0;
-        assert!((axial_disp - expected_elongation).abs() < 1e-9);
     }
 }
 

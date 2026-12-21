@@ -4,28 +4,21 @@ use carapace_core::analysis::{
 use carapace_core::model::{Domain, Element, Material, Node, ZeroLength};
 
 /// `docs/algorithms.md` §6.1's load-bearing correctness check, run as an
-/// actual test rather than only hand-verified on paper: for a *linear*
-/// system, the new Newton-corrector arm (`TangentStrategy::ReuseAtStepStart`
-/// — form the effective operator once, at step start, same as the old
-/// closed form did implicitly) reproduces the old one-shot closed form's
-/// answer bit-for-bit — proving the restructure is a strict superset, not
-/// a behavior change, for the case that already worked. Same undamped SDOF
-/// free-vibration system `dynamics/free_vibration.rs`'s `newmark_undamped_sdof_
-/// matches_closed_form_free_vibration` already checks against the closed
-/// form; this test checks the two *algorithms* against each other instead.
-///
-/// Exactly *two* iterations, not one: `ConvergenceTest::check` (shared with
-/// static `Analysis`) tests the residual that
-/// *produced* the just-applied correction, not a freshly re-formed one —
-/// so iteration 0's large step-start unbalance never self-certifies, even
-/// though the single linear solve it produces is already exact. Iteration
-/// 1 re-forms the residual at that already-exact state (now ~0, since a
-/// linear `Op` solved exactly satisfies equilibrium after one correction)
-/// and *that's* what converges. This is the same convention
-/// `Algorithm::Newton` already used for static analysis — not a new wrinkle introduced by the
-/// transient corrector.
+/// actual test: for a *linear* system, the Newton-corrector arm
+/// (`TangentStrategy::ReuseAtStepStart`) reproduces `Algorithm::Linear`'s
+/// answer. `Algorithm::Linear` is one Newton iteration from the Newmark
+/// predictor against the true residual (OpenSees-style), and on a linear
+/// system that one solve is already exact, so the corrector must converge
+/// in exactly *one* iteration (convergence is checked at the accepted,
+/// post-update state, so the real solve is also the confirming one) with
+/// one factorization, and the two runs must agree to within the 1e-8
+/// (displacement, velocity) / 1e-6 (acceleration) tolerances allowed by
+/// floating-point cancellation against Newmark's `1/(beta*dt^2)` mass term.
+/// Same undamped SDOF free-vibration system `dynamics/free_vibration.rs`'s
+/// `newmark_undamped_sdof_matches_closed_form_free_vibration` checks against
+/// the closed form; this test checks the two *algorithms* against each other.
 #[test]
-fn newton_corrector_matches_algorithm_linear_bit_for_bit_on_a_linear_system() {
+fn newton_corrector_matches_algorithm_linear_on_a_linear_system() {
     let (k_spring, m): (f64, f64) = (1.0, 1.0);
     let dt = 0.01;
     let steps = 50;
@@ -118,16 +111,17 @@ fn newton_corrector_matches_algorithm_linear_bit_for_bit_on_a_linear_system() {
 }
 
 /// The actual new capability: `Algorithm::Linear` forms its one effective
-/// tangent at *step start* — still fully elastic here, since the spring
-/// hasn't yielded yet at `u_n` — and never re-checks it for the rest of
-/// the step, even once the true (trial) state has crossed the `ElasticPP`
-/// spring's yield breakpoint. The resisting force `element_local_force`
+/// tangent at the Newmark predictor state (displacement held at `u_n`, where
+/// the spring is still fully elastic) and does a single solve against the
+/// true residual there, accepting the result without a convergence test —
+/// so nothing corrects for the trial state crossing the `ElasticPP` spring's
+/// yield breakpoint within that solve. The resisting force `element_local_force`
 /// reads back is *always* evaluated through the material's own real law
 /// (`Material::trial_stress_tangent`, a pure function of committed history
 /// and current displacement, independent of which `Algorithm` chose that
 /// displacement) — so both runs report a force clamped to `fy`. What
 /// `Algorithm::Linear` actually gets wrong is the *displacement* itself:
-/// having solved against the stale elastic tangent for the whole step, its
+/// having taken its one solve with the elastic tangent, its
 /// `u` doesn't satisfy the true (regime-updated) dynamic equilibrium the
 /// way the Newton corrector's converged `u` does — so the two algorithms
 /// must land on visibly different displacements once yielding is engaged
@@ -231,8 +225,12 @@ fn newton_corrector_gives_a_different_displacement_than_algorithm_linear_once_yi
 /// A failed `TransientAnalysis::step` must leave no trace. The step rolls back by restoring the node
 /// displacements, velocities and accelerations rather than cloning the domain, because element and
 /// material state only change on commit. An `ElasticPP` SDOF is driven past yield, then one step is
-/// forced to fail (one Newton iteration never self-certifies) mid-run. From then on it must match a run
-/// that never attempted that step, bit for bit: time, displacement, velocity, acceleration and spring force.
+/// forced to fail mid-run by capping Newton at one iteration. That step genuinely needs two: the
+/// spring starts it exactly on the yield surface, where `ElasticPP` reports the *elastic* tangent,
+/// but the growing load keeps it on the plastic branch (tangent 0), so the first correction leaves
+/// an unbalance that only a second iteration with the plastic tangent removes. From then on it must
+/// match a run that never attempted that step, bit for bit: time, displacement, velocity,
+/// acceleration and spring force.
 #[test]
 fn failed_transient_step_after_yielding_rolls_back_exactly() {
     let newton = Algorithm::Newton {
@@ -273,7 +271,7 @@ fn failed_transient_step_after_yielding_rolls_back_exactly() {
     interrupted = interrupted.with_algorithm(newton, failing);
     assert!(
         interrupted.step().is_err(),
-        "one Newton iteration cannot converge"
+        "one Newton iteration cannot converge while the spring is plastic-loading"
     );
     interrupted = interrupted.with_algorithm(newton, converging);
     for step in 0..20 {

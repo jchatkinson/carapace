@@ -45,10 +45,11 @@ fn ramp_to(analysis: &mut Analysis, node_j: NodeId, target: f64, step: f64) -> f
 /// protocol — many small legs on *one* `Analysis` (no rebuild) — the
 /// mechanism a real quasi-static cyclic-loading protocol (e.g. FEMA 461/
 /// ATC-24-style excursions) is meant to use: ramp past yield, back through
-/// zero to a negative excursion, then back to zero — and check that the
-/// material remembers it yielded (nonzero residual force at zero net
-/// displacement — the hysteresis/permanent-set signature a path-independent
-/// material could never produce).
+/// zero to a negative excursion, then back to zero — and check the closed-form
+/// peak/trough forces (`k_t*0.03 + fy`) and that the material remembers it
+/// yielded: the residual force at zero net displacement equals `+fy`, the
+/// hysteresis/permanent-set signature a path-independent material could
+/// never produce.
 #[test]
 fn set_integrator_drives_a_cyclic_protocol_with_permanent_set_at_zero_displacement() {
     let (domain, node_j) = build_system();
@@ -81,13 +82,14 @@ fn set_integrator_drives_a_cyclic_protocol_with_permanent_set_at_zero_displaceme
         (u_peak - 0.03).abs() < tol,
         "expected u=0.03 at peak, got {u_peak}"
     );
-    // A generous tolerance: exact only if every ~30 small legs landed
-    // exactly on a plastic-branch commit; some accumulate a little
-    // regime-boundary imprecision (see `ramp_to`'s doc comment) without
-    // affecting the final *displacement* (self-corrected every leg).
+    // Newton re-forms the tangent every iteration, so each leg converges
+    // onto the plastic branch exactly and the peak matches the closed form to
+    // rounding.
+    let (k_t, fy) = (50.0, 1.0);
+    let peak_expected = k_t * 0.03 + fy;
     assert!(
-        (peak - 2.5).abs() < 0.15,
-        "expected peak force~2.5, got {peak}"
+        (peak - peak_expected).abs() < 1e-9,
+        "expected peak force {peak_expected}, got {peak}"
     );
 
     // +0.03 -> -0.03 (through zero, well past yield in the other direction).
@@ -98,8 +100,9 @@ fn set_integrator_drives_a_cyclic_protocol_with_permanent_set_at_zero_displaceme
         "expected u=-0.03 at trough, got {u_trough}"
     );
     assert!(
-        (trough - (-2.5)).abs() < 0.15,
-        "expected trough force~-2.5, got {trough}"
+        (trough + peak_expected).abs() < 1e-9,
+        "expected trough force {}, got {trough}",
+        -peak_expected
     );
 
     // -0.03 -> 0.0 (unloading from the most recent, negative-going yield).
@@ -111,22 +114,13 @@ fn set_integrator_drives_a_cyclic_protocol_with_permanent_set_at_zero_displaceme
     );
 
     // A stateless (path-independent) material would give zero force at
-    // zero displacement (the truss alone is zero at u=0, and a stateless
-    // EPP envelope re-evaluated fresh at strain=0 gives zero too); real
-    // permanent set leaves a nonzero residual, bounded in magnitude by the
-    // EPP spring's yield force (it can never exceed fy=1.0, since the
-    // truss alone is exactly zero at u=0).
+    // zero displacement (the truss alone is zero at u=0). Here the EPP spring
+    // was last yielded negative (strain -0.03, plastic strain -0.02); its
+    // elastic range on unloading is 2*eyp = 0.02, so it re-yields in
+    // tension at u = -0.01 and is pinned at +fy all the way back to u = 0.
+    // The residual force at zero displacement is therefore exactly +fy.
     assert!(
-        residual_force.abs() > 0.5,
-        "expected a clearly nonzero permanent-set residual force at u=0, got {residual_force}"
+        (residual_force - fy).abs() < 1e-9,
+        "expected the permanent-set residual force at u=0 to equal +fy={fy}, got {residual_force}"
     );
-    assert!(
-        residual_force.abs() <= 1.0 + 1e-3,
-        "residual force magnitude should be bounded by fy=1.0 (only the EPP spring can be nonzero at u=0), got {residual_force}"
-    );
-    // The most recent yield excursion was negative-going (trough at -0.03),
-    // so the EPP spring's committed plastic strain sits on the negative
-    // side, and unloading from there leaves a *positive* residual (the
-    // spring pulling back toward its negative-side plastic offset) at u=0.
-    assert!(residual_force > 0.0, "expected a positive residual force after a negative-going final excursion, got {residual_force}");
 }

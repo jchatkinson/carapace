@@ -15,8 +15,8 @@
 
 use carapace_core::analysis::{
     modal_analysis, Algorithm, Analysis, AnalysisBuilder, AnalysisError, ArcFailure, ArcStepInfo,
-    ConstraintHandler, ConvergenceTest, GroundMotion, Integrator, Mode, RayleighDamping,
-    StopReason, TransientAnalysis,
+    ConstraintHandler, ConvergenceTest, GroundMotion, InitialAcceleration, Integrator, Mode,
+    RayleighDamping, StopReason, TransientAnalysis,
 };
 use carapace_core::model::NodeKey;
 use carapace_core::model::{
@@ -325,8 +325,7 @@ fn append_bulk_values<const NDIM: usize, const NDOF: usize, NId, E>(
             }
         },
         BulkSource::EndForce => {
-            for &element in &bulk.elements {
-                let force = domain.element_end_force(element, progress);
+            for force in domain.element_end_forces(&bulk.elements, progress) {
                 let force = force.as_slice();
                 if force.len() == bulk.components as usize {
                     out.extend_from_slice(force);
@@ -878,6 +877,7 @@ pub(super) enum CompiledStageKind<NId> {
         modal_anchors: Option<ModalDampingAnchors>,
         dt: f64,
         ground_motions: Vec<GroundMotion>,
+        initial_acceleration: InitialAcceleration,
     },
 }
 
@@ -1759,6 +1759,7 @@ where
                 modal_anchors,
                 dt,
                 ground_motions,
+                initial_acceleration,
             } => {
                 let resolved = (|| -> Result<RayleighDamping, AnalysisError> {
                     let Some(anchors) = modal_anchors else {
@@ -1794,6 +1795,7 @@ where
                         for motion in ground_motions.iter().cloned() {
                             analysis = analysis.with_ground_motion(motion);
                         }
+                        analysis = analysis.with_initial_acceleration(*initial_acceleration);
                         self.runner = Some(StageRunner::Transient {
                             analysis,
                             steps_remaining: stage.steps,

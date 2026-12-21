@@ -3,8 +3,9 @@
 /// trial state and `K_c` the tangent at the last committed state (OpenSees' `Element::commitState` copies
 /// `getTangentStiff()` into `Kc`). `K_c` is constant within a step, so its damping force is linear in the
 /// trial velocity; `beta_k`'s is not, because `K_t` jumps whenever a fiber cracks, yields or unloads.
-/// `TransientAnalysis` assembles `K_c` once per step at the step-start (committed) state instead of storing
-/// it at commit. The hysteretic materials return their committed tangent for a zero strain increment, as
+/// `TransientAnalysis` takes `K_c` from the tangent assembled at the converged trial state of the previous
+/// step (the state that step committed), assembling it afresh at step start only when there is none (the
+/// first step, after a cutback, or after a `linear` step). The hysteretic materials return their committed tangent for a zero strain increment, as
 /// OpenSees does, so the two agree. The exception is `ElasticPP` exactly on its yield surface: Carapace treats
 /// that state as elastic (see `Material::ElasticPP`), where OpenSees' `Kc` would hold 0.
 /// A concrete struct, not an enum — Rayleigh damping is the only form provided; other forms (e.g. explicit modal damping ratios) would be a

@@ -487,8 +487,9 @@ fn u1_u2_unloading_keeps_the_permanent_slip_and_reverses_at_minus_fbd() {
 }
 
 /// A4: the slip limit is a material-limit utilization like concrete crushing: `|s| / (alpha delta_u_max)` of the worst
-/// bond spring, reported as `BondSlip` (or `AnchorageSlip` for an end spring), below 1 under the capacity and above it
-/// once the bar pulls out.
+/// bond spring, reported as `BondSlip`, below 1 under the capacity and above it once the bar pulls out. A far-end
+/// anchorage spring (which carries an `AnchorageSlip` limit) does not change the controlling kind, since the loaded
+/// end slips most.
 #[test]
 fn a4_the_slip_limit_is_reported_as_a_material_limit() {
     let bar = Pull {
@@ -526,7 +527,8 @@ fn a4_the_slip_limit_is_reported_as_a_material_limit() {
     let (above, _, _) = utilization(1.02);
     assert!(above > 1.0, "utilization above the capacity: {above}");
 
-    // The end spring reports its own kind.
+    // With an end spring added the loaded-end bond spring still controls: the end spring sits at the far end, where
+    // the slip is smallest, and has the same slip limit, so its own `AnchorageSlip` utilization never governs here.
     let probe = Pull {
         embedment: 200.0,
         segments: 40,
@@ -540,8 +542,5 @@ fn a4_the_slip_limit_is_reported_as_a_material_limit() {
         .domain()
         .controlling_limit_utilization(&LimitStateConfig::default())
         .unwrap();
-    assert!(matches!(
-        kind,
-        LimitKind::BondSlip | LimitKind::AnchorageSlip
-    ));
+    assert_eq!(kind, LimitKind::BondSlip);
 }

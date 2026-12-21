@@ -41,4 +41,6 @@ pub use parallelism::{parallelism, set_parallelism, Parallelism};
 pub use solver::{SparseFactorization, SparseSolver};
 pub use state::{Analysis, Analysis3, CutbackInfo, StepResult};
 pub use tangent_strategy::TangentStrategy;
-pub use transient::{TransientAnalysis, TransientAnalysis3, TransientStepResult};
+pub use transient::{
+    InitialAcceleration, TransientAnalysis, TransientAnalysis3, TransientStepResult,
+};

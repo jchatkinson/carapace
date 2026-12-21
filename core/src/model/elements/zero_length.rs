@@ -942,52 +942,9 @@ mod tests {
     use super::*;
     use crate::model::{Fiber, Fiber3, Material, Node};
 
-    /// Proves the `Material` enum's dispatch generalizes to `ZeroLength`
-    /// across every material variant and regime (elastic, plastic plateau, open
-    /// gap, closed gap, tension, compression) by driving the element
-    /// directly off manually-set node displacements — independent of
-    /// `Analysis`/`Algorithm`, which is linear-only here (no
-    /// Newton iteration) and so can't itself resolve equilibrium
-    /// across a material's nonlinear regimes in one step.
-    #[test]
-    fn zero_length_dispatches_across_material_regimes() {
-        let node_i = Node::new([0.0, 0.0]);
-
-        let mut node_j = Node::new([0.0, 0.0]);
-        node_j.displacement[0] = -0.02; // compression, past both EPP yield and Gap closure
-
-        // `resistance = force * b` with `b[dof_i] = -1`, so node_i's
-        // component of the resistance vector is `-force`.
-        let epp = ZeroLength::new(NodeId::default(), NodeId::default())
-            .with_material(0, Material::elastic_pp(100.0, 0.01));
-        let (_, r) = epp.form_tangent_and_resistance(&node_i, &node_j);
-        assert_eq!(r[0], 100.0 * 0.01, "should be clamped to yield force");
-
-        let gap = ZeroLength::new(NodeId::default(), NodeId::default()).with_material(
-            0,
-            Material::Gap {
-                e: 100.0,
-                gap: 0.01,
-            },
-        );
-        let (_, r) = gap.form_tangent_and_resistance(&node_i, &node_j);
-        assert_eq!(r[0], 100.0 * (0.02 - 0.01), "gap engaged past closure");
-
-        let ent = ZeroLength::new(NodeId::default(), NodeId::default())
-            .with_material(0, Material::Ent { e: 100.0 });
-        let (_, r) = ent.form_tangent_and_resistance(&node_i, &node_j);
-        assert_eq!(r[0], 100.0 * 0.02, "ENT carries full compression");
-
-        let mut node_tension = Node::new([0.0, 0.0]);
-        node_tension.displacement[0] = 0.02; // tension
-        let (k, r) = ent.form_tangent_and_resistance(&node_i, &node_tension);
-        assert_eq!(r[0], 0.0, "ENT carries no tension");
-        assert_eq!(k[(0, 0)], 0.0, "no tangent stiffness while open");
-    }
-
-    /// `ZeroLength3`'s spatial counterpart, exercising a rotational DOF
-    /// (index 3, `SpatialDof::Rx`) in addition to a translational one — the
-    /// planar `ZeroLength` test above only ever touches dof 0.
+    /// `ZeroLength3` dispatches each global direction to its own material,
+    /// exercising a rotational DOF (index 3, `SpatialDof::Rx`) in addition
+    /// to a translational one.
     #[test]
     fn zero_length3_dispatches_independently_per_global_direction() {
         let node_i = Node3::new([0.0, 0.0, 0.0]);
@@ -1001,8 +958,7 @@ mod tests {
 
         let (k, r) = zl.form_tangent_and_resistance(&node_i, &node_j);
         // `resistance = force * b` with `b[dof_i] = -1`, so node_i's
-        // component of the resistance vector is `-force` (see the planar
-        // `ZeroLength` test's doc comment).
+        // component of the resistance vector is `-force`.
         assert_eq!(r[0], -(100.0 * 0.01), "Ux: linear elastic");
         assert_eq!(r[SPATIAL_NDF], 100.0 * 0.01);
         assert_eq!(

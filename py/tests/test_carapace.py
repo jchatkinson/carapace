@@ -80,7 +80,10 @@ def test_modal():
     m.geomTransf("Linear", 1)
     m.element("elasticBeamColumn", 1, 1, 2, 8000.0, 200000.0, 1e8, 1)
     (lam,) = m.eigen(1)
-    assert np.isfinite(lam) and lam > 0
+    # Lumped mass m = 1 in ux and uy only, so the rotation condenses out: the first mode is the
+    # cantilever's sway, lambda = (3 E I / L^3) / m = 3 * 2e5 * 1e8 / 3000^3 / 1 = 2222.2...
+    # (the axial mode, E A / L / m = 533333.3, is far above it).
+    assert lam == pytest.approx(3 * 200000.0 * 1e8 / 3000.0**3 / 1.0, rel=1e-9)
 
 
 def test_run_many_and_threads_do_not_change_results():

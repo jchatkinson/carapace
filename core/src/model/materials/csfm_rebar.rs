@@ -37,7 +37,7 @@ pub enum CsfmRebarRouting {
 /// `sigma_at_branch2_upper`/`eps_m_at_branch2_upper` are `None` when the
 /// nominal TCM branch-2 upper stress `fy + 2 * tau_b1 * sr / d` is at or
 /// past `ft` (branch 2 then runs all the way to rupture, with no branch 3).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CsfmRebarFields {
     pub es: f64,
     pub fy: f64,

@@ -185,33 +185,68 @@ fn composites_resolve_through_the_arena() {
     );
 }
 
-/// Steel02 and Concrete02 are probe-able now.
+/// Steel02 and Concrete02 probe on their closed-form monotonic envelopes.
+///
+/// Steel02 (`fy = 50`, `E0 = 1000`, `b = 0.01`, `R0 = 15`): on first loading from zero the
+/// Menegotto-Pinto curve is `sigma* = b eps* + (1 - b) eps* / (1 + eps*^R0)^(1/R0)` with
+/// `eps* = eps / eps_y`, `sigma* = sigma / fy`, `eps_y = fy / E0 = 0.05`. So at `eps = 0.001`
+/// (`eps* = 0.02`) the stress is `E0 eps = 1` (the curvature term is ~1e-26); at the yield strain
+/// it is `fy (b + (1 - b) / 2^(1/15)) ~ 47.76`; at `4 eps_y` it is within 1e-7 of the hardening
+/// asymptote `fy + b E0 (eps - eps_y) = 51.5`. A cyclic history to `+-2 eps_y` passes `fy` in
+/// tension, reverses into compression and stays bounded.
+///
+/// Concrete02 (`fc = -30`, `epsc0 = -0.002`, `ft = 3`, `Ets = 200`): the compression envelope is the
+/// Hognestad parabola `fc (2 eta - eta^2)`, `eta = eps / epsc0`, so `-22.5` at `-0.001` and the peak
+/// `fc = -30` at `epsc0`; tension cracks at `ft / Ec = 1e-4` (`Ec = 2 fc / epsc0 = 30000`) and
+/// softens linearly, `ft - Ets (eps - 1e-4) = 2.92` at `0.0005`.
 #[test]
 fn steel02_and_concrete02_probe() {
-    let mut p = probe(MaterialSpec::Steel02 {
-        fy: 50.0,
-        e0: 1000.0,
-        b: 0.01,
-        r0: 15.0,
-        cr1: 0.925,
-        cr2: 0.15,
-        a1: 0.0,
-        a2: 1.0,
-        a3: 0.0,
-        a4: 1.0,
-    });
-    assert!(run(&mut p, &[0.01, 0.0, -0.01])
-        .iter()
-        .all(|s| s.abs() <= 60.0));
-    let mut p = probe(MaterialSpec::Concrete02 {
-        fc: -30.0,
-        epsc0: -0.002,
-        fcu: -20.0,
-        epscu: -0.006,
-        rat: 0.1,
-        ft: 3.0,
-        ets: 200.0,
-    });
-    let r = run(&mut p, &[0.0005, -0.002]);
-    assert!(r[0] > 0.0 && r[1] < -20.0);
+    let steel = || {
+        probe(MaterialSpec::Steel02 {
+            fy: 50.0,
+            e0: 1000.0,
+            b: 0.01,
+            r0: 15.0,
+            cr1: 0.925,
+            cr2: 0.15,
+            a1: 0.0,
+            a2: 1.0,
+            a3: 0.0,
+            a4: 1.0,
+        })
+    };
+    let (fy, e0, b, r0) = (50.0_f64, 1000.0_f64, 0.01_f64, 15.0_f64);
+    let eps_y = fy / e0;
+    let menegotto_pinto = |eps: f64| {
+        let x = eps / eps_y;
+        fy * (b * x + (1.0 - b) * x / (1.0 + x.powf(r0)).powf(1.0 / r0))
+    };
+    let s = run(&mut steel(), &[0.001, eps_y, 4.0 * eps_y]);
+    assert!((s[0] - e0 * 0.001).abs() < 1e-9, "initial slope E0: {s:?}");
+    assert!(
+        (s[1] - menegotto_pinto(eps_y)).abs() < 1e-9 && (s[1] - 47.76).abs() < 0.01,
+        "stress at the yield strain: {s:?}"
+    );
+    assert!(
+        (s[2] - menegotto_pinto(4.0 * eps_y)).abs() < 1e-9
+            && (s[2] - (fy + b * e0 * 3.0 * eps_y)).abs() < 1e-6,
+        "hardening branch: {s:?}"
+    );
+    let cyclic = run(&mut steel(), &[0.1, 0.0, -0.1]);
+    assert!(cyclic[0] > fy && cyclic[2] < 0.0, "{cyclic:?}");
+    assert!(cyclic.iter().all(|s| s.abs() <= 60.0), "{cyclic:?}");
+
+    let concrete = || {
+        probe(MaterialSpec::Concrete02 {
+            fc: -30.0,
+            epsc0: -0.002,
+            fcu: -20.0,
+            epscu: -0.006,
+            rat: 0.1,
+            ft: 3.0,
+            ets: 200.0,
+        })
+    };
+    close(&run(&mut concrete(), &[-0.001, -0.002]), &[-22.5, -30.0]);
+    close(&run(&mut concrete(), &[0.0005]), &[2.92]);
 }

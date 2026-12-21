@@ -24,8 +24,12 @@ The `algorithm` field accepts configurable objects:
 | `{ kind: "newton", ... }` | Newton with configurable tangent and optional line search |
 | `{ kind: "krylovNewton", tangent, maxDimension }` | Newton with Krylov acceleration |
 
-Static stages continue to require `algorithm`. Transient stages may omit it,
-preserving the original linear Newmark solve. Both stage kinds accept an
+Static stages require `algorithm`. Transient stages may omit it; the default
+is `{ kind: "newton", tangent: "current" }`, as OpenSees' default algorithm.
+`linear` is one Newton iteration per step against the true residual, starting
+from the Newmark predictor (OpenSees' `Linear`): exact for a linear model, and
+for a nonlinear one the unbalance it leaves is not carried to the next step.
+Both stage kinds accept an
 optional `convergence` setting; the default is
 `{ kind: "normUnbalance", tol: 1e-6, maxIter: 20 }`.
 Linear solves ignore convergence settings. For nonlinear dynamic response,
@@ -43,6 +47,16 @@ Newton defaults to `"current"` when `tangent` is omitted. Krylov Newton
 requires an explicit tangent and a positive integer `maxDimension`; using
 `"reuseAtStepStart"` or `"initial"` trades factorization work for iteration.
 Stage transitions construct a new analysis, so tangent caches reset there.
+
+Krylov Newton follows OpenSees' `KrylovNewton` (`solveCurrentStep`/`leastSquares` in
+`KrylovNewton.cpp`): the subspace is built from the raw corrections `J^-1 R` solved against the stale
+tangent and the updates actually applied, each new update is `r_k + sum c_j (v_j - Av_j)` with `c` from
+the least-squares fit, the tangent is re-formed once more than `maxDimension` updates are stored (so
+`maxDimension + 1` iterations per factorization, with `maxDimension` capped at the number of equations),
+and the convergence test sees the raw correction. OpenSees' `algorithm KrylovNewton` (which forms the
+tangent at the start of each step and at each subspace restart) is therefore
+`{ kind: "krylovNewton", tangent: "reuseAtStepStart", maxDimension: 3 }`; with `"current"` the tangent is
+re-factored every iteration, which leaves nothing to accelerate (plain Newton).
 
 Newton's optional `lineSearch` is either
 `{ kind: "bisection", tol, maxIter, maxEta }` or
@@ -78,6 +92,12 @@ each takes a finite positive `tol` and positive integer `maxIter`. Transient
 the input format are `u32`. Absolute residual tolerances should account for
 the force scale and floating-point cancellation in the effective dynamic
 system. A tighter tolerance is not necessarily achievable for every model.
+
+`"normDispIncr"` needs no residual, so without a line search the iteration stops as soon as the
+increment passes (`||du|| <= tol`, the raw correction under transient `krylovNewton`), before the
+system is formed again at the accepted state: commit recomputes each element's state from the
+node displacements anyway. That saves one assembly per step (per load step in a static stage);
+the iteration count and the accepted state are the same as forming the system and then testing.
 
 `{ kind: "combined", forceTol, momentTol?, relativeTol?, displacementTol?,
 maxIter }` checks force equilibrium on every equation, and every configured

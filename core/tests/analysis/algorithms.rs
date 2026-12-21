@@ -144,10 +144,42 @@ fn tangent_strategy_reuse_at_step_start_refactors_once_per_step() {
 }
 
 /// `LineSearch` must not change the converged answer versus plain Newton —
-/// only how it gets there. Both variants checked against the same
-/// `Current`-tangent, no-line-search baseline.
+/// only how it gets there — and must not cost iterations here. The first
+/// Newton correction uses the elastic tangent (k_t + k_epp = 150), giving
+/// u = 5/150 ~ 0.033: past yield, but short of the answer u = 0.08. Plain
+/// Newton needs a second iteration with the plastic tangent. Iteration
+/// counts against OpenSees' own Bisection/RegulaFalsi are pinned by
+/// `line_search_matches_opensees_iterations_and_displacements`.
 #[test]
 fn line_search_converges_to_the_same_answer_as_plain_newton() {
+    let run = |line_search: Option<LineSearch>| {
+        let (domain, node_j) = epp_truss_domain();
+        let mut analysis = AnalysisBuilder::new()
+            .constraint_handler(ConstraintHandler::Plain)
+            .integrator(Integrator::LoadControl { increment: 5.0 })
+            .algorithm(Algorithm::Newton {
+                tangent: TangentStrategy::Current,
+                line_search,
+            })
+            .test(ConvergenceTest::NormUnbalance {
+                tol: TOL,
+                max_iter: 20,
+            })
+            .build(domain);
+        let result = analysis.step().expect("step should converge");
+        (
+            analysis.domain().node(node_j).displacement[0],
+            result.iterations,
+        )
+    };
+
+    let (u_plain, plain_iterations) = run(None);
+    assert!((u_plain - EXPECTED_U).abs() < TOL);
+    assert_eq!(
+        plain_iterations, 2,
+        "plain Newton: elastic-tangent iteration, then the plastic-tangent one"
+    );
+
     for line_search in [
         LineSearch::Bisection {
             tol: 1e-10,
@@ -160,27 +192,14 @@ fn line_search_converges_to_the_same_answer_as_plain_newton() {
             max_eta: 16.0,
         },
     ] {
-        let (domain, node_j) = epp_truss_domain();
-        let mut analysis = AnalysisBuilder::new()
-            .constraint_handler(ConstraintHandler::Plain)
-            .integrator(Integrator::LoadControl { increment: 5.0 })
-            .algorithm(Algorithm::Newton {
-                tangent: TangentStrategy::Current,
-                line_search: Some(line_search),
-            })
-            .test(ConvergenceTest::NormUnbalance {
-                tol: TOL,
-                max_iter: 20,
-            })
-            .build(domain);
-
-        analysis
-            .step()
-            .expect("line-search-assisted step should converge");
-        let u = analysis.domain().node(node_j).displacement[0];
+        let (u, iterations) = run(Some(line_search));
         assert!(
             (u - EXPECTED_U).abs() < TOL,
             "{line_search:?} gave u={u}, expected {EXPECTED_U}"
+        );
+        assert!(
+            iterations <= plain_iterations,
+            "{line_search:?} took {iterations} iterations, plain Newton {plain_iterations}"
         );
     }
 }

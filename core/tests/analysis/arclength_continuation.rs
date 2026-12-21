@@ -777,10 +777,9 @@ fn auto_scale_derives_the_hand_computed_scale_and_reproduces_the_path() {
         }
         (path, scale)
     };
-    let (explicit_path, explicit_scale) = run(explicit(0.01, 10.0));
+    let (explicit_path, _) = run(explicit(0.01, 10.0));
     let (auto_path, auto_scale) = run(ArcScales::Auto { load: 10.0 });
     // K v = p with K = 1000: u* = 10 * 1/1000 = 0.01.
-    assert_eq!(explicit_scale, 0.01);
     assert!((auto_scale - 0.01).abs() < 1e-15);
     for ((u_e, l_e), (u_a, l_a)) in explicit_path.iter().zip(&auto_path) {
         assert!((u_e - u_a).abs() < 1e-12 && (l_e - l_a).abs() < 1e-9);

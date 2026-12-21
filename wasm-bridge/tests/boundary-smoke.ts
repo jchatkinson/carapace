@@ -90,7 +90,7 @@ function yieldingInput(ndm: number, transient: boolean, algorithm?: AlgorithmSpe
     stages: [transient ? {
       kind: "transient", id: "yield", steps: 1, dt: 0.1,
       damping: { alphaM: 0, betaK: 0 }, groundMotions: [],
-      // Omit both fields to check the default linear transient solver.
+      // Omit both fields to check the default transient algorithm (Newton, as OpenSees).
       ...(algorithm === undefined ? {} : { algorithm, convergence }),
     } : {
       kind: "static", id: "yield", steps: 1,
@@ -116,7 +116,8 @@ for (const ndm of [2, 3]) {
       try {
         const result = session.advance(1);
         assert(result.done && result.error === undefined, `solver failed: ${JSON.stringify(algorithm)}`);
-        const linear = algorithm === undefined || algorithm.kind === "linear";
+        // Static stages here default to `linear`; a transient stage without `algorithm` is Newton.
+        const linear = algorithm === undefined ? !transient : algorithm.kind === "linear";
         const expected = transient ? (linear ? 1000 / 550 : 999 / 450) : (linear ? 5 / 150 : 4 / 50);
         assert(Math.abs(recorderBatches(result)[0].samples[0][1] - expected) < 1e-8, "nonlinear equilibrium");
       } finally { session.free(); }
