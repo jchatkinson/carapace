@@ -94,9 +94,15 @@ pub fn decode(input: CarapaceInputV1) -> Result<Session, DecodeError> {
             }
         }
     }
-    match input.header.ndm {
+    let facts = super::preflight::WireFacts::of(&input);
+    let mut session = match input.header.ndm {
         2 => elements_2d::decode(input).map(Session::D2),
         3 => elements_3d::decode(input).map(Session::D3),
         got => Err(DecodeError::UnsupportedNdm { got }),
+    }?;
+    match &mut session {
+        Session::D2(s) => s.run_preflight(&facts),
+        Session::D3(s) => s.run_preflight(&facts),
     }
+    Ok(session)
 }

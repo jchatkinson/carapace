@@ -13,7 +13,7 @@ use carapace_input::input_v1::{decode, CarapaceInputV1, DecodeError};
 /// The step-response SDOF of `stages.rs` (m = 1, k = 100, a load of 10 from rest) at dt = 0.1, under
 /// `normDispIncr` (tol 0.02) with one Newton iteration: a step converges only if the mass moves less than
 /// 0.02 in it, which dt = 0.1 does not allow once it is moving (up to 0.1 per step).
-fn coarse_step_response(recovery: Option<RecoverySpec>) -> CarapaceInputV1 {
+pub(crate) fn coarse_step_response(recovery: Option<RecoverySpec>) -> CarapaceInputV1 {
     let mut input = empty_input(2);
     input.nodes = NodeTable {
         coords: vec![0.0, 0.0, 1.0, 0.0],
@@ -66,10 +66,11 @@ fn coarse_step_response(recovery: Option<RecoverySpec>) -> CarapaceInputV1 {
     input
 }
 
-fn halving(max_halvings: u32) -> RecoverySpec {
+pub(crate) fn halving(max_halvings: u32) -> RecoverySpec {
     RecoverySpec {
         attempts: vec![],
         max_halvings,
+        max_failed_attempts: None,
     }
 }
 
@@ -82,12 +83,24 @@ fn recovery_wire_format() {
             max_iter: 10,
         }],
         max_halvings: 4,
+        max_failed_attempts: None,
     };
     let value = json!({
         "attempts": [{ "algorithm": { "kind": "newton", "tangent": "current" }, "maxIter": 10 }],
         "maxHalvings": 4
     });
     assert_eq!(from_value::<RecoverySpec>(value.clone()).unwrap(), spec);
+    let capped = json!({ "attempts": [], "maxHalvings": 2, "maxFailedAttempts": 30 });
+    assert_eq!(
+        from_value::<RecoverySpec>(capped.clone())
+            .unwrap()
+            .max_failed_attempts,
+        Some(30)
+    );
+    assert_eq!(
+        to_value(from_value::<RecoverySpec>(capped.clone()).unwrap()).unwrap(),
+        capped
+    );
     assert_eq!(
         from_value::<RecoverySpec>(to_value(&spec).unwrap()).unwrap(),
         spec
@@ -123,6 +136,13 @@ fn invalid_recovery_is_rejected() {
             "recovery.attempts.maxIter",
         ),
         (halving(21), "recovery.maxHalvings"),
+        (
+            RecoverySpec {
+                max_failed_attempts: Some(0),
+                ..halving(1)
+            },
+            "recovery.maxFailedAttempts",
+        ),
     ] {
         assert_eq!(
             decode(coarse_step_response(Some(recovery))).err(),
@@ -136,26 +156,45 @@ fn invalid_recovery_is_rejected() {
 }
 
 /// Without recovery the run fails at the first step that moves too far; with three halvings it runs
-/// through, and each step that needed them says how (the pieces add up to the step, all at least dt / 8).
+/// through, and each step taken in pieces says how (the pieces add up to the step, all at least dt / 8).
 #[test]
 fn recovery_gets_a_run_through_and_reports_it_per_step() {
     let mut failing = decode(coarse_step_response(None)).unwrap();
     let outcome = failing.advance(20);
     assert!(outcome.error.is_some(), "{outcome:?}");
 
+    // A recovering step returns between its attempts, saying where it stands; the steps arrive over several calls.
     let mut session = decode(coarse_step_response(Some(halving(3)))).unwrap();
-    let outcome = session.advance(20);
-    assert!(
-        outcome.done && outcome.error.is_none(),
-        "unexpected outcome: {outcome:?}"
-    );
-    assert_eq!(outcome.step_diagnostics.len(), 20);
+    let (mut steps, mut attempts, mut in_step_seen) = (Vec::new(), Vec::new(), 0);
+    loop {
+        let outcome = session.advance(20);
+        assert!(outcome.error.is_none(), "unexpected outcome: {outcome:?}");
+        steps.extend(outcome.step_diagnostics);
+        attempts.extend(outcome.attempts);
+        if let Some(at) = &outcome.in_step {
+            in_step_seen += 1;
+            assert!(at.failed_attempts > 0 || at.fraction > 0.0, "{at:?}");
+            assert_eq!(at.stage_step as usize, steps.len() + 1);
+        }
+        if outcome.done {
+            break;
+        }
+    }
+    assert!(in_step_seen > 0);
+    assert_eq!(steps.len(), 20);
+    let failed: Vec<_> = attempts.iter().filter(|a| !a.converged).collect();
+    assert!(!failed.is_empty());
+    assert!(failed
+        .iter()
+        .all(|a| a.verdict.is_some() && !a.record.is_empty()));
+    let outcome_steps = steps;
     let mut recovered = 0;
-    for (i, d) in outcome.step_diagnostics.iter().enumerate() {
+    for (i, d) in outcome_steps.iter().enumerate() {
         assert!((d.progress - 0.1 * (i + 1) as f64).abs() < 1e-12, "{d:?}");
         if let Some(r) = d.recovery {
             recovered += 1;
-            assert!(r.pieces >= 2 && r.failed_attempts >= 1, "{d:?}");
+            // A step that went on in the previous step's pieces may have failed nothing.
+            assert!(r.pieces >= 2, "{d:?}");
             assert!(r.smallest_dt >= 0.1 / 8.0 - 1e-15, "{d:?}");
             assert_eq!(d.retries(), r.failed_attempts);
         }

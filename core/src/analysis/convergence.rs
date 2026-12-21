@@ -241,6 +241,11 @@ impl ForceTolerance {
         }
     }
 
+    /// `|r_i| / threshold_i` for every equation (convergence diagnostics' hot equations).
+    pub(crate) fn scale(&self, residual: &DVector<f64>) -> DVector<f64> {
+        residual.zip_map(&self.thresholds, |r, t| r.abs() / t)
+    }
+
     /// `max_i |r_i| / threshold_i`.
     pub(crate) fn scaled_max(&self, residual: &DVector<f64>) -> f64 {
         residual

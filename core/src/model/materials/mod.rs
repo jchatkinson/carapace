@@ -507,6 +507,25 @@ impl Material {
         next
     }
 
+    /// Whether the material can leave its initial stiffness (every kind but `Elastic`): convergence diagnostics probe
+    /// only elements with such materials.
+    pub fn is_nonlinear(&self) -> bool {
+        !matches!(self, Material::Elastic { .. })
+    }
+
+    /// The tangent ratio (tangent over initial) the next outward step from `strain` sees, `None` for an elastic
+    /// material or one with no initial stiffness. Taken just beyond `strain` (`probe_strain`): at a committed state on
+    /// the yield surface the tangent at the point itself is still the elastic one.
+    pub fn tangent_ratio(&self, strain: f64) -> Option<f64> {
+        if !self.is_nonlinear() {
+            return None;
+        }
+        crate::analysis::ElementProbe::ratio(
+            self.trial_stress_tangent(probe_strain(strain)).1,
+            self.initial_tangent(),
+        )
+    }
+
     /// The tangent modulus at zero history — OpenSees' `getInitialTangent`.
     /// Only needed by `MinMax` (for its post-failure tangent) and the
     /// composites (to propagate it to a wrapping `MinMax`).
@@ -619,4 +638,10 @@ impl Material {
             }
         }
     }
+}
+
+/// The strain convergence diagnostics probe a material at: a hair beyond `strain`, away from zero.
+pub(crate) fn probe_strain(strain: f64) -> f64 {
+    let step = (strain.abs() * 1e-6).max(1e-12);
+    strain + step.copysign(if strain == 0.0 { 1.0 } else { strain })
 }

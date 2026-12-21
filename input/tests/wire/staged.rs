@@ -22,7 +22,7 @@ fn stat(id: &str, hold: Vec<u32>) -> StageSpec {
     }
 }
 
-fn model(ndm: u8) -> carapace_input::input_v1::CarapaceInputV1 {
+pub(crate) fn model(ndm: u8) -> carapace_input::input_v1::CarapaceInputV1 {
     let mut input = empty_input(ndm);
     input.nodes = NodeTable {
         coords: vec![0., 0., 0., 5., 0., 0., 10., 0., 0.],

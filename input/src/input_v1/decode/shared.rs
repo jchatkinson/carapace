@@ -1232,6 +1232,35 @@ where
                             "elementKind names the table of table: elements, and only of it",
                         ));
                     }
+                    if quantity == BulkQuantity::Nonlinearity {
+                        let kind = match (table, element_kind) {
+                            (BulkTable::Elements, Some(kind)) => kind,
+                            (BulkTable::ZeroLengths, None) => ElementKind::ZeroLength,
+                            _ => {
+                                return Err(not_applicable(
+                                    "nonlinearity belongs to the elements and zeroLengths tables",
+                                ))
+                            }
+                        };
+                        let ids = pick_rows(elements.all(kind, ndm)?, rows)
+                            .ok_or(not_applicable("a row is past the end of the table"))?;
+                        if ids.is_empty() {
+                            return Err(not_applicable("the table is empty"));
+                        }
+                        bulks.push(ResolvedBulk {
+                            recorder_index: index,
+                            elements: ids,
+                            nodes: Vec::new(),
+                            points: 1,
+                            components: 2,
+                            quantity,
+                            source: BulkSource::Nonlinearity,
+                            emitted: 0,
+                        });
+                        return Ok(ResolvedRecorder::Bulk {
+                            bulk: bulks.len() as u32 - 1,
+                        });
+                    }
                     if quantity == BulkQuantity::Joists {
                         if table != BulkTable::Elements || element_kind != Some(ElementKind::JoistFloor) {
                             return Err(not_applicable(
@@ -1481,6 +1510,7 @@ where
         bulks,
         elements.locations(),
         input.header.record_initial,
+        input.header.diagnostics.unwrap_or_default(),
     ))
 }
 

@@ -39,6 +39,23 @@ pub const STEP_RECORDED: u32 = 1;
 pub const STEP_CUTBACK: u32 = 2;
 /// The sample `header.recordInitial` adds at a stage's start (no step taken).
 pub const STEP_INITIAL: u32 = 4;
+/// Bits 8–10: the verdict on the step's last failed attempt (`VerdictDetail::code`; 0 when none failed).
+pub const STEP_VERDICT_SHIFT: u32 = 8;
+pub const STEP_VERDICT_MASK: u32 = 0x7 << STEP_VERDICT_SHIFT;
+/// The step went on in the previous step's recovery pieces, without a whole-step attempt.
+pub const STEP_CARRIED: u32 = 1 << 11;
+
+/// Packs a recovered step's `recoveryDetail` (the `u16` at offset 26 of its `steps.dat` record): bits 0–4 the deepest
+/// halving, 5–9 the halving it ended at (carried into the next step), 10–15 the rung of the attempt that converged last.
+pub fn pack_recovery_detail(deepest: u32, end: u32, rung: u32) -> u16 {
+    (deepest.min(31) | end.min(31) << 5 | rung.min(63) << 10) as u16
+}
+
+/// `(deepest halving, end halving, converged rung)` of a `recoveryDetail`.
+pub fn unpack_recovery_detail(detail: u16) -> (u32, u32, u32) {
+    let d = u32::from(detail);
+    (d & 31, (d >> 5) & 31, d >> 10)
+}
 
 /// The files of a store, by role. Their names are [`StoreFile::name`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -51,10 +68,14 @@ pub enum StoreFile {
     TilesIdx,
     Summary,
     Modal,
+    /// One JSON line per failed transient attempt (`AttemptDetail` plus `stage`); absent on a clean run.
+    Attempts,
+    /// At `high` diagnostics, one JSON line per transient step (`StepEventDetail` plus `stage`).
+    Events,
 }
 
 impl StoreFile {
-    pub const ALL: [StoreFile; 8] = [
+    pub const ALL: [StoreFile; 10] = [
         StoreFile::Manifest,
         StoreFile::Steps,
         StoreFile::Frames,
@@ -63,6 +84,8 @@ impl StoreFile {
         StoreFile::TilesIdx,
         StoreFile::Summary,
         StoreFile::Modal,
+        StoreFile::Attempts,
+        StoreFile::Events,
     ];
 
     pub fn name(self) -> &'static str {
@@ -75,6 +98,8 @@ impl StoreFile {
             StoreFile::TilesIdx => "tiles.idx",
             StoreFile::Summary => "summary.dat",
             StoreFile::Modal => "modal.json",
+            StoreFile::Attempts => "attempts.jsonl",
+            StoreFile::Events => "events.jsonl",
         }
     }
 
@@ -170,6 +195,44 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<serde_json::Value>,
     pub modal: bool,
+    /// The run's diagnostics level (`normal` or `high`); absent in stores written before diagnostics existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<String>,
+    /// Per transient stage that made any attempt: how recovery went and what each algorithm cost.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub convergence: Vec<StageConvergence>,
+    /// Nodes that join the model at an `installStaged` stage (`ModelOutput::install_state`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub install_state: Vec<crate::input_v1::model_output::InstallState>,
+    /// The pre-flight warnings (`ModelOutput::warnings`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<crate::input_v1::model_output::PreflightWarning>,
+}
+
+/// A transient stage's convergence totals (`Manifest::convergence`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StageConvergence {
+    pub stage: u32,
+    /// Steps recovery took (failed at first, or went on in pieces).
+    pub recovered_steps: u32,
+    pub failed_attempts: u32,
+    pub deepest_halving: u32,
+    /// Recovered steps by the verdict on their last failed attempt: diverging, oscillating, stalling, slow, singular.
+    pub verdicts: [u32; 5],
+    /// Per algorithm (wire name), in first-use order.
+    pub algorithms: Vec<AlgorithmCostEntry>,
+}
+
+/// What one algorithm cost over a stage.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlgorithmCostEntry {
+    pub algorithm: String,
+    pub attempts: u32,
+    pub converged: u32,
+    pub seconds_converged: f64,
+    pub seconds_failed: f64,
 }
 
 impl Manifest {

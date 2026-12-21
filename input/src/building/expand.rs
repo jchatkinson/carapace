@@ -712,6 +712,7 @@ pub fn expand(spec: &BuildingSpec, options: &ExpandOptions) -> Result<Expansion,
             ndm: 3,
             engine_version: env!("CARGO_PKG_VERSION").into(),
             record_initial: false,
+            diagnostics: None,
         },
         nodes: NodeTable {
             coords: g.coords.iter().flatten().copied().collect(),

@@ -542,6 +542,16 @@ impl ForceBeamColumn {
             .collect()
     }
 
+    /// The smallest fiber tangent ratio at the committed section deformations (diagnostics: the element's own
+    /// iterations are internal, so its trial state is not kept between them).
+    pub fn min_tangent_ratio(&self) -> Option<f64> {
+        self.e_commit
+            .iter()
+            .zip(&self.sections)
+            .filter_map(|(&(eps0, kappa), section)| section.min_tangent_ratio(eps0, kappa))
+            .reduce(f64::min)
+    }
+
     pub(super) fn form_mass(&self, node_i: &Node, node_j: &Node) -> SVector<f64, 6> {
         let (length, _cx, _cy) = self.geometry(node_i, node_j);
         let total_area = self.sections[0].total_area();
@@ -968,6 +978,17 @@ impl ForceBeamColumn3 {
                 section.fiber_responses(eps0, kappa_z, kappa_y)
             })
             .collect()
+    }
+
+    /// See `ForceBeamColumn::min_tangent_ratio`.
+    pub fn min_tangent_ratio(&self) -> Option<f64> {
+        self.e_commit
+            .iter()
+            .zip(&self.sections)
+            .filter_map(|(&(eps0, kappa_z, kappa_y), section)| {
+                section.min_tangent_ratio(eps0, kappa_z, kappa_y)
+            })
+            .reduce(f64::min)
     }
 
     pub(super) fn form_mass(&self, node_i: &Node3, node_j: &Node3) -> SpatialElementVector {

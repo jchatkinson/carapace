@@ -4,6 +4,7 @@ use nalgebra::DVector;
 use crate::model::{Domain, ElementOps, SparseMatrix};
 
 use super::convergence::{ForceTolerance, IterationContext};
+use super::diagnostics::{IterationLog, IterationRecord};
 use super::{
     Algorithm, AnalysisError, ConvergenceTest, KrylovAccelerator, SparseFactorization,
     SparseSolver, TangentStrategy,
@@ -68,6 +69,8 @@ pub(crate) struct IterationOutcome {
 /// `krylov_tests_raw`: under `KrylovNewton`, test the raw correction `J^-1 R` (`TransientAnalysis`, as
 /// OpenSees' `Newmark`) instead of the applied increment (`Analysis`, as OpenSees' `LoadControl` and
 /// `DisplacementControl`, whose `update` stores the increment it applied for the test).
+/// `log` receives one `IterationRecord` per iteration (and at `High`, the last corrections and residuals, element probes
+/// and the time split); it is cleared by the caller.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn iterate_to_equilibrium<const NDIM: usize, const NDOF: usize, NId, E>(
     step: usize,
@@ -89,6 +92,7 @@ pub(crate) fn iterate_to_equilibrium<const NDIM: usize, const NDOF: usize, NId, 
     mut after_increment: impl FnMut(&mut Domain<NDIM, NDOF, NId, E>),
     force_tolerance: Option<&ForceTolerance>,
     krylov_tests_raw: bool,
+    log: &mut IterationLog<E::Id>,
 ) -> Result<(IterationOutcome, f64), AnalysisError>
 where
     NId: NodeKey,
@@ -127,8 +131,24 @@ where
     // line-search rescaling), and that same assembly is reused as the
     // next iteration's system. The predictor itself is checked first by
     // the force-based tests, so an already-balanced state costs no solve.
+    let high = log.high();
+    let clock = log.diagnostics;
+    let mut timed_form =
+        |domain: &Domain<NDIM, NDOF, NId, E>, scalar: f64, log: &mut IterationLog<E::Id>| {
+            let t0 = if high { clock.now() } else { 0.0 };
+            let system = form_system(domain, scalar);
+            if high {
+                log.cost.assembly += clock.now() - t0;
+                if !log.probes.is_empty() {
+                    let ids: Vec<E::Id> = log.probes.iter().map(|p| p.element).collect();
+                    let probes = domain.probe_elements(&ids);
+                    log.observe_probes(&probes);
+                }
+            }
+            system
+        };
     after_increment(domain);
-    let (mut k, mut residual) = form_system(domain, scalar);
+    let (mut k, mut residual) = timed_form(domain, scalar, log);
     if test.accepts_predictor() {
         let zero = DVector::zeros(residual.len());
         converged = test.check(&IterationContext {
@@ -146,7 +166,12 @@ where
                 .as_ref()
                 .is_some_and(KrylovAccelerator::should_refactor);
         if force_refactor {
-            *cached_factorization = Some(solver.factor(&k)?);
+            let t0 = if high { clock.now() } else { 0.0 };
+            let factored = solver.factor(&k).inspect_err(|_| log.singular = true)?;
+            if high {
+                log.cost.factorization += clock.now() - t0;
+            }
+            *cached_factorization = Some(factored);
             outcome.factorizations += 1;
             if let Some(dim) = krylov_max_dimension {
                 krylov = Some(KrylovAccelerator::new(dim));
@@ -155,7 +180,11 @@ where
         let factorization = cached_factorization
             .as_ref()
             .expect("just factored or already cached above");
+        let t0 = if high { clock.now() } else { 0.0 };
         let du_raw = factorization.solve(&residual);
+        if high {
+            log.cost.solve += clock.now() - t0;
+        }
 
         // KrylovNewton applies the accelerated update. Which increment the test sees follows OpenSees: its
         // static integrators write the applied (accelerated, corrected) increment back as the system's
@@ -179,6 +208,7 @@ where
         // would hand a non-finite strain to the material laws (which assume a finite one), so it is a
         // failed step here, before the state is touched, and `test.check` never gets to see it.
         if !delta_scalar.is_finite() || !du.iter().all(|value| value.is_finite()) {
+            log.singular = true;
             return Err(AnalysisError::FailedToConverge { step });
         }
         scalar += delta_scalar;
@@ -190,17 +220,45 @@ where
         iteration += 1;
         // A test on the increment alone needs no residual: stop before reassembling (the caller commits
         // from the node state, which recomputes every element's state anyway).
-        if line_search.is_none() && test.passes_on_increment(raw_for_test.as_ref().unwrap_or(&du)) {
+        let tested = raw_for_test.as_ref().unwrap_or(&du);
+        if line_search.is_none() && test.passes_on_increment(tested) {
+            log.records.push(IterationRecord {
+                du: tested.norm(),
+                residual: f64::NAN,
+                eta: 1.0,
+                factored: force_refactor,
+            });
             converged = true;
             break;
         }
-        (k, residual) = form_system(domain, scalar);
+        (k, residual) = timed_form(domain, scalar, log);
 
-        if test.check(&IterationContext {
+        let passed = test.check(&IterationContext {
             residual: &residual,
-            du: raw_for_test.as_ref().unwrap_or(&du),
+            du: tested,
             force_tolerance,
-        }) {
+        });
+        if line_search.is_none() {
+            log.records.push(IterationRecord {
+                du: tested.norm(),
+                residual: residual.norm(),
+                eta: 1.0,
+                factored: force_refactor,
+            });
+            if high && !passed {
+                let scaled = force_tolerance.map_or_else(|| residual.abs(), |t| t.scale(&residual));
+                log.keep_vectors(tested, &scaled);
+            }
+        }
+        if passed {
+            if line_search.is_some() {
+                log.records.push(IterationRecord {
+                    du: tested.norm(),
+                    residual: residual.norm(),
+                    eta: 1.0,
+                    factored: force_refactor,
+                });
+            }
             converged = true;
             break;
         }
@@ -215,7 +273,7 @@ where
                 domain.apply_displacement_increment(&delta);
                 after_increment(domain);
                 applied_eta = eta;
-                let system = form_system(domain, scalar);
+                let system = timed_form(domain, scalar, log);
                 let s = du.dot(&system.1);
                 last = Some(system);
                 s
@@ -230,9 +288,15 @@ where
                 let delta = (eta - applied_eta) * &du;
                 domain.apply_displacement_increment(&delta);
                 after_increment(domain);
-                (k, residual) = form_system(domain, scalar);
+                (k, residual) = timed_form(domain, scalar, log);
             }
             let final_du = eta * &du;
+            log.records.push(IterationRecord {
+                du: final_du.norm(),
+                residual: residual.norm(),
+                eta,
+                factored: force_refactor,
+            });
             if test.check(&IterationContext {
                 residual: &residual,
                 du: &final_du,
@@ -240,6 +304,10 @@ where
             }) {
                 converged = true;
                 break;
+            }
+            if high {
+                let scaled = force_tolerance.map_or_else(|| residual.abs(), |t| t.scale(&residual));
+                log.keep_vectors(&final_du, &scaled);
             }
         }
     }

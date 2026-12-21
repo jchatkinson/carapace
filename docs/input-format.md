@@ -113,6 +113,7 @@ Only `header` is required.
 | `ndm` | `number` | `2` or `3`; anything else is `unsupportedNdm`. |
 | `engineVersion` | `string` | `carapace-core` version, recorded for provenance. |
 | `recordInitial` | `boolean?` | See the analysis sequence. |
+| `diagnostics` | `"normal" \| "high"?` | Convergence diagnostics (default `normal`); see *Convergence diagnostics* below. Native: `carapace run --diagnostics high` overrides it. |
 
 ## Nodes
 
@@ -513,7 +514,7 @@ Stages run in order.
 | `reset` | `id` |
 | `installSheathing` | `id` |
 | `installStaged` | `id` |
-| `transient` | `id`, `steps`, `dt`, `damping: { alphaM, betaK, betaKComm?, betaKInit?, modalAnchors? }`, `groundMotions: GroundMotionSpec[]`, `algorithm?` (default `{ kind: "newton", tangent: "current" }`), `initialAcceleration?: "committed" \| "equilibrium"`, `convergence?`, `recovery?: { attempts: { algorithm: AlgorithmSpec, maxIter }[], maxHalvings }` |
+| `transient` | `id`, `steps`, `dt`, `damping: { alphaM, betaK, betaKComm?, betaKInit?, modalAnchors? }`, `groundMotions: GroundMotionSpec[]`, `algorithm?` (default `{ kind: "newton", tangent: "current" }`), `initialAcceleration?: "committed" \| "equilibrium"`, `convergence?`, `recovery?: { attempts: { algorithm: AlgorithmSpec, maxIter }[], maxHalvings, maxFailedAttempts? }` |
 
 `damping` is OpenSees' `rayleigh alphaM betaK betaKinit betaKcomm`:
 `C = alphaM*M + betaK*K_t + betaKComm*K_c`. `K_t` is the current (trial) tangent and `K_c` the tangent
@@ -534,11 +535,16 @@ solves `M a0 = F(0) - R(u0) - C v0` instead, for a load that is suddenly applied
 does. The step is restored and retried at the same `dt` with each of `attempts` in turn: its `algorithm` (not
 `linear`) allowed its `maxIter` iterations, with the stage's test type and tolerance. A full Newton attempt
 converges in a few iterations or not at all, so a small `maxIter` keeps a failing one cheap on a large model.
-If all of them fail, the step is halved:
-each half is a Newmark step of its own, committed when it converges (as `analyze(1, dt/2)` would be), and a
-half that fails gets the same ladder, down to `dt / 2^maxHalvings` (`maxHalvings` at most 20). Only the full
-step is recorded, at its time on the stage's grid. If the smallest pieces fail too, the stage fails with
-`failedToConverge`, with the model at the last converged piece. A retry factors its own tangent, so an
+If all of them fail, the step is taken in pieces, starting at `dt / 2`: each piece is a Newmark step of its
+own, committed when it converges (as `analyze(1, h)` would be) after the same ladder. A piece that fails halves
+the piece size, down to `dt / 2^maxHalvings` (`maxHalvings` at most 20); two converged pieces in a row double it
+again (up to `dt / 2`, and only where the larger piece starts on its own grid), so the rest of the step goes on at
+the size that worked instead of starting over. The next steps go on at the size the last one ended with, without
+trying the whole step, and grow the same way (back to whole steps after two converged `dt / 2` pieces), so a hard
+stretch of the record does not pay for the failing sizes on every step. Pieces are exact powers of two of `dt` and tile it. Only the full
+step is recorded, at its time on the stage's grid. `maxFailedAttempts` (optional, at least 1) caps the failed
+attempts one step may spend, its first included (a step that goes on in pieces starts at none), so a hopeless step fails in bounded time. If the smallest pieces
+fail, or the cap is reached, the stage fails with `failedToConverge`, with the model at the last converged piece. A retry factors its own tangent, so an
 `initial` tangent is formed again for it at the state it starts from. Without `recovery` the stage fails at
 the step.
 
@@ -672,6 +678,7 @@ whole-model output the `bulk` recorders below are cheaper.
 | `fiber` | `elementKind`, `elementIndex`, `point`, `fiber`, `quantity: "strain" \| "stress"` |
 | `gaussPoint` | `elementKind` (`tri3`/`quad4`), `elementIndex`, `point` (`tri3`: 0; `quad4`: 0..4 in node order of the 2x2 rule), `quantity: "strain" \| "stress" \| "principalStrain" \| "principalStress" \| "kc2"`, `component` (0..3 = x, y, xy; engineering shear for strain). The enhanced quad reports the recovered values including the internal modes. Static and transient stages only. For `principalStrain`/`principalStress`, components `0, 1, 2` are `eps_1 >= eps_2` (`sigma_1 >= sigma_2`) and `theta`, the counter-clockwise angle in radians from global x to the first principal direction; a shell records nothing for them. `kc2` has one component (`0`) and needs a `csfmConcrete` point (`recorderNotApplicable` otherwise). `elementKind: "embeddedBar"` addresses a segment by its flat index and reports axial strain/stress in component 0. |
 | `embeddedBar` | `bar`, `segment`, `quantity: "axialForce" \| "strain" \| "stress" \| "ruptured"` (`axialForce = stress * area`, tension positive; `ruptured` is 1 past the rupture strain, else 0). Static and transient stages only. `table: "elements", elementKind: "joistFloor", quantity: "joists"` records, per joist piece in the order `joistFloorFraming` lists them, `[maxMoment, minMoment, maxShear, maxDeflection]` (moments sagging positive, deflection downward relative to the supports), then `[moment, shear, q]` for each of its segments in the order of the pieces' chains and stations: the moment and shear just right of the segment's start and its downward load per length, so the moment along it is `moment + shear·x − q x²/2` and the shear `shear − q x`. The segment values are linear in the loads, so rows superpose (the piece extremes do not); `Σ (4 + 3·segments)` components; record one floor per recorder unless they have as many. |
+| `bulk` (`nonlinearity`) | `table: "elements"` (any `elementKind`) or `"zeroLengths"`, `quantity: "nonlinearity"`: per element `[tangentRatio, regime]` (see *Convergence diagnostics*), `NaN` for an element with nothing nonlinear. |
 | `bulk` | `table: "triangles" \| "quads" \| "embeddedBars" \| "nodes"`, `quantity: "strain" \| "stress" \| "principalStrain" \| "principalStress" \| "kc2" \| "axialForce" \| "ruptured" \| "displacement" \| "reaction"`. Records every element and Gauss point of the table at every accepted step as flat arrays, in `StepOutcome.bulkBatches` instead of `recorderSamples` (`recorderSamples` has no batch for this recorder). `axialForce`/`ruptured` belong to `embeddedBars` (`strain`/`stress` work on all three element tables, one value per segment); principal values and `kc2` belong to the continuum tables, and `kc2` needs every point to be `csfmConcrete`. `nodes` takes `displacement` or `reaction` only (and they take only `nodes`): every node in input node-table order, one point, `ndf` components (`ux, uy, rz` in 2D; the six DOFs in 3D), a fixed DOF reporting its prescribed displacement (`0` at a support), and a free DOF's reaction being only the convergence residual. A reaction frame costs one pass over the model, not one per DOF; in a `transient` stage it includes the ground-motion inertial load, as the scalar `reaction` recorder does. Bulk and scalar recorders of the same quantity record identical values. `table: "elements", elementKind: "studWall", quantity: "memberForce"` records each wall's framing members (`StudWallResponse`): the counts `[studs, jacks, cripples]`, then `[x, bottom, top]` per full-height stud, jack and cripple (tension positive; a jack's or cripple's two ends are its one force), then the count of header points and `[x, shear, moment]` at each (both ends of every header segment between the opening's edges and its cripples, in `x` order per opening; moment positive sagging), `4 + 3·(members + header points)` components; every row must have as many members, so record one wall per recorder. Static and transient stages only. |
 
 ## Results: `StepOutcome`
@@ -689,6 +696,9 @@ Returned by `advance`:
 | `recorderSamples` | `RecorderSamples`: the scalar recorders' samples produced by this call, packed. |
 | `bulkBatches` | `BulkBatch[]`: this call's `bulk` recorder output. |
 | `stepDiagnostics` | `StepDiagnostic[]`: the solver work of each `static` or `transient` step this call took (see below). |
+| `attempts` | `AttemptDetail[]`: every attempt at a `transient` step this call made (see *Convergence diagnostics*). |
+| `inStep` | `InStepDetail \| undefined`: the `transient` step under way when the call returned between the attempts of its recovery. |
+| `events` | `StepEventDetail[]`: at `diagnostics: "high"`, one per `transient` step this call took. |
 | `limitHistory` | `LimitSample[]`: the controlling CSFM material-limit utilization at each sample (see below). |
 
 `RecorderSamples`: `{ stageIndex, recorderIndex: Uint32Array, firstSample: Uint32Array, offsets: Uint32Array,
@@ -725,7 +735,7 @@ report checks crushing at `|eps_cu2| = 0.0035` and rupture only; the other two a
 `modelOutput()`). The list is empty for a model with no `csfmConcrete` or `csfmRebar`, and for
 `transient` and `modal` stages.
 
-`StepDiagnostic`: `{ progress, iterations, factorizations, cutback?, recovery? }` for each step a `static` or `transient` stage took in
+`StepDiagnostic`: `{ progress, iterations, factorizations, cutback?, recovery?, seconds }` for each step a `static` or `transient` stage took in
 the call, in order, so entry `k` belongs with frame `k` of every `bulkBatches` entry and with `limitHistory[k]`
 (`header.recordInitial`'s initial sample has a frame and a limit entry but no step, so it shifts them by one).
 `progress` is the load factor (`transient`: the time) the step ended at; `iterations` the Newton iterations (corrector solves under arc
@@ -733,10 +743,66 @@ length) of the accepted attempt; `factorizations` the tangent factorizations ove
 included. Under `loadControlCutbacks`, `cutback` is `{ nominalIncrement, acceptedIncrement, retries }`: the step
 asked for `nominalIncrement`, halved `retries` times, and landed `acceptedIncrement`, the rest being asked again
 by the next step. `cutback` is absent for any other integrator and for `transient` steps. A `transient` step that
-failed at first and `recovery` got through has `recovery: { failedAttempts, pieces, smallestDt }`: the attempts
-that failed (the first included), the converged pieces it was taken in (`1` when a fallback algorithm took it
-whole) and the smallest piece's size; its `iterations` and `factorizations` add up the converged pieces. The
-list is empty for `modal` stages.
+`recovery` took (it failed at first, or went on in the pieces the step before ended with) has
+`recovery: { failedAttempts, pieces, smallestDt, deepestHalving, endHalving, convergedRung, carried, verdict? }`: the
+attempts that failed (the first included; possibly none for a step that went on in pieces), the converged pieces it was
+taken in (`1` when a fallback algorithm took it whole), the smallest piece's size, the deepest halving it reached and the
+one it ended at (carried into the next step; 0 = whole steps again), the ladder rung of the attempt that converged last
+(0 = the stage's own algorithm, `k` = the `k`-th fallback), whether it went on in the previous step's pieces, and the
+verdict on its last failed attempt; its `iterations` and `factorizations` add up the converged pieces. `seconds` is the
+step's wall time on the host's clock (0 without one). The list is empty for `modal` stages.
+
+### Convergence diagnostics
+
+`advance` returns between the attempts of a recovering `transient` step instead of running the step to its end (no
+step is recorded; `stepsTaken` counts only finished steps), with `inStep: { stageStep, attempts, failedAttempts,
+halvings, fraction, nextAlgorithm, seconds }`: the step being worked on, the attempts made and failed, the piece size
+being tried (`dt / 2^halvings`), the share of the step already converged and the seconds in it so far. A long hard step
+is then never silent, and a cancel between calls takes effect within one attempt. The next call goes on with the next
+attempt; the solution is the same as running whole steps.
+
+`AttemptDetail`: `{ stageStep, index, halvings, rung, algorithm, maxIter, iterations, converged, verdict?, seconds,
+record?, hot?, blame?, cost? }` for every attempt. `algorithm` is `newton`, `modifiedNewton`, `newtonInitial`,
+`krylovNewton` or `linear` (`+lineSearch` with one). A failed attempt has `verdict` (`diverging`: the corrections grow
+or go non-finite; `oscillating`: they go up and down, often a material flipping between branches; `stalling`: they stay
+the same size, a stale tangent; `slow`: they fall steadily but ran out of iterations; `singular`: the tangent would not
+factor or solved to non-finite values) and `record`: per iteration `{ du, residual, eta, factored }`, the norm of the
+correction the test saw, the residual norm at the accepted state (`null` when a displacement test passed before
+reassembly), the line-search factor and whether the tangent was factored. Verdicts are a diagnosis aid: the solver never
+acts on them.
+
+At `diagnostics: "high"` a failed attempt also has `hot`: the node DOFs that moved most on its last two iterations,
+`{ node, dof, du, residual }` (up to 20; the residual scaled by the test's force tolerance when it has one), `blame`: the
+nonlinear elements most likely behind it, `{ elementKind, row, flips, hot, tangentRatio, regime }` (up to 20; ranked by
+`flips`, the times the element's regime returned to the one it left within the attempt, then by the hot DOFs it touches,
+then by its tangent ratio), and `cost`: `{ assembly, factorization, solve, commit }` seconds. Each `transient` step adds
+an `events` entry `{ stageStep, yielded, flat, softening, unloaded, cost }`: how many nonlinear elements left the elastic
+range, reached a flat branch, started softening or returned to elastic at that step, and the step's time split. An
+element's state comes from its probe: the smallest tangent ratio (tangent just beyond the current strain over the
+initial tangent) among its nonlinear materials or fibers, and its regime (0 elastic: ≥ 0.95; 1 hardening; 2 flat:
+within 0.05 of zero; 3 softening: negative). Zero-length, zero-length-section (its direction materials), truss and
+fiber beam elements report one; a force beam's is at its committed section state. The same probe is the `nonlinearity`
+bulk quantity, so a run can record it at every step at either level. `high` costs about 10% of run time (see
+`algorithms.md`); `normal` records only what the solver computes anyway and gives bit-identical results to `high`.
+
+### Pre-flight
+
+`modelOutput().warnings` lists model features that often defeat nonlinear convergence, found once at decode:
+`{ kind, message, nodes, elements, materials }`, the rows named per kind:
+
+- `masslessNonlinear` (with a `transient` stage): free massless nodes held only by nonlinear elements;
+- `masslessSpringPair` (with a `transient` stage): zero-length springs joining two massless nodes, one of which only
+  springs reach;
+- `penaltySpring`: zero-length elastic springs (along global axes) more than 10⁴ times stiffer than everything else on
+  their DOF at the start;
+- `flatBranch`: materials with an exactly flat post-yield branch (elastic-perfectly-plastic, `steel01` with `b = 0`,
+  `hysteretic`/`hystereticSm` envelopes with equal consecutive stresses);
+- `stagedNodeMass`: nodes that only staged elements reach and that carry a nodal mass (the mass makes them active before
+  their elements are installed).
+
+`modelOutput().installState` lists the nodes that only staged elements reach: `{ node, stage, partner? }`, the
+`installStaged` stage that installs them and the node a staged zero-length ties each to. Their displacements are
+measured from the state they join at.
 
 `ContinuationDetail`: `radius, `nextRadius`, `retries`, `correctorSolves`,
 `factorizations`, `forceMeasure`, `arcError`, `chordLength`, `detSign`,

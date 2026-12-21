@@ -7,8 +7,10 @@ use crate::model::{
 };
 
 use super::{
-    convergence::ForceTolerance, iterate_to_equilibrium, Algorithm, AnalysisError, ConvergenceTest,
-    GroundMotion, RayleighDamping, SparseFactorization, SparseSolver,
+    classify, convergence::ForceTolerance, iterate_to_equilibrium, Algorithm, AnalysisError,
+    AttemptReport, ConvergenceTest, Diagnostics, ElementBlame, GroundMotion, HotEquation,
+    IterationLog, ProbeTrack, RayleighDamping, Regime, SparseFactorization, SparseSolver, Verdict,
+    BLAMED_ELEMENTS,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -22,31 +24,97 @@ pub struct TransientStepResult {
     /// step — see `StepResult::factorizations`' doc comment for what this
     /// proves about `TangentStrategy`.
     pub factorizations: usize,
-    /// Present when the step's first attempt failed and `Recovery` got it through.
+    /// Present when `Recovery` took the step: its first attempt failed, or it went on in the pieces the step
+    /// before ended with.
     pub recovery: Option<RecoveryInfo>,
+    /// Seconds the step took on the diagnostics clock (0 without one).
+    pub seconds: f64,
 }
 
 /// What `TransientAnalysis` does when a step fails to converge (`with_recovery`), as an OpenSees script's
 /// recovery loop would: restore the step and retry it at the same size with each of `attempts` in turn
-/// (each algorithm with its own iteration limit, same test type and tolerance), and if all of them fail, halve it. Each
-/// half is a step of its own (committed when it converges, as `analyze(1, dt/2)` would be) and gets the same
-/// treatment, down to `dt / 2^max_halvings`. Only the full step is reported; its time lands on the grid.
+/// (each algorithm with its own iteration limit, same test type and tolerance). If all of them fail, the
+/// step is taken in pieces, each committed when it converges (as `analyze(1, h)` would be) after the same
+/// ladder: a piece that fails halves the piece size (down to `dt / 2^max_halvings`), and two converged
+/// pieces in a row double it again (up to `dt / 2`), so the rest of the step goes on at the size that
+/// worked instead of starting over at `dt / 2`. The next steps start at the size the last one ended with (and
+/// grow from there the same way, back to whole steps), so a hard stretch of the record does not pay for the
+/// full-size failures again on every step. Only the full step is reported; its time lands on the grid.
 #[derive(Debug, Clone)]
 pub struct Recovery {
     /// Each fallback algorithm and its iteration limit, in the order they are tried.
     pub attempts: Vec<(Algorithm, usize)>,
     pub max_halvings: u32,
+    /// Failed attempts a step may spend (its first one included) before it fails; `None` for no limit.
+    pub max_failed_attempts: Option<u32>,
 }
 
-/// How a step got through after its first attempt failed.
+/// Converged pieces in a row after which a recovering step doubles its piece size again.
+const GROW_AFTER: u32 = 2;
+
+/// How `Recovery` took a step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RecoveryInfo {
-    /// Attempts that failed (the first one included).
+    /// Attempts that failed (the first one included; `0` when the step went on in pieces and none failed).
     pub failed_attempts: u32,
     /// Converged pieces the step was taken in: `1` when a fallback algorithm took it whole.
     pub pieces: u32,
     /// The smallest piece's size.
     pub smallest_dt: f64,
+    /// The deepest halving the step reached (pieces of `dt / 2^deepest_halving`; 0 when it was taken whole).
+    pub deepest_halving: u32,
+    /// The halving the step ended at, carried into the next step (0: back to whole steps).
+    pub end_halving: u32,
+    /// The ladder rung of the attempt that converged last: 0 for the stage's own algorithm, `k` for the `k`-th
+    /// fallback.
+    pub converged_rung: u32,
+    /// The step went on in the pieces the step before ended with, without a whole-step attempt.
+    pub carried: bool,
+    /// The verdict on the step's last failed attempt (`None` when none failed).
+    pub verdict: Option<Verdict>,
+}
+
+/// Where a step under way stands (`TransientAnalysis::in_step`).
+#[derive(Debug, Clone, Copy)]
+pub struct InStep {
+    pub step: usize,
+    /// Attempts made so far, and how many failed.
+    pub attempts: u32,
+    pub failed_attempts: u32,
+    /// The piece size being tried: `dt / 2^halvings` (0 for the whole step).
+    pub halvings: u32,
+    /// The share of the step already converged.
+    pub fraction: f64,
+    /// The algorithm of the next attempt.
+    pub next_algorithm: Algorithm,
+    /// When the step began, on the diagnostics clock.
+    pub started: f64,
+}
+
+/// A step under way: everything `advance_attempt` needs to take its next attempt.
+#[derive(Debug, Clone)]
+struct Pending {
+    step: usize,
+    start: f64,
+    started: f64,
+    info: RecoveryInfo,
+    work: (usize, usize),
+    attempts: u32,
+    phase: Phase,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Phase {
+    /// The whole step, at ladder rung `rung`.
+    Whole { rung: usize },
+    /// Pieces of `dt / 2^halvings`, `done` of `total` units converged, `streak` converged in a row.
+    Pieces {
+        done: u64,
+        total: u64,
+        halvings: u32,
+        streak: u32,
+        rung: usize,
+    },
 }
 
 /// Time-history (transient) analysis via Newmark-beta integration — a
@@ -116,6 +184,14 @@ pub struct TransientAnalysis<
     lumped_mass: slotmap::SecondaryMap<NId, [f64; NDOF]>,
     initial_acceleration: InitialAcceleration,
     recovery: Option<Recovery>,
+    /// The piece size (as halvings of `dt`) and converged pieces in a row the last recovered step ended with, so
+    /// the next step goes on from there (`Recovery`). `None` once steps are whole again.
+    carry: Option<(u32, u32)>,
+    /// The step under way, between `advance_attempt` calls.
+    pending: Option<Pending>,
+    /// Attempt reports not yet taken (`take_reports`).
+    reports: Vec<AttemptReport<E::Id>>,
+    log: IterationLog<E::Id>,
     /// The node accelerations the domain arrived with, for `InitialAcceleration::Committed`.
     committed_acceleration: DVector<f64>,
 }
@@ -192,6 +268,10 @@ where
             initial_acceleration: InitialAcceleration::Equilibrium,
             committed_acceleration: DVector::zeros(0),
             recovery: None,
+            carry: None,
+            pending: None,
+            reports: Vec::new(),
+            log: IterationLog::new(Diagnostics::default()),
         };
         analysis.committed_acceleration = analysis.domain.gather_acceleration();
         analysis.recompute_initial_acceleration();
@@ -357,36 +437,360 @@ where
     ///
     /// On failure, the domain and `time`/`step_count` are restored to their
     /// state before this call — same reasoning as `Analysis::step`. Element and material state only
-    /// changes on `commit`, so the node kinematics are the whole rollback point: no domain clone.
+    /// changes on `commit`, so the node kinematics are the whole rollback point: no domain clone. (Under `Recovery`,
+    /// a step that fails after some pieces converged leaves the domain at the last converged piece.)
     pub fn step(&mut self) -> Result<TransientStepResult, AnalysisError> {
+        loop {
+            if let Some(result) = self.advance_attempt()? {
+                return Ok(result);
+            }
+        }
+    }
+
+    /// Runs one attempt of the current step (starting one if none is under way): `Some` when the step is done,
+    /// `None` when it goes on (`in_step` says where). A step without recovery, or whose first attempt converges, is
+    /// done in one call. Running a step attempt by attempt gives exactly what `step` gives.
+    pub fn advance_attempt(&mut self) -> Result<Option<TransientStepResult>, AnalysisError> {
+        if self.pending.is_none() {
+            self.begin_step();
+        }
+        let result = self.run_attempt();
+        if result.is_err() {
+            self.pending = None;
+            self.carry = None;
+        }
+        result
+    }
+
+    /// Where the step under way stands (`None` between steps).
+    pub fn in_step(&self) -> Option<InStep> {
+        let p = self.pending.as_ref()?;
+        let (halvings, done, total, rung) = match p.phase {
+            Phase::Whole { rung } => (0, 0, 1, rung),
+            Phase::Pieces {
+                done,
+                total,
+                halvings,
+                rung,
+                ..
+            } => (halvings, done, total, rung),
+        };
+        Some(InStep {
+            step: p.step,
+            attempts: p.attempts,
+            failed_attempts: p.info.failed_attempts,
+            halvings,
+            fraction: done as f64 / total as f64,
+            next_algorithm: self.rung_algorithm(rung).0,
+            started: p.started,
+        })
+    }
+
+    /// The reports of the attempts made since the last call (`AttemptReport`), in order.
+    pub fn take_reports(&mut self) -> Vec<AttemptReport<E::Id>> {
+        std::mem::take(&mut self.reports)
+    }
+
+    /// Sets what the analysis records about convergence. At `High` the nonlinear elements (those `ElementOps::probe`
+    /// reports on) are probed every iteration.
+    pub fn with_diagnostics(mut self, diagnostics: Diagnostics) -> Self {
+        self.log = IterationLog::new(diagnostics);
+        if diagnostics.high() {
+            self.log.probes = self
+                .domain
+                .probed_elements()
+                .into_iter()
+                .map(|element| ProbeTrack {
+                    element,
+                    history: [None, None],
+                    flips: 0,
+                    last: None,
+                })
+                .collect();
+        }
+        self
+    }
+
+    pub fn diagnostics(&self) -> Diagnostics {
+        self.log.diagnostics
+    }
+
+    fn begin_step(&mut self) {
         let step = self.step_count + 1;
-        let start = self.time;
-        let (iterations, factorizations, recovery) = match self.attempt(self.dt, None, step) {
-            Ok((iterations, factorizations)) => (iterations, factorizations, None),
-            Err(error) => {
-                let Some(recovery) = self.recovery.clone().filter(|_| retryable(&error)) else {
-                    return Err(error);
-                };
-                let mut info = RecoveryInfo {
-                    failed_attempts: 1,
-                    pieces: 0,
-                    smallest_dt: self.dt,
-                };
-                let mut work = (0, 0);
-                self.recover(self.dt, 0, true, &recovery, step, &mut info, &mut work)?;
-                // The pieces add up to `dt` up to rounding; land on the grid the unbroken steps use.
-                self.time = start + self.dt;
-                (work.0, work.1, Some(info))
+        // A step starts on every piece grid, so a carried size may grow here (back to whole steps after two
+        // converged pieces at dt / 2).
+        let carried = match self.carry.take() {
+            Some((halvings, streak)) if streak >= GROW_AFTER => Some((halvings - 1, 0)),
+            carried => carried,
+        }
+        .filter(|&(halvings, _)| halvings > 0)
+        .filter(|_| self.recovery.is_some());
+        let max_halvings = self.recovery.as_ref().map_or(0, |r| r.max_halvings.max(1));
+        let phase = match carried {
+            Some((halvings, streak)) => Phase::Pieces {
+                done: 0,
+                total: 1u64 << max_halvings,
+                halvings: halvings.clamp(1, max_halvings),
+                streak,
+                rung: 0,
+            },
+            None => Phase::Whole { rung: 0 },
+        };
+        let deepest = match phase {
+            Phase::Pieces { halvings, .. } => halvings,
+            Phase::Whole { .. } => 0,
+        };
+        self.pending = Some(Pending {
+            step,
+            start: self.time,
+            started: self.log.diagnostics.now(),
+            info: RecoveryInfo {
+                failed_attempts: 0,
+                pieces: 0,
+                smallest_dt: self.dt,
+                deepest_halving: deepest,
+                end_halving: 0,
+                converged_rung: 0,
+                carried: carried.is_some(),
+                verdict: None,
+            },
+            work: (0, 0),
+            attempts: 0,
+            phase,
+        });
+    }
+
+    /// The algorithm and test of rung `rung` of the ladder: 0 is the stage's own, `k` the `k`-th fallback.
+    fn rung_algorithm(&self, rung: usize) -> (Algorithm, ConvergenceTest) {
+        match rung.checked_sub(1) {
+            None => (self.algorithm, self.test),
+            Some(k) => {
+                let (algorithm, max_iter) = self
+                    .recovery
+                    .as_ref()
+                    .expect("a fallback rung needs recovery")
+                    .attempts[k];
+                (algorithm, self.test.with_max_iter(max_iter))
+            }
+        }
+    }
+
+    fn run_attempt(&mut self) -> Result<Option<TransientStepResult>, AnalysisError> {
+        let p = self.pending.as_ref().expect("begun above");
+        let (step, index) = (p.step, p.attempts);
+        let (h, rung, halvings) = match p.phase {
+            Phase::Whole { rung } => (self.dt, rung, 0),
+            Phase::Pieces { halvings, rung, .. } => {
+                (self.dt / f64::from(1u32 << halvings), rung, halvings)
             }
         };
-        self.step_count = step;
-        Ok(TransientStepResult {
-            step,
+        let alternative = (rung > 0).then(|| self.rung_algorithm(rung));
+        let (algorithm, test) = alternative.unwrap_or((self.algorithm, self.test));
+        self.log.clear();
+        let t0 = self.log.diagnostics.now();
+        let result = self.attempt(h, alternative, step);
+        let seconds = self.log.diagnostics.now() - t0;
+        let report = self.report(
+            step, index, halvings, rung, algorithm, test, &result, seconds,
+        );
+        let verdict = report.verdict;
+        self.reports.push(report);
+        let recovery = self.recovery.clone();
+        let p = self.pending.as_mut().expect("begun above");
+        p.attempts += 1;
+        match result {
+            Ok((iterations, factorizations)) => {
+                p.work.0 += iterations;
+                p.work.1 += factorizations;
+                p.info.pieces += 1;
+                p.info.smallest_dt = p.info.smallest_dt.min(h);
+                p.info.converged_rung = rung as u32;
+                let finish = match &mut p.phase {
+                    Phase::Whole { .. } => Some(None),
+                    Phase::Pieces {
+                        done,
+                        total,
+                        halvings,
+                        streak,
+                        rung,
+                    } => {
+                        let units = *total >> *halvings;
+                        *done += units;
+                        *streak += 1;
+                        *rung = 0;
+                        if *streak >= GROW_AFTER && *halvings > 1 && done.is_multiple_of(2 * units)
+                        {
+                            *halvings -= 1;
+                            *streak = 0;
+                        }
+                        (*done >= *total).then_some(Some((*halvings, *streak)))
+                    }
+                };
+                Ok(finish.map(|carry| self.finish_step(carry)))
+            }
+            Err(error) => {
+                let Some(recovery) = recovery.filter(|_| retryable(&error)) else {
+                    return Err(error);
+                };
+                p.info.failed_attempts += 1;
+                p.info.verdict = verdict;
+                // The whole step's first attempt counts towards the cap but never ends the step by itself.
+                let first = matches!(p.phase, Phase::Whole { rung: 0 });
+                if !first
+                    && recovery
+                        .max_failed_attempts
+                        .is_some_and(|max| p.info.failed_attempts >= max)
+                {
+                    return Err(AnalysisError::FailedToConverge { step });
+                }
+                let rungs = 1 + recovery.attempts.len();
+                match &mut p.phase {
+                    Phase::Whole { rung } => {
+                        if *rung + 1 < rungs {
+                            *rung += 1;
+                        } else if recovery.max_halvings == 0 {
+                            return Err(AnalysisError::FailedToConverge { step });
+                        } else {
+                            p.phase = Phase::Pieces {
+                                done: 0,
+                                total: 1u64 << recovery.max_halvings,
+                                halvings: 1,
+                                streak: 0,
+                                rung: 0,
+                            };
+                            p.info.deepest_halving = p.info.deepest_halving.max(1);
+                        }
+                    }
+                    Phase::Pieces {
+                        halvings,
+                        streak,
+                        rung,
+                        ..
+                    } => {
+                        if *rung + 1 < rungs {
+                            *rung += 1;
+                        } else if *halvings >= recovery.max_halvings {
+                            return Err(AnalysisError::FailedToConverge { step });
+                        } else {
+                            *halvings += 1;
+                            *streak = 0;
+                            *rung = 0;
+                            p.info.deepest_halving = p.info.deepest_halving.max(*halvings);
+                        }
+                    }
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// Ends the step under way: lands its time on the grid and hands on the piece size to carry.
+    fn finish_step(&mut self, carry: Option<(u32, u32)>) -> TransientStepResult {
+        let mut p = self.pending.take().expect("a step under way");
+        let recovered = p.info.failed_attempts > 0 || p.info.carried;
+        self.carry = carry;
+        if carry.is_some() {
+            // The pieces add up to `dt` up to rounding; land on the grid the unbroken steps use.
+            self.time = p.start + self.dt;
+        }
+        p.info.end_halving = carry.map_or(0, |(halvings, _)| halvings);
+        self.step_count = p.step;
+        TransientStepResult {
+            step: p.step,
             time: self.time,
+            iterations: p.work.0,
+            factorizations: p.work.1,
+            recovery: recovered.then_some(p.info),
+            seconds: self.log.diagnostics.now() - p.started,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn report(
+        &self,
+        step: usize,
+        index: u32,
+        halvings: u32,
+        rung: usize,
+        algorithm: Algorithm,
+        test: ConvergenceTest,
+        result: &Result<(usize, usize), AnalysisError>,
+        seconds: f64,
+    ) -> AttemptReport<E::Id> {
+        let converged = result.is_ok();
+        let log = &self.log;
+        let iterations = match result {
+            Ok((iterations, _)) => *iterations,
+            Err(_) => log.records.len(),
+        };
+        let mut report = AttemptReport {
+            step,
+            index,
+            halvings,
+            rung: rung as u32,
+            algorithm,
+            max_iter: test.max_iter(),
             iterations,
-            factorizations,
-            recovery,
-        })
+            converged,
+            verdict: None,
+            record: Vec::new(),
+            seconds,
+            hot: Vec::new(),
+            blame: Vec::new(),
+            cost: None,
+        };
+        if converged {
+            return report;
+        }
+        // `Linear` keeps no record; a singular factorization fails it.
+        let singular = log.singular || matches!(result, Err(AnalysisError::SingularSystem));
+        report.verdict = Some(classify(&log.records, singular));
+        report.record = log.records.clone();
+        if log.high() {
+            report.hot = log.hot_equations();
+            report.cost = Some(log.cost);
+            report.blame = self.blame(&report.hot);
+        }
+        report
+    }
+
+    /// The elements to blame for a failed attempt: those that flipped regime, then those touching the most hot
+    /// equations, then the least stiff (`High`).
+    fn blame(&self, hot: &[HotEquation]) -> Vec<ElementBlame<E::Id>> {
+        let hot_eqs: std::collections::HashSet<usize> = hot.iter().map(|h| h.equation).collect();
+        let mut blamed: Vec<ElementBlame<E::Id>> = self
+            .log
+            .probes
+            .iter()
+            .filter_map(|track| {
+                let probe = track.last?;
+                let element = self.domain.element(track.element);
+                let touches = element
+                    .nodes()
+                    .iter()
+                    .flat_map(|&node| (0..NDOF).map(move |dof| (node, dof)))
+                    .filter_map(|(node, dof)| self.domain.equation_of(node, dof))
+                    .filter(|eq| hot_eqs.contains(eq))
+                    .count() as u32;
+                (track.flips > 0 || touches > 0 || probe.regime != Regime::Elastic).then_some(
+                    ElementBlame {
+                        element: track.element,
+                        flips: track.flips,
+                        hot: touches,
+                        tangent_ratio: probe.tangent_ratio,
+                        regime: probe.regime,
+                    },
+                )
+            })
+            .collect();
+        blamed.sort_by(|a, b| {
+            b.flips
+                .cmp(&a.flips)
+                .then(b.hot.cmp(&a.hot))
+                .then(a.tangent_ratio.total_cmp(&b.tangent_ratio))
+        });
+        blamed.truncate(BLAMED_ELEMENTS);
+        blamed
     }
 
     /// One Newmark step of size `h` from the committed state, with the stage's algorithm and test or
@@ -402,58 +806,24 @@ where
         let time = self.time;
         let result = self.try_step(h, alternative, step);
         match result {
-            Ok(_) => self.domain.commit(self.time),
+            Ok(_) => {
+                let high = self.log.high();
+                let t0 = if high {
+                    self.log.diagnostics.now()
+                } else {
+                    0.0
+                };
+                self.domain.commit(self.time);
+                if high {
+                    self.log.cost.commit += self.log.diagnostics.now() - t0;
+                }
+            }
             Err(_) => {
                 self.domain.restore_kinematics(&snapshot);
                 self.time = time;
             }
         }
         result
-    }
-
-    /// `Recovery`'s ladder over `[time, time + h]`: the stage's own attempt (unless already `tried`), each
-    /// fallback algorithm, then two halves. On failure the domain is left at the last converged piece.
-    #[allow(clippy::too_many_arguments)]
-    fn recover(
-        &mut self,
-        h: f64,
-        halvings: u32,
-        tried: bool,
-        recovery: &Recovery,
-        step: usize,
-        info: &mut RecoveryInfo,
-        work: &mut (usize, usize),
-    ) -> Result<(), AnalysisError> {
-        let test = self.test;
-        let attempts = (!tried)
-            .then_some(None)
-            .into_iter()
-            .chain(
-                recovery
-                    .attempts
-                    .iter()
-                    .map(|&(algorithm, max_iter)| Some((algorithm, test.with_max_iter(max_iter)))),
-            )
-            .collect::<Vec<_>>();
-        for alternative in attempts {
-            match self.attempt(h, alternative, step) {
-                Ok((iterations, factorizations)) => {
-                    work.0 += iterations;
-                    work.1 += factorizations;
-                    info.pieces += 1;
-                    info.smallest_dt = info.smallest_dt.min(h);
-                    return Ok(());
-                }
-                Err(error) if retryable(&error) => info.failed_attempts += 1,
-                Err(error) => return Err(error),
-            }
-        }
-        if halvings >= recovery.max_halvings {
-            return Err(AnalysisError::FailedToConverge { step });
-        }
-        let half = h / 2.0;
-        self.recover(half, halvings + 1, false, recovery, step, info, work)?;
-        self.recover(half, halvings + 1, false, recovery, step, info, work)
     }
 
     /// Forms and solves one Newmark step of size `h`. The stage's own cached factorization serves only its
@@ -636,6 +1006,7 @@ where
                     },
                     force_tolerance.as_ref(),
                     true,
+                    &mut self.log,
                 )?;
                 (outcome.iterations, outcome.factorizations)
             }

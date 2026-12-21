@@ -49,6 +49,8 @@ pub struct Analysis<
     /// within one step — `iterate_to_equilibrium` is the only thing that
     /// reads/writes this.
     pub(crate) cached_factorization: Option<SparseFactorization>,
+    /// The iteration loop's notebook (`IterationLog`); static steps keep no reports today, so it is only cleared.
+    pub(crate) log: super::IterationLog<E::Id>,
     /// Accepted arc-length continuation history (`Integrator::ArcLength`
     /// only): the metric, last accepted direction, next radius, chord
     /// length and stop state. `None` until the first arc step, and cleared
@@ -347,6 +349,10 @@ where
                     |_domain| {},
                     force_tolerance.as_ref(),
                     false,
+                    {
+                        self.log.clear();
+                        &mut self.log
+                    },
                 )?;
                 self.load_factor = load_factor;
                 (outcome.iterations, outcome.factorizations)

@@ -5,6 +5,7 @@ mod builder;
 mod constraint;
 mod convergence;
 mod damping;
+mod diagnostics;
 mod error;
 mod ground_motion;
 mod integrator;
@@ -28,6 +29,12 @@ pub use builder::AnalysisBuilder;
 pub use constraint::ConstraintHandler;
 pub use convergence::ConvergenceTest;
 pub use damping::RayleighDamping;
+pub use diagnostics::{
+    classify, convergence_rate, AlgorithmCost, AttemptReport, Clock, CostSplit, Diagnostics,
+    DiagnosticsLevel, ElementBlame, ElementProbe, HotEquation, IterationRecord, Regime, Verdict,
+    BLAMED_ELEMENTS, HOT_EQUATIONS,
+};
+pub(crate) use diagnostics::{IterationLog, ProbeTrack};
 pub use error::{AnalysisError, ArcFailure};
 pub use ground_motion::GroundMotion;
 pub use integrator::Integrator;
@@ -42,6 +49,6 @@ pub use solver::{SparseFactorization, SparseSolver};
 pub use state::{Analysis, Analysis3, CutbackInfo, StepResult};
 pub use tangent_strategy::TangentStrategy;
 pub use transient::{
-    InitialAcceleration, Recovery, RecoveryInfo, TransientAnalysis, TransientAnalysis3,
+    InStep, InitialAcceleration, Recovery, RecoveryInfo, TransientAnalysis, TransientAnalysis3,
     TransientStepResult,
 };

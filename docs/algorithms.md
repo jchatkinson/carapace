@@ -122,14 +122,50 @@ A zero `maxIter` is rejected.
 ### Recovering a transient step
 
 A transient stage's `recovery` (input-format) retries a step that fails to converge instead of ending the
-stage: at the same `dt` with each fallback algorithm (each with its own `maxIter`), then in halves, each half
-committed when it converges and retried the same way, down to `dt / 2^maxHalvings`. This is what an
-OpenSees recovery script does with `algorithm`, `test` and `analyze(1, dt/2)`, so an exported script can
-reproduce it. The test type and tolerance stay the stage's own: a looser test would change what converged
+stage: at the same `dt` with each fallback algorithm (each with its own `maxIter`), then in pieces, each
+committed when it converges and retried the same way; a failed piece halves the size (down to
+`dt / 2^maxHalvings`) and two converged pieces double it again. This is what an OpenSees recovery script does
+with `algorithm`, `test` and `analyze(1, h)`, so an exported script can reproduce it. The usual script restarts
+each half at `dt / 2` whatever its first half needed, and on hard steps that repeats every failed size for every
+piece: with eight halvings allowed, one step of a 13k-node tower ran for more than 25 minutes. Carrying the size
+that worked into the rest of the step and into the steps after it (which grow back to whole steps once pieces
+converge), and `maxFailedAttempts` as a hard cap, bound that cost: on that tower's hard stretch, restarting every
+step at `dt` still cost 35–40 failed attempts (about 140 s) per step. The test type and tolerance stay the stage's own: a looser test would change what converged
 means for those steps. Arc length has no place here: it solves for a load factor, and a transient step has
 none (time fixes the load); halving `dt` is the transient counterpart, and the mass term keeps the effective
 operator well conditioned as `dt` shrinks at DOFs that carry mass. A massless DOF gets no such help: a
 local mechanism among massless nodes (members whose hinges have all gone flat) fails at any `dt`.
+
+Recovery is a state machine (`TransientAnalysis::advance_attempt`): the step under way, its piece size, streak and
+ladder rung live in the analysis, so a caller can take one attempt at a time and report between them (`in_step`)
+without changing a bit of the solution. `step` is the loop over it.
+
+### Convergence diagnostics
+
+The shared Newton loop writes one record per iteration into a caller-owned log that keeps its capacity across attempts:
+the correction norm the test saw, the residual norm at the accepted state (computed once more for a displacement test,
+an O(n) pass against the solve), the line-search factor and whether the tangent was factored. A failed attempt's record
+is classified (`analysis::classify`, unit-tested on synthetic sequences):
+
+| verdict | signature | usual remedy |
+|---|---|---|
+| `diverging` | the correction grows: the rate (geometric mean of the last three ratios of successive norms) is above 1.2, the last is ten times the first, or it went non-finite | a smaller step; a mechanism or missing mass |
+| `oscillating` | the last three differences alternate in sign and each is over 5% of its value, or every other value repeats (within 10%) while neighbours differ | a line search or another algorithm; often a material flipping between branches |
+| `stalling` | rate between 0.8 and 1.2 | refresh the tangent (Newton instead of a reused one) |
+| `slow` | rate below 0.8, out of iterations | more iterations |
+| `singular` | the tangent would not factor, or solved to non-finite values | constraints, released DOFs, a massless mechanism |
+
+`normal` stops there: two clock reads per attempt and per step, the record, the verdict, nothing per element. `high` adds,
+behind one level test per iteration: the last two iterations' corrections and (scaled) residuals, from which the
+twenty equations that moved most are chosen on failure; a probe of every nonlinear element (those with a material that
+can leave its initial stiffness) at each iteration, counting regime flips; and the time split of assembly,
+factorization, solve and commit. After each step it probes the nonlinear elements once more for that step's events.
+The probe takes the tangent just beyond the current strain, outward: at a committed point on the yield surface the
+tangent at the point itself is still the elastic one, while the next load step sees the yielded one.
+
+Measured overhead (`bench/convergence-diagnostics.sh`, the first 192 steps of a 13k-node tower's earthquake record with
+recovery in its last steps, two runs each): `normal` took 365–382 s against 399–401 s without diagnostics (within noise),
+`high` about 9% more (436 s). Stored results were bit-identical in every run.
 
 ## Examples
 

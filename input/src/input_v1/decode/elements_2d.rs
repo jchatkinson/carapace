@@ -524,6 +524,7 @@ fn add_embedded_bars(
     elements.set(ElementKind::EmbeddedBar, all_segments);
     Ok(ModelOutput {
         embedded_bars: groups,
+        ..Default::default()
     })
 }
 

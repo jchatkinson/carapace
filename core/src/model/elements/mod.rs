@@ -1,3 +1,4 @@
+use crate::analysis::ElementProbe;
 use nalgebra::{SMatrix, SVector};
 use slotmap::new_key_type;
 
@@ -328,6 +329,20 @@ impl Element {
         }
     }
 
+    /// The smallest tangent ratio of the element's nonlinear materials or fibers at the trial state (diagnostics).
+    fn min_tangent_ratio(&self, node_i: &Node, node_j: &Node) -> Option<f64> {
+        let offset = self.offset_nodes(node_i, node_j);
+        let (node_i, node_j) = offset.as_ref().map_or((node_i, node_j), |(a, b)| (a, b));
+        match self {
+            Element::DispBeamColumn(b) => b.min_tangent_ratio(node_i, node_j),
+            Element::ForceBeamColumn(b) => b.min_tangent_ratio(),
+            Element::ZeroLength(z) => z.min_tangent_ratio(node_i, node_j),
+            Element::ZeroLengthSection(z) => z.min_tangent_ratio(node_i, node_j),
+            Element::Truss(t) => t.min_tangent_ratio(node_i, node_j),
+            _ => None,
+        }
+    }
+
     /// See `ElementOps::fiber_responses`'s doc comment.
     fn fiber_responses(&self, node_i: &Node, node_j: &Node) -> Option<Vec<Vec<(f64, f64)>>> {
         let offset = self.offset_nodes(node_i, node_j);
@@ -477,6 +492,24 @@ impl ElementOps<PLANAR_NDIM, NDF, NodeId> for Element {
     ) -> Option<(f64, f64, f64, bool)> {
         match self {
             Element::EmbeddedBar(bar) => Some(bar.local_response(nodes)),
+            _ => None,
+        }
+    }
+
+    fn probe(&self, nodes: &NodeView<'_, PLANAR_NDIM, NDF, NodeId>) -> Option<ElementProbe> {
+        match self {
+            Element::DispBeamColumn(_)
+            | Element::ForceBeamColumn(_)
+            | Element::ZeroLength(_)
+            | Element::ZeroLengthSection(_)
+            | Element::Truss(_) => {
+                let [i, j] = Element::pair(self);
+                ElementProbe::of_ratios(Element::min_tangent_ratio(
+                    self,
+                    nodes.get(i),
+                    nodes.get(j),
+                ))
+            }
             _ => None,
         }
     }
@@ -965,6 +998,20 @@ impl Element3 {
         }
     }
 
+    /// See `Element::min_tangent_ratio`.
+    fn min_tangent_ratio(&self, node_i: &Node3, node_j: &Node3) -> Option<f64> {
+        let offset = self.offset_nodes(node_i, node_j);
+        let (node_i, node_j) = offset.as_ref().map_or((node_i, node_j), |(a, b)| (a, b));
+        match self {
+            Element3::DispBeamColumn3(b) => b.min_tangent_ratio(node_i, node_j),
+            Element3::ForceBeamColumn3(b) => b.min_tangent_ratio(),
+            Element3::ZeroLength3(z) => z.min_tangent_ratio(node_i, node_j),
+            Element3::ZeroLengthSection3(z) => z.min_tangent_ratio(node_i, node_j),
+            Element3::Truss3(t) => t.min_tangent_ratio(node_i, node_j),
+            _ => None,
+        }
+    }
+
     /// See `ElementOps::fiber_responses`'s doc comment.
     fn fiber_responses(&self, node_i: &Node3, node_j: &Node3) -> Option<Vec<Vec<(f64, f64)>>> {
         let offset = self.offset_nodes(node_i, node_j);
@@ -1024,6 +1071,10 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
         }
         *self = self.clone().staged();
         true
+    }
+
+    fn is_waiting(&self) -> bool {
+        matches!(self, Element3::Staged(s) if !s.is_installed())
     }
 
     fn install_staged(&mut self, nodes: &NodeView<'_, SPATIAL_NDIM, SPATIAL_NDF, Node3Id>) -> bool {
@@ -1405,6 +1456,28 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
         }
         let [i, j] = Element3::pair(self);
         Element3::form_local_load_vector(self, nodes.get(i), nodes.get(j), load).into()
+    }
+
+    fn probe(
+        &self,
+        nodes: &NodeView<'_, SPATIAL_NDIM, SPATIAL_NDF, Node3Id>,
+    ) -> Option<ElementProbe> {
+        match self {
+            Element3::Staged(s) => s.active(nodes, ElementOps::probe).flatten(),
+            Element3::DispBeamColumn3(_)
+            | Element3::ForceBeamColumn3(_)
+            | Element3::ZeroLength3(_)
+            | Element3::ZeroLengthSection3(_)
+            | Element3::Truss3(_) => {
+                let [i, j] = Element3::pair(self);
+                ElementProbe::of_ratios(Element3::min_tangent_ratio(
+                    self,
+                    nodes.get(i),
+                    nodes.get(j),
+                ))
+            }
+            _ => None,
+        }
     }
 
     fn fiber_responses(

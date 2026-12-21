@@ -48,6 +48,8 @@ struct Run {
     y: Vec<f64>,
     area: Vec<f64>,
     materials: MaterialRun,
+    /// Each fiber's initial tangent, for convergence diagnostics' tangent ratio (`NaN` for an elastic fiber).
+    initial: Vec<f64>,
 }
 
 /// `(N, M)` and the section tangent `[[dN/deps0, dN/dkappa], [dM/deps0, dM/dkappa]]`.
@@ -72,6 +74,7 @@ impl FiberSection {
                     y: fibers.iter().map(|f| f.y).collect(),
                     area: fibers.iter().map(|f| f.area).collect(),
                     materials,
+                    initial: fibers.iter().map(|f| initial_of(&f.material)).collect(),
                 }
             })
             .collect();
@@ -118,6 +121,26 @@ impl FiberSection {
 
     pub fn total_area(&self) -> f64 {
         self.runs.iter().flat_map(|run| run.area.iter()).sum()
+    }
+
+    /// The smallest fiber tangent ratio (trial over initial) at `(eps0, kappa)`; `None` when every fiber is elastic.
+    pub fn min_tangent_ratio(&self, eps0: f64, kappa: f64) -> Option<f64> {
+        let mut min: Option<f64> = None;
+        for run in &self.runs {
+            if run.initial.iter().all(|e| e.is_nan()) {
+                continue;
+            }
+            let (y, initial) = (&run.y[..], &run.initial[..]);
+            run.materials.for_each_response(
+                |j| crate::model::materials::probe_strain(eps0 - y[j] * kappa),
+                |j, _strain, _stress, tangent| {
+                    if let Some(r) = crate::analysis::ElementProbe::ratio(tangent, initial[j]) {
+                        min = Some(min.map_or(r, |m: f64| m.min(r)));
+                    }
+                },
+            );
+        }
+        min
     }
 
     /// Every fiber's `(strain, stress)` at `(eps0, kappa)`, in the same
@@ -227,6 +250,7 @@ struct Run3 {
     z: Vec<f64>,
     area: Vec<f64>,
     materials: MaterialRun,
+    initial: Vec<f64>,
 }
 
 /// `(N, Mz, My)` and the section tangent, ordered
@@ -247,6 +271,7 @@ impl FiberSection3 {
                     z: fibers.iter().map(|f| f.z).collect(),
                     area: fibers.iter().map(|f| f.area).collect(),
                     materials,
+                    initial: fibers.iter().map(|f| initial_of(&f.material)).collect(),
                 }
             })
             .collect();
@@ -319,6 +344,26 @@ impl FiberSection3 {
         self.runs.iter().flat_map(|run| run.area.iter()).sum()
     }
 
+    /// See `FiberSection::min_tangent_ratio`.
+    pub fn min_tangent_ratio(&self, eps0: f64, kappa_z: f64, kappa_y: f64) -> Option<f64> {
+        let mut min: Option<f64> = None;
+        for run in &self.runs {
+            if run.initial.iter().all(|e| e.is_nan()) {
+                continue;
+            }
+            let (y, z, initial) = (&run.y[..], &run.z[..], &run.initial[..]);
+            run.materials.for_each_response(
+                |j| crate::model::materials::probe_strain(eps0 - y[j] * kappa_z + z[j] * kappa_y),
+                |j, _strain, _stress, tangent| {
+                    if let Some(r) = crate::analysis::ElementProbe::ratio(tangent, initial[j]) {
+                        min = Some(min.map_or(r, |m: f64| m.min(r)));
+                    }
+                },
+            );
+        }
+        min
+    }
+
     /// See `FiberSection::fiber_responses`'s doc comment — same contract,
     /// biaxial strain field.
     pub fn fiber_responses(&self, eps0: f64, kappa_z: f64, kappa_y: f64) -> Vec<(f64, f64)> {
@@ -330,6 +375,15 @@ impl FiberSection3 {
             |_y, _z, _area, strain, stress, _tangent| responses.push((strain, stress)),
         );
         responses
+    }
+}
+
+/// A fiber's initial tangent for diagnostics' tangent ratio, `NaN` for an elastic fiber (never probed).
+fn initial_of(material: &Material) -> f64 {
+    if material.is_nonlinear() {
+        material.initial_tangent()
+    } else {
+        f64::NAN
     }
 }
 

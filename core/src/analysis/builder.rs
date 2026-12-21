@@ -160,6 +160,7 @@ impl<NId: Copy> AnalysisBuilder<Ready<NId>> {
             step_count: 0,
             load_factor: 0.0,
             cached_factorization: None,
+            log: super::IterationLog::new(super::Diagnostics::default()),
             arc: None,
             bordered: BorderedSolver::default(),
             load_control_remainder: 0.0,

@@ -103,6 +103,11 @@ struct StoreConfig {
     input_hash: String,
 }
 
+/// Seconds on the browser's clock, for convergence diagnostics (attempt and step seconds).
+fn wasm_clock() -> f64 {
+    js_sys::Date::now() / 1000.0
+}
+
 /// The results store's file names, in the order a `StoreSink` receives them as numbers.
 #[wasm_bindgen(js_name = storeFiles)]
 pub fn store_files() -> Vec<String> {
@@ -125,7 +130,8 @@ pub fn decode_input(value: Ts<CarapaceInputV1>) -> Result<WasmSession, JsValue> 
         .map_err(|error| JsValue::from_str(&format!("malformed CarapaceInputV1: {error}")))?;
     let header = input.header.clone();
     let stages = store::stages_of(&input);
-    let session = input_v1::decode(input).map_err(to_js_error)?;
+    let mut session = input_v1::decode(input).map_err(to_js_error)?;
+    session.set_diagnostics_clock(wasm_clock);
     Ok(WasmSession {
         session,
         header,
@@ -295,6 +301,13 @@ impl WasmSession {
             options,
         )
         .map_err(|e| JsValue::from_str(&e))?;
+        let mut writer = writer;
+        writer
+            .describe_session(
+                self.session.diagnostics().name(),
+                self.session.model_output(),
+            )
+            .map_err(|e| JsValue::from_str(&e))?;
         let manifest = serde_wasm_bindgen::to_value(writer.manifest())
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
         self.store = Some(writer);

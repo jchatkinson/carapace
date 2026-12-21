@@ -127,6 +127,21 @@ fn local_relative<const N: usize>(
     (0..N).map(|c| frame[(dof, c)] * (uj[c] - ui[c])).sum()
 }
 
+/// The smallest tangent ratio over the nonlinear materials of a zero-length element (diagnostics).
+fn min_ratio<const N: usize>(
+    materials: &[Option<Material>; N],
+    frame: &SMatrix<f64, N, N>,
+    ui: &[f64; N],
+    uj: &[f64; N],
+) -> Option<f64> {
+    materials
+        .iter()
+        .enumerate()
+        .filter_map(|(dof, m)| m.as_ref().map(|m| (dof, m)))
+        .filter_map(|(dof, m)| m.tangent_ratio(local_relative(frame, dof, ui, uj)))
+        .reduce(f64::min)
+}
+
 /// Node slots touched by local direction `dof`: the nonzero entries of its
 /// frame row (round-off from an orientation is not a coupling).
 fn frame_row_mask<const N: usize>(frame: &SMatrix<f64, N, N>, dof: usize) -> DofMask {
@@ -381,6 +396,16 @@ impl ZeroLength {
         Some((relative, material.trial_stress_tangent(relative).0))
     }
 
+    /// The smallest tangent ratio over the nonlinear materials at the trial displacements (diagnostics).
+    pub(super) fn min_tangent_ratio(&self, node_i: &Node, node_j: &Node) -> Option<f64> {
+        min_ratio(
+            &self.materials,
+            &self.frame,
+            &node_i.displacement,
+            &node_j.displacement,
+        )
+    }
+
     /// The worst slip-limit utilization over this element's limits (`None` if it has none), at the trial state.
     pub(super) fn limit_utilization(
         &self,
@@ -598,6 +623,16 @@ impl ZeroLength3 {
         self
     }
 
+    /// See `ZeroLength::min_tangent_ratio`.
+    pub(super) fn min_tangent_ratio(&self, node_i: &Node3, node_j: &Node3) -> Option<f64> {
+        min_ratio(
+            &self.materials,
+            &self.frame,
+            &node_i.displacement,
+            &node_j.displacement,
+        )
+    }
+
     /// See `ZeroLength::dof_mask`; friction couples its normal and both shear
     /// directions.
     pub(super) fn dof_mask(&self) -> DofMask {
@@ -735,6 +770,17 @@ pub struct ZeroLengthSection {
 }
 
 impl ZeroLengthSection {
+    /// The smallest tangent ratio over the element's direction materials at the trial displacements (diagnostics;
+    /// the section itself is not probed).
+    pub(super) fn min_tangent_ratio(&self, node_i: &Node, node_j: &Node) -> Option<f64> {
+        min_ratio(
+            &self.materials,
+            &self.frame,
+            &node_i.displacement,
+            &node_j.displacement,
+        )
+    }
+
     pub fn new(node_i: NodeId, node_j: NodeId, section: FiberSection) -> Self {
         ZeroLengthSection {
             node_i,
@@ -843,6 +889,17 @@ pub struct ZeroLengthSection3 {
 }
 
 impl ZeroLengthSection3 {
+    /// The smallest tangent ratio over the element's direction materials at the trial displacements (diagnostics;
+    /// the section itself is not probed).
+    pub(super) fn min_tangent_ratio(&self, node_i: &Node3, node_j: &Node3) -> Option<f64> {
+        min_ratio(
+            &self.materials,
+            &self.frame,
+            &node_i.displacement,
+            &node_j.displacement,
+        )
+    }
+
     pub fn new(node_i: Node3Id, node_j: Node3Id, section: FiberSection3) -> Self {
         ZeroLengthSection3 {
             node_i,

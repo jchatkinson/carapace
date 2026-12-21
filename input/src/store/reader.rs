@@ -86,7 +86,20 @@ pub struct StepRecord {
     pub iterations: u16,
     pub factorizations: u16,
     pub retries: u16,
+    /// A recovered step's `recoveryDetail` (`super::unpack_recovery_detail`); 0 otherwise.
+    pub recovery_detail: u16,
     pub elapsed: f32,
+}
+
+impl StepRecord {
+    /// The verdict on the step's last failed attempt (`VerdictDetail::code`), 0 when none failed.
+    pub fn verdict(&self) -> u32 {
+        (self.flags & super::STEP_VERDICT_MASK) >> super::STEP_VERDICT_SHIFT
+    }
+
+    pub fn carried(&self) -> bool {
+        self.flags & super::STEP_CARRIED != 0
+    }
 }
 
 /// A stage's summary over every sample it produced. `argmin`/`argmax` are engine sample indices (`steps.dat` records).
@@ -349,8 +362,33 @@ impl<R: StoreSource> StoreReader<R> {
                 iterations: u16::from_le_bytes(r[20..22].try_into().unwrap()),
                 factorizations: u16::from_le_bytes(r[22..24].try_into().unwrap()),
                 retries: u16::from_le_bytes(r[24..26].try_into().unwrap()),
+                recovery_detail: u16::from_le_bytes(r[26..28].try_into().unwrap()),
                 elapsed: f32::from_le_bytes(r[28..32].try_into().unwrap()),
             })
+            .collect())
+    }
+
+    /// The failed attempts (`attempts.jsonl`), each a JSON object: `AttemptDetail` plus `stage`. A trailing partial
+    /// line (a run still writing) is skipped.
+    pub fn attempts(&self) -> Result<Vec<serde_json::Value>, String> {
+        self.json_lines(StoreFile::Attempts)
+    }
+
+    /// The per-step events of a `high` run (`events.jsonl`): `StepEventDetail` plus `stage`.
+    pub fn events(&self) -> Result<Vec<serde_json::Value>, String> {
+        self.json_lines(StoreFile::Events)
+    }
+
+    fn json_lines(&self, file: StoreFile) -> Result<Vec<serde_json::Value>, String> {
+        let len = self.source.len(file)? as usize;
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let bytes = self.source.read(file, 0, len)?;
+        Ok(bytes
+            .split(|&b| b == b'\n')
+            .filter(|line| !line.is_empty())
+            .filter_map(|line| serde_json::from_slice(line).ok())
             .collect())
     }
 
