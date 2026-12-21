@@ -208,11 +208,7 @@ mod tests {
             (stress - expected).abs() < 1e-9,
             "expected {expected}, got {stress}"
         );
-    }
-
-    #[test]
-    fn concrete01_carries_no_tension() {
-        let m = Material::concrete01(4.0, 0.002, 3.0, 0.006);
+        // No tension: zero stress and zero tangent at positive strain.
         assert_eq!(m.trial_stress_tangent(0.001), (0.0, 0.0));
     }
 

@@ -135,9 +135,11 @@ impl ConvergenceTest {
             return false;
         }
         match self {
-            ConvergenceTest::NormUnbalance { tol, .. } => ctx.residual.norm() < *tol,
-            ConvergenceTest::NormDispIncr { tol, .. } => ctx.du.norm() < *tol,
-            ConvergenceTest::EnergyIncr { tol, .. } => ctx.du.dot(ctx.residual).abs() < *tol,
+            // OpenSees' CTestNormUnbalance / CTestNormDispIncr / CTestEnergyIncr: 2-norms, `<= tol`, and
+            // the energy is half the product of increment and residual.
+            ConvergenceTest::NormUnbalance { tol, .. } => ctx.residual.norm() <= *tol,
+            ConvergenceTest::NormDispIncr { tol, .. } => ctx.du.norm() <= *tol,
+            ConvergenceTest::EnergyIncr { tol, .. } => 0.5 * ctx.du.dot(ctx.residual).abs() <= *tol,
             ConvergenceTest::Combined {
                 displacement_tol, ..
             } => {
@@ -281,6 +283,24 @@ mod tests {
             du: &du,
             force_tolerance: Some(&tol),
         }));
+    }
+
+    #[test]
+    fn energy_increment_carries_the_one_half_factor_and_inclusive_tolerance() {
+        // 0.5 * |du . r| = 0.5 * |2 * 3| = 3: converged at tol 3 (OpenSees tests `<=`), not at 2.9.
+        let residual = DVector::from_column_slice(&[3.0]);
+        let du = DVector::from_column_slice(&[2.0]);
+        let ctx = IterationContext {
+            residual: &residual,
+            du: &du,
+            force_tolerance: None,
+        };
+        let energy = |tol| ConvergenceTest::EnergyIncr { tol, max_iter: 1 };
+        assert!(energy(3.0).check(&ctx));
+        assert!(!energy(2.9).check(&ctx));
+        let norm = |tol| ConvergenceTest::NormUnbalance { tol, max_iter: 1 };
+        assert!(norm(3.0).check(&ctx));
+        assert!(!norm(2.9).check(&ctx));
     }
 
     #[test]

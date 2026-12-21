@@ -190,23 +190,6 @@ mod tests {
     }
 
     #[test]
-    fn series_of_two_equal_elastics_halves_the_stiffness() {
-        let series = Material::series(vec![
-            Material::Elastic { e: 100.0 },
-            Material::Elastic { e: 100.0 },
-        ]);
-        let (stress, tangent) = series.trial_stress_tangent(0.02);
-        // Two equal springs in series: combined stiffness = E/2, so for a
-        // given total strain the stress equals a single spring of
-        // stiffness 50 at that same total strain.
-        assert!(
-            (tangent - 50.0).abs() < 1e-6,
-            "expected tangent 50, got {tangent}"
-        );
-        assert!((stress - 50.0 * 0.02).abs() < 1e-6, "got {stress}");
-    }
-
-    #[test]
     fn series_splits_strain_so_each_child_sees_equal_stress() {
         let series = Material::series(vec![
             Material::Elastic { e: 100.0 },

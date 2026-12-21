@@ -92,7 +92,7 @@ substeps), `stop.materialLimit` on arc-length stages, the `gaussPoint` quantitie
 the `embeddedBar` recorder, the `bulk` recorder (flat per-step arrays in `StepOutcome.bulkBatches`), the per-step
 controlling material-limit report (`StepOutcome.limitHistory`, element-level), and the segment table in
 `session.modelOutput()`. Principal values on shells record nothing. `docs/input-format.md` documents all of it.
-`wasm-bridge/tests/wire/span_beam.rs` runs the span beam natively and through the wire, bit-identical at every
+`input/tests/wire/span_beam.rs` runs the span beam natively and through the wire, bit-identical at every
 increment including recorders and sliced `advance` budgets. `comparison/wasm_span_beam.mjs` replays the same wire input
 through the built `pkg/` under Node and agrees with native to a worst relative difference of 1.5e-10 (the Newton
 `relative_tol` is 1e-10, so the two converge to slightly different points inside the same band; not bit-identical, but

@@ -5,7 +5,8 @@
 use crate::common::{empty_input, last_sample};
 use carapace_input::input_v1::materials::MaterialSpec;
 use carapace_input::input_v1::sequence::{
-    AlgorithmSpec, DampingSpec, RecorderSpec, SequenceSpec, StageSpec, TangentStrategySpec,
+    AlgorithmSpec, DampingSpec, InitialAccelerationSpec, RecorderSpec, SequenceSpec, StageSpec,
+    TangentStrategySpec,
 };
 use carapace_input::input_v1::tables::*;
 use carapace_input::input_v1::{decode, CarapaceInputV1, DecodeError};
@@ -54,6 +55,7 @@ fn sdof(ndm: u8, damping: DampingSpec) -> CarapaceInputV1 {
     };
     input.sequence = SequenceSpec {
         stages: vec![StageSpec::Transient {
+            initial_acceleration: InitialAccelerationSpec::default(),
             id: "dynamic".into(),
             steps: STEPS,
             dt: 0.01,

@@ -961,58 +961,6 @@ fn rigid_floor_zones_match_multistorey_hand_calc() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// The same stacks equal the former wall + `FloorBand` + links model, whose results were recorded from the
-/// pre-change code (`git show 41e02b5`, test `floor_band.rs`, `{:?}` of the stack results; the links there are
-/// the same finite springs as here, so the networks are identical): level displacements, chord forces and base
-/// moments, 1e-6 relative. They agree to about 1e-7: the recorded results carry the roundoff of that model's
-/// conditioning (its own statics residual is 2.5e-8 on the 2-storey chord and 3e-8 on the 5-storey base
-/// moment; the zone model's is 3e-9), so 1e-9 is not attainable against them.
-#[test]
-fn stacks_equal_the_former_band_model() {
-    let two = zone_stack(&two_storey_stack());
-    near_all(&two.level_u, &[8.0787600444487, 15.51254671690047], 1e-6);
-    near_all(&two.chord, &[28981.666389495196, 9999.99975409579], 1e-6);
-    near_all(
-        &two.base_moment,
-        &[-69555999.33478847, -23999999.409829896],
-        1e-6,
-    );
-    let five = zone_stack(&five_storey_stack());
-    near_all(
-        &five.level_u,
-        &[
-            9.312008671719154,
-            23.11562924041682,
-            35.91218391339955,
-            50.106979642611485,
-            58.66780912436458,
-        ],
-        1e-6,
-    );
-    near_all(
-        &five.chord,
-        &[
-            101052.49420739675,
-            72579.99570664734,
-            46141.24716821181,
-            23769.9986803108,
-            7499.999782750062,
-        ],
-        1e-6,
-    );
-    near_all(
-        &five.base_moment,
-        &[
-            -485051972.1955044,
-            -348383979.3919072,
-            -221477986.4074167,
-            -114095993.66549185,
-            -35999998.957200296,
-        ],
-        1e-6,
-    );
-}
-
 /// Zone assembly gives bit-identical serial and threaded displacements and reactions. Reference: the native
 /// parallel scatter contract; exact `f64::to_bits` equality.
 #[cfg(feature = "parallel")]

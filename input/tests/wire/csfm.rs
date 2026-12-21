@@ -45,26 +45,154 @@ fn material_error(spec: serde_json::Value) -> DecodeError {
     decode(input_with(json!([]), json!([spec]))).expect_err("must be rejected")
 }
 
+/// The overridden concrete of `csfm_concrete_matches_native_constructor`.
+fn overridden_concrete() -> serde_json::Value {
+    concrete(json!({
+        "fck": 40.0, "ecm": 30000.0, "law": "elasticIdeallyPlastic",
+        "softening": false, "tensileRegularization": 0.01,
+    }))
+}
+
+/// One 100 x 100 mm quad (thickness 1) of plane material `material` inside a frame of four stiff
+/// elastic edge trusses (`EA / L = 2e6` each), which carry nearly all of the load, so the
+/// concrete's strain is set by the trusses (`eps_x ~ -0.00117`, `eps_y ~ +0.002`, uniform) and the
+/// analysis stays well posed on any branch of the concrete law. Returns Gauss point 0's recorded
+/// `(strain, stress)` after the single load step.
+fn csfm_material_point(material: u32) -> ([f64; 3], [f64; 3]) {
+    use carapace_input::input_v1::sequence::GaussQuantity;
+    let mut input = input_with(
+        json!([concrete(json!({})), overridden_concrete()]),
+        json!([{ "kind": "elastic", "e": 200000.0 }]),
+    );
+    let mut value = serde_json::to_value(&input).unwrap();
+    value["nodes"] = json!({
+        "coords": [0.0, 0.0, 100.0, 0.0, 100.0, 100.0, 0.0, 100.0],
+        "fixed": [3, 2, 0, 1],
+        "massNodeIndex": [], "mass": [],
+    });
+    value["quads"] = json!({
+        "nodeIds": [0, 1, 2, 3], "thickness": [1.0], "material": [material], "density": [0.0],
+        "formulation": ["full"],
+    });
+    value["trusses"] = json!({
+        "nodeI": [0, 3, 0, 1], "nodeJ": [1, 2, 3, 2], "area": [1000.0, 1000.0, 1000.0, 1000.0],
+        "material": [0, 0, 0, 0], "density": [0.0, 0.0, 0.0, 0.0],
+    });
+    value["loadPatterns"] =
+        json!({ "series": [{ "kind": "linear", "slope": 1.0 }], "scaleFactor": [1.0] });
+    // Two trusses per direction, 4e6 N/mm together: 0.118 mm of shortening in x, 0.2 mm of
+    // stretch in y, split over the two loaded nodes of each edge.
+    let (fx, fy) = (-0.5 * 4e6 * 0.118, 0.5 * 4e6 * 0.2);
+    value["nodalLoads"] = json!({
+        "pattern": [0, 0, 0, 0], "node": [1, 2, 2, 3], "dof": [0, 0, 1, 1],
+        "value": [fx, fx, fy, fy], "stage": [0, 0, 0, 0],
+    });
+    input = serde_json::from_value(value).unwrap();
+    let mut recorders = Vec::new();
+    for quantity in [GaussQuantity::Strain, GaussQuantity::Stress] {
+        for component in 0..3 {
+            recorders.push(RecorderSpec::GaussPoint {
+                element_kind: ElementKind::Quad4,
+                element_index: 0,
+                point: 0,
+                quantity,
+                component,
+            });
+        }
+    }
+    input.sequence = SequenceSpec {
+        stages: vec![StageSpec::Static {
+            id: "load".to_string(),
+            steps: 4,
+            integrator: IntegratorSpec::LoadControl { increment: 0.25 },
+            algorithm: AlgorithmSpec::Newton {
+                tangent: Default::default(),
+                line_search: None,
+            },
+            convergence: Some(ConvergenceSpec::NormDispIncr {
+                tol: 1e-12,
+                max_iter: 50,
+            }),
+            hold_patterns_after: vec![],
+        }],
+        recorders,
+    };
+    let mut session = decode(input).expect("csfm concrete decodes");
+    let outcome = session.advance(10);
+    assert!(outcome.done && outcome.error.is_none(), "{outcome:?}");
+    let v = |k: usize| crate::common::last_sample(&outcome, k).unwrap().1;
+    ([v(0), v(1), v(2)], [v(3), v(4), v(5)])
+}
+
+/// The decoded `csfmConcrete` entries (the default, and one overriding every field) behave exactly
+/// like `PlaneMaterial::csfm_concrete` built natively with the same arguments: the stress the
+/// decoded quad recorded at its Gauss point equals the native material's stress at the recorded
+/// strain (the law is stateless). The strain state is biaxial (`eps_y = +0.002`, so `kc2 = 1 /
+/// (0.8 + 0.28) ~ 0.926` with softening; `eps_x ~ -0.00117`) and chosen so every wire field changes
+/// the stress: each native material with one argument changed must give a different stress, so a
+/// wrong `fck`/`ecm`/`law`/`softening`/`tensileRegularization` mapping fails. For the overridden
+/// material, `Ecm * eps_x ~ 35 MPa` lies between the softened cap `eta_fc fck kc2 = 0.909 * 40 *
+/// 0.926 ~ 33.6` and the unsoftened one `0.909 * 40 ~ 36.3` (`eta_fc = (30 / 40)^(1/3)`), so
+/// softening matters even on the elastic branch.
 #[test]
 fn csfm_concrete_matches_native_constructor() {
-    let input = input_with(
-        json!([
-            concrete(json!({})),
-            concrete(json!({
-                "fck": 40.0, "ecm": 30000.0, "law": "elasticIdeallyPlastic",
-                "softening": false, "tensileRegularization": 0.01,
-            })),
-        ]),
-        json!([]),
+    use carapace_core::model::PlaneVector;
+    let (pr, eip) = (
+        CsfmConcreteLaw::ParabolaRectangle,
+        CsfmConcreteLaw::ElasticIdeallyPlastic,
     );
-    assert_eq!(input.plane_materials.len(), 2);
-    // Decoding an element-free model succeeds; the constructor mapping is checked by building the
-    // same materials natively and comparing the fields the wire carries.
-    decode(input).expect("csfm concrete decodes");
-    let native =
-        PlaneMaterial::csfm_concrete(30.0, None, CsfmConcreteLaw::ParabolaRectangle, true, None)
-            .unwrap();
-    assert!(matches!(native, PlaneMaterial::CsfmConcrete(_)));
+    let native = |fck, ecm, law, softening, gamma| {
+        PlaneMaterial::csfm_concrete(fck, ecm, law, softening, gamma).unwrap()
+    };
+    // (decoded material index, native twin, natives with one argument changed)
+    let cases = [
+        (
+            0,
+            native(30.0, None, pr, true, None),
+            vec![
+                native(35.0, None, pr, true, None),
+                native(30.0, None, eip, true, None),
+                native(30.0, None, pr, false, None),
+                native(30.0, None, pr, true, Some(0.01)),
+            ],
+        ),
+        (
+            1,
+            native(40.0, Some(30000.0), eip, false, Some(0.01)),
+            vec![
+                native(30.0, Some(30000.0), eip, false, Some(0.01)),
+                native(40.0, None, eip, false, Some(0.01)),
+                native(40.0, Some(30000.0), pr, false, Some(0.01)),
+                native(40.0, Some(30000.0), eip, true, Some(0.01)),
+                native(40.0, Some(30000.0), eip, false, None),
+                native(40.0, Some(30000.0), eip, false, Some(0.02)),
+            ],
+        ),
+    ];
+    for (index, twin, wrong) in cases {
+        let (strain, stress) = csfm_material_point(index);
+        assert!(
+            strain[0] < -0.00113 && strain[0] > -0.00121 && (strain[1] - 0.002).abs() < 1e-4,
+            "material {index}: strain {strain:?} left the discriminating band"
+        );
+        let strain = PlaneVector::from(strain);
+        let (want, _) = twin.trial_stress_tangent(&strain);
+        for k in 0..3 {
+            assert!(
+                (stress[k] - want[k]).abs() <= 1e-12 * want.abs().max(),
+                "material {index}: stress[{k}] decoded {} vs native {}",
+                stress[k],
+                want[k]
+            );
+        }
+        for (w, other) in wrong.iter().enumerate() {
+            let (got, _) = other.trial_stress_tangent(&strain);
+            assert!(
+                (got - want).abs().max() > 1e-6 * want.abs().max(),
+                "material {index}: variant {w} is indistinguishable at {strain:?}"
+            );
+        }
+    }
 }
 
 #[test]

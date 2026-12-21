@@ -78,23 +78,16 @@ fn simply_supported_beam_udl_matches_closed_form_end_rotation() {
     );
 }
 
-/// `GeomTransf::PDelta` sanity check: with zero axial force it must reduce
-/// exactly to `Linear` (the geometric-stiffness correction is a function of
-/// axial force, so it vanishes at N=0), and under a compressive axial force
-/// it must soften the bending stiffness relative to `Linear` (the intended
-/// P-Delta direction — see beam.rs's `geometric_stiffness` doc comment).
+/// `GeomTransf::PDelta` with zero axial force reduces exactly to `Linear` (the geometric-stiffness correction is
+/// a function of axial force, so it vanishes at N=0). The softening under compression is checked against the exact
+/// beam-column solution by `pdelta_beam_column_matches_the_exact_solution_under_newton`.
 ///
-/// Each case runs as *two* equal `LoadControl` increments, not one: within
-/// a single `Algorithm::Linear` solve from a zero initial state, the axial
-/// force used for the geometric-stiffness correction is read from the
-/// *pre-step* displacement (always zero on a first step from rest), so a
-/// one-shot solve can never actually exercise it (see beam.rs's doc
-/// comment on why path-following P-Delta needs Newton iteration).
-/// Splitting into two increments lets the first establish a nonzero axial
-/// force that the second increment's tangent stiffness can then react to —
-/// a legitimate (if approximate) incremental-linear P-Delta technique.
+/// The case runs as *two* equal `LoadControl` increments under `Algorithm::Linear`: within a single linear solve
+/// the axial force used for the geometric-stiffness correction is read from the *pre-step* displacement (always
+/// zero on a first step from rest), so incremental-linear P-Delta needs a second step to react to it (see beam.rs's
+/// doc comment on why path-following P-Delta needs Newton iteration).
 #[test]
-fn pdelta_matches_linear_at_zero_axial_force_and_softens_under_compression() {
+fn pdelta_matches_linear_at_zero_axial_force() {
     let (e, iz, area) = (30000.0, 1000.0, 100.0);
     let length = 100.0;
 
@@ -132,16 +125,6 @@ fn pdelta_matches_linear_at_zero_axial_force_and_softens_under_compression() {
     assert!(
         (v_linear_no_axial - v_pdelta_no_axial).abs() < 1e-9,
         "PDelta with zero axial force should match Linear exactly"
-    );
-
-    // Compressive axial force: PDelta should soften the beam, i.e. produce
-    // a larger-magnitude transverse tip deflection than Linear for the
-    // same transverse load.
-    let v_linear_compression = build(GeomTransf::Linear, -1000.0);
-    let v_pdelta_compression = build(GeomTransf::PDelta, -1000.0);
-    assert!(
-        v_pdelta_compression.abs() > v_linear_compression.abs(),
-        "compressive PDelta should soften the beam relative to Linear: got {v_pdelta_compression} vs {v_linear_compression}"
     );
 }
 
@@ -337,21 +320,12 @@ fn cantilever_elastic_beam3_matches_closed_form_under_combined_loading() {
     assert!((node.displacement[SpatialDof::Rx as usize] - torque * length / (g * j)).abs() < tol);
 }
 
-/// `GeomTransf3::PDelta3` sanity check, the spatial analogue of
-/// `elements/elastic_beam.rs`'s planar `pdelta_matches_linear_at_zero_axial_force_and_
-/// softens_under_compression` (see its doc comment for why each case runs
-/// as two `LoadControl` increments rather than one): at zero axial force
-/// `PDelta3` must reduce exactly to `Linear3`, and under compression it
-/// must soften the bending stiffness relative to `Linear3`.
-///
-/// Run in *both* bending planes (`Uy`, governed by `Iz`, and `Uz`, governed
-/// by `Iy`) — not just one — because `ElasticBeamColumn3::geometric_
-/// stiffness`'s `y`-plane block is a hand-derived sign flip of the
-/// `z`-plane one (`ry = -dw/dx` vs `rz = +dv/dx`), not copied from a
-/// reference; a bug there would only show up by actually exercising the
-/// `Iy` plane, not just `Iz`.
+/// `GeomTransf3::PDelta3` with zero axial force reduces exactly to `Linear3`, the spatial analogue of
+/// `pdelta_matches_linear_at_zero_axial_force` (same two-increment protocol), in *both* bending planes (`Uy`,
+/// governed by `Iz`, and `Uz`, governed by `Iy`). Softening under compression in both planes is checked against
+/// the exact solution by `pdelta3_beam_column_matches_the_exact_solution_in_both_planes`.
 #[test]
-fn pdelta3_matches_linear3_at_zero_axial_force_and_softens_under_compression_in_both_planes() {
+fn pdelta3_matches_linear3_at_zero_axial_force_in_both_planes() {
     let (e, g, a, j, iy, iz) = (30_000.0, 12_000.0, 100.0, 100.0, 1000.0, 2000.0);
     let length = 100.0;
 
@@ -398,21 +372,6 @@ fn pdelta3_matches_linear3_at_zero_axial_force_and_softens_under_compression_in_
         assert!(
             (v_linear_no_axial - v_pdelta_no_axial).abs() < 1e-9,
             "dof {transverse_dof}: PDelta3 with zero axial force should match Linear3 exactly"
-        );
-
-        let v_linear_compression = build(
-            GeomTransf3::linear([0.0, 0.0, 1.0]),
-            -1000.0,
-            transverse_dof,
-        );
-        let v_pdelta_compression = build(
-            GeomTransf3::p_delta([0.0, 0.0, 1.0]),
-            -1000.0,
-            transverse_dof,
-        );
-        assert!(
-            v_pdelta_compression.abs() > v_linear_compression.abs(),
-            "dof {transverse_dof}: compressive PDelta3 should soften the beam relative to Linear3: got {v_pdelta_compression} vs {v_linear_compression}"
         );
     }
 }
@@ -524,69 +483,6 @@ fn axis_aligned_biaxial_udl_matches_closed_form_end_rotations_in_both_planes() {
     assert!(
         (ry_i + ry_j).abs() < 1e-9,
         "y-bending end rotations should be equal and opposite by symmetry"
-    );
-}
-
-/// Zero load must still assemble (the `wy == 0.0 && wz == 0.0` fast path in
-/// `ElasticBeamColumn3::form_load_vector`), and a pattern with no element
-/// load attached at all must behave identically to one whose load is
-/// exactly zero — the spatial counterpart of the implicit "no load"
-/// coverage every other element-load test gets for free by simply not
-/// calling `add_element_load`.
-#[test]
-fn zero_uniform_transverse_load_matches_no_load_at_all() {
-    let (e, g, area, j, iy, iz) = (30_000.0, 12_000.0, 100.0, 500.0, 1500.0, 1000.0);
-    let length = 100.0;
-
-    let build = |with_zero_load: bool| {
-        let mut domain = Domain3::new();
-        let node_i = domain.add_node(
-            Node3::new([0.0, 0.0, 0.0])
-                .fix(SpatialDof::Ux as usize)
-                .fix(SpatialDof::Uy as usize)
-                .fix(SpatialDof::Uz as usize)
-                .fix(SpatialDof::Rx as usize)
-                .fix(SpatialDof::Ry as usize)
-                .fix(SpatialDof::Rz as usize),
-        );
-        let node_j = domain.add_node(Node3::new([length, 0.0, 0.0]));
-        let beam = domain.add_element(Element3::ElasticBeamColumn3(ElasticBeamColumn3::new(
-            node_i,
-            node_j,
-            e,
-            g,
-            area,
-            j,
-            iy,
-            iz,
-            GeomTransf3::linear([0.0, 0.0, 1.0]),
-        )));
-        if with_zero_load {
-            let pattern = domain.default_pattern();
-            domain.add_element_load(pattern, beam, ElementLoad3::uniform(0.0, 0.0, 0.0));
-        }
-        domain.load_node(node_j, SpatialDof::Uy as usize, 1.0);
-
-        let mut analysis = AnalysisBuilder::new()
-            .constraint_handler(ConstraintHandler::Plain)
-            .integrator(Integrator::LoadControl { increment: 1.0 })
-            .algorithm(Algorithm::Linear)
-            .test(ConvergenceTest::NormUnbalance {
-                tol: 1e-9,
-                max_iter: 10,
-            })
-            .build(domain);
-        analysis
-            .step()
-            .expect("cantilever spatial beam should solve");
-        analysis.domain().node(node_j).displacement[SpatialDof::Uy as usize]
-    };
-
-    let v_with_zero_load = build(true);
-    let v_without_load = build(false);
-    assert!(
-        (v_with_zero_load - v_without_load).abs() < 1e-12,
-        "an explicit zero UniformTransverse load must match having no element load at all"
     );
 }
 

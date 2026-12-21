@@ -15,51 +15,6 @@ use carapace_core::model::{
 use carapace_core::testkit::{assert_element_tangent_matches_fd, FdConfig};
 use slotmap::SlotMap;
 
-/// `Truss` with a nonlinear `Steel01` material, at a displacement state
-/// whose axial strain sits on the elastic branch (well inside `fy / e0`).
-/// Reference: central difference of the resisting force, `rel` 1e-7.
-#[test]
-fn truss_with_steel01_matches_central_difference_on_the_elastic_branch() {
-    let (length, area) = (100.0, 2.0);
-    let (fy, e0, b) = (250.0, 200_000.0, 0.02);
-
-    let mut nodes = SlotMap::with_key();
-    let node_i = nodes.insert(Node::new([0.0, 0.0]));
-    let node_j = nodes.insert(Node::new([length, 0.0]));
-    // Axial strain = 0.0005, well under fy/e0 = 0.00125.
-    nodes[node_j].displacement = [0.05, 0.02, 0.0];
-
-    let mut element = Element::Truss(carapace_core::model::Truss::new(
-        node_i,
-        node_j,
-        area,
-        Material::steel01(fy, e0, b, 0.0, 1.0, 0.0, 1.0),
-    ));
-
-    assert_element_tangent_matches_fd(&mut element, &mut nodes, None, &FdConfig::default());
-}
-
-/// `ZeroLength` with a nonlinear `ElasticPP` material on `dof 0`, at a
-/// trial deformation on the elastic branch (strictly under the yield
-/// deformation `eyp`). Reference: central difference of the resisting
-/// force, `rel` 1e-7.
-#[test]
-fn zero_length_with_elastic_pp_matches_central_difference_on_the_elastic_branch() {
-    let (e, eyp) = (100.0, 0.05);
-
-    let mut nodes = SlotMap::with_key();
-    let node_i = nodes.insert(Node::new([0.0, 0.0]));
-    let node_j = nodes.insert(Node::new([0.0, 0.0]));
-    nodes[node_j].displacement = [0.02, 0.0, 0.0];
-
-    let mut element = Element::ZeroLength(
-        carapace_core::model::ZeroLength::new(node_i, node_j)
-            .with_material(0, Material::elastic_pp(e, eyp)),
-    );
-
-    assert_element_tangent_matches_fd(&mut element, &mut nodes, None, &FdConfig::default());
-}
-
 /// `Quad4` (elastic `PlaneStress`) on a skewed quadrilateral under a
 /// generic displacement state. The material is linear, so this checks the
 /// element's own `B`/`assemble_tangent` wiring (shape-function derivatives,

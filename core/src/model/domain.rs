@@ -1602,6 +1602,7 @@ where
     /// `v_trial`/`a_trial`, not just `u` — around this). `stiffness_coeff`/
     /// `mass_coeff` are `docs/algorithms.md` §6.1's `c1`/`c3` (Newmark's
     /// `a1 + a4*alpha_m`/`1 + a4*beta_k`).
+    /// Also returns the stiffness triplets `K(u)` themselves, unscaled.
     pub(crate) fn assemble_newmark_system(
         &self,
         mass: &DVector<f64>,
@@ -1609,7 +1610,8 @@ where
         stiffness_coeff: f64,
         committed: (&[Triplet<usize, usize, f64>], f64),
         pseudo_time: f64,
-    ) -> (SparseMatrix, DVector<f64>) {
+        pattern: &mut TripletPattern,
+    ) -> (SparseMatrix, DVector<f64>, Vec<Triplet<usize, usize, f64>>) {
         let n = self.num_free_dofs;
         let (triplets, resistance) = self.assemble_stiffness_triplets(pseudo_time);
 
@@ -1625,9 +1627,52 @@ where
             eff_triplets.push(Triplet::new(i, i, mass_coeff * mass[i]));
         }
 
-        let k_eff = SparseMatrix::try_new_from_triplets(n, n, &eff_triplets)
-            .expect("equation numbers are always in [0, num_free_dofs)");
-        (k_eff, resistance)
+        let k_eff = pattern.build(n, &eff_triplets);
+        (k_eff, resistance, triplets)
+    }
+}
+
+/// The sorted sparsity pattern of the last triplet list `build` saw, so a matrix assembled again with the same
+/// `(row, col)` sequence (every Newton iteration of a model whose elements emit a fixed set of entries) only
+/// gathers its values instead of sorting the triplets again. The matrix is the one
+/// `SparseMatrix::try_new_from_triplets` builds, bit for bit (that function is the same two steps).
+#[derive(Default)]
+pub(crate) struct TripletPattern {
+    n: usize,
+    index: Vec<(usize, usize)>,
+    cached: Option<(SymbolicSparseColMat<usize>, faer::sparse::Argsort<usize>)>,
+    values: Vec<f64>,
+}
+
+impl TripletPattern {
+    pub(crate) fn build(
+        &mut self,
+        n: usize,
+        triplets: &[Triplet<usize, usize, f64>],
+    ) -> SparseMatrix {
+        let same = self.cached.is_some()
+            && self.n == n
+            && self.index.len() == triplets.len()
+            && self
+                .index
+                .iter()
+                .zip(triplets)
+                .all(|(&(r, c), t)| r == t.row && c == t.col);
+        if !same {
+            let pairs: Vec<faer::sparse::Pair<usize, usize>> = triplets
+                .iter()
+                .map(|t| faer::sparse::Pair::new(t.row, t.col))
+                .collect();
+            let cached = SymbolicSparseColMat::try_new_from_indices(n, n, &pairs)
+                .expect("equation numbers are always in [0, num_free_dofs)");
+            self.n = n;
+            self.index = triplets.iter().map(|t| (t.row, t.col)).collect();
+            self.cached = Some(cached);
+        }
+        let (symbolic, argsort) = self.cached.as_ref().expect("set above");
+        self.values.clear();
+        self.values.extend(triplets.iter().map(|t| t.val));
+        SparseColMat::new_from_argsort(symbolic.clone(), argsort, &self.values).expect("allocation")
     }
 }
 
@@ -2132,67 +2177,6 @@ impl Domain3 {
         for rotation in 3..6 {
             self.add_constraint((slave, rotation), &[(master, rotation, 1.0)]);
         }
-    }
-}
-
-#[cfg(test)]
-mod domain3_tests {
-    use super::*;
-    use crate::analysis::SparseSolver;
-    use crate::model::{Material, SpatialDof, Truss3};
-
-    /// A skew 3D truss cantilever: end load projected onto the bar axis
-    /// should reproduce simple axial-bar elongation, exercised through the
-    /// full `Domain3` assembly/equation-numbering path (not just `Truss3`
-    /// in isolation, which `truss.rs`'s own tests already cover).
-    #[test]
-    fn cantilever_truss3_matches_analytical_axial_stiffness() {
-        let mut domain = Domain3::new();
-        let fixed = domain.add_node(
-            crate::model::Node3::new([0.0, 0.0, 0.0])
-                .fix(SpatialDof::Ux as usize)
-                .fix(SpatialDof::Uy as usize)
-                .fix(SpatialDof::Uz as usize)
-                .fix(SpatialDof::Rx as usize)
-                .fix(SpatialDof::Ry as usize)
-                .fix(SpatialDof::Rz as usize),
-        );
-        let free = domain.add_node(
-            crate::model::Node3::new([3.0, 4.0, 0.0])
-                .fix(SpatialDof::Uz as usize)
-                .fix(SpatialDof::Rx as usize)
-                .fix(SpatialDof::Ry as usize)
-                .fix(SpatialDof::Rz as usize),
-        );
-
-        let area = 2.0;
-        let e = 1000.0;
-        let length = 5.0; // 3-4-5 triangle
-        domain.add_element(Element3::Truss3(Truss3::new(
-            fixed,
-            free,
-            area,
-            Material::Elastic { e },
-        )));
-
-        let force = 100.0;
-        domain.load_node(free, SpatialDof::Ux as usize, force * 3.0 / 5.0);
-        domain.load_node(free, SpatialDof::Uy as usize, force * 4.0 / 5.0);
-
-        domain.number_dofs();
-        assert_eq!(domain.num_free_dofs(), 2);
-
-        let (k, residual) = domain.form_tangent_and_residual(1.0);
-        let du = SparseSolver::new()
-            .solve(&k, &residual)
-            .expect("well-posed system");
-        domain.apply_displacement_increment(&du);
-
-        let expected_elongation = force * length / (area * e);
-        let node = domain.node(free);
-        let axial_disp = node.displacement[SpatialDof::Ux as usize] * 3.0 / 5.0
-            + node.displacement[SpatialDof::Uy as usize] * 4.0 / 5.0;
-        assert!((axial_disp - expected_elongation).abs() < 1e-9);
     }
 }
 

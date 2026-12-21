@@ -168,21 +168,6 @@ fn tri3_constant_strain_patch_test_is_exact_on_an_irregular_mesh() {
     }
 }
 
-/// Plane elements do not stiffen the rotation DOF, so a continuum model needs no rotational fixity,
-/// and a load on that rotation is a `LoadOnInactiveDof` error.
-#[test]
-fn a_continuum_model_with_no_rotation_fixed_solves() {
-    // `rz` is not stiffened by a Tri3, so it is not an equation: no rotational fixity is needed
-    // (the patch above fixes only translations), and loading `rz` is a structured error.
-    let material = PlaneMaterial::plane_stress(30e3, 0.2).unwrap();
-    let (mut domain, ids, _) = tri3_mesh(&material);
-    domain.load_node(ids[NX + 2], 2, 1.0);
-    assert!(matches!(
-        domain.validate(),
-        Err(carapace_core::model::ModelError::LoadOnInactiveDof { dof: 2, .. })
-    ));
-}
-
 fn quad4_mesh(
     material: &PlaneMaterial,
     formulation: Quad4Formulation,

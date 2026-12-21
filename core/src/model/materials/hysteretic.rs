@@ -28,7 +28,7 @@ pub enum HystereticLoad {
 /// `CrotNu`); `energy_d` is cumulative dissipated energy, used only to
 /// compute the damage factor on a reversal; `load` mirrors
 /// `CloadIndicator`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HystereticFields {
     pub mom1p: f64,
     pub rot1p: f64,

@@ -178,6 +178,7 @@ fn refine_peak(points: &[(f64, f64)]) -> f64 {
 /// not a parity figure, since there is no independent reference for it.
 /// The two radii run on separate threads.
 #[test]
+#[ignore = "slow CSFM run (~35 s debug): skipped by plain `cargo test`; CI runs it via --include-ignored"]
 fn arc_length_passes_the_flexural_limit_point() {
     let (coarse, fine) = std::thread::scope(|scope| {
         let coarse = scope.spawn(|| run_arc_length(1.0));
@@ -244,6 +245,7 @@ fn arc_length_passes_the_flexural_limit_point() {
 /// coincidence worth recording, not a parity claim (nothing here ties the
 /// two algorithms' numbers together).
 #[test]
+#[ignore = "slow CSFM run (~35 s debug): skipped by plain `cargo test`; CI runs it via --include-ignored"]
 fn load_control_stops_at_or_below_the_peak() {
     let refined_peak = FLEXURAL_PEAK;
     let model = span_beam_model(50.0 * KIP);
