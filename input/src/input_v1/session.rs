@@ -16,7 +16,7 @@
 use carapace_core::analysis::{
     modal_analysis, Algorithm, Analysis, AnalysisBuilder, AnalysisError, ArcFailure, ArcStepInfo,
     ConstraintHandler, ConvergenceTest, GroundMotion, InitialAcceleration, Integrator, Mode,
-    RayleighDamping, StopReason, TransientAnalysis,
+    RayleighDamping, Recovery, StopReason, TransientAnalysis,
 };
 use carapace_core::model::NodeKey;
 use carapace_core::model::{
@@ -878,6 +878,7 @@ pub(super) enum CompiledStageKind<NId> {
         dt: f64,
         ground_motions: Vec<GroundMotion>,
         initial_acceleration: InitialAcceleration,
+        recovery: Option<Recovery>,
     },
 }
 
@@ -982,6 +983,29 @@ pub struct StepDiagnostic {
     pub factorizations: u32,
     /// Present under `loadControlCutbacks` only.
     pub cutback: Option<CutbackDetail>,
+    /// Present for a transient step that failed at first and `recovery` got through.
+    pub recovery: Option<RecoveryDetail>,
+}
+
+impl StepDiagnostic {
+    /// Failed attempts before the step was accepted: halvings under `loadControlCutbacks`, retries under a
+    /// transient stage's `recovery` (the results store's `retries`).
+    pub fn retries(&self) -> u32 {
+        self.cutback.map_or(0, |c| c.retries) + self.recovery.map_or(0, |r| r.failed_attempts)
+    }
+}
+
+/// How a transient step got through after its first attempt failed (`core::RecoveryInfo`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryDetail {
+    /// Attempts that failed, the first one included.
+    pub failed_attempts: u32,
+    /// Converged pieces the step was taken in (`1`: a fallback algorithm took it whole).
+    pub pieces: u32,
+    /// The smallest piece's size.
+    pub smallest_dt: f64,
 }
 
 /// `loadControlCutbacks` substepping of one step: it asked for `nominalIncrement` and halved
@@ -1760,6 +1784,7 @@ where
                 dt,
                 ground_motions,
                 initial_acceleration,
+                recovery,
             } => {
                 let resolved = (|| -> Result<RayleighDamping, AnalysisError> {
                     let Some(anchors) = modal_anchors else {
@@ -1796,6 +1821,9 @@ where
                             analysis = analysis.with_ground_motion(motion);
                         }
                         analysis = analysis.with_initial_acceleration(*initial_acceleration);
+                        if let Some(recovery) = recovery {
+                            analysis = analysis.with_recovery(recovery.clone());
+                        }
                         self.runner = Some(StageRunner::Transient {
                             analysis,
                             steps_remaining: stage.steps,
@@ -1862,6 +1890,7 @@ where
                         accepted_increment: info.accepted_increment,
                         retries: info.retries,
                     }),
+                    recovery: None,
                 });
                 // Under `loadControlCutbacks` a call accepts one substep; the nominal increment
                 // only counts as done once its uncovered remainder has been taken too.
@@ -1890,6 +1919,11 @@ where
                     iterations: result.iterations as u32,
                     factorizations: result.factorizations as u32,
                     cutback: None,
+                    recovery: result.recovery.map(|info| RecoveryDetail {
+                        failed_attempts: info.failed_attempts,
+                        pieces: info.pieces,
+                        smallest_dt: info.smallest_dt,
+                    }),
                 });
                 *steps_remaining -= 1;
             }

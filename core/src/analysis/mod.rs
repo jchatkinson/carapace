@@ -42,5 +42,6 @@ pub use solver::{SparseFactorization, SparseSolver};
 pub use state::{Analysis, Analysis3, CutbackInfo, StepResult};
 pub use tangent_strategy::TangentStrategy;
 pub use transient::{
-    InitialAcceleration, TransientAnalysis, TransientAnalysis3, TransientStepResult,
+    InitialAcceleration, Recovery, RecoveryInfo, TransientAnalysis, TransientAnalysis3,
+    TransientStepResult,
 };

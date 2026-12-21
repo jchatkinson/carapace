@@ -7,7 +7,7 @@
 use carapace_core::analysis::{
     Algorithm, AnalysisError, ArcDirection, ArcLength, ArcPredictor, ArcScales, ArcSeed,
     Backtracking, ConvergenceTest, DisplacementTarget, GroundMotion, InitialAcceleration,
-    Integrator, LineSearch, LoadFactorTarget, MaterialLimitTarget, RayleighDamping,
+    Integrator, LineSearch, LoadFactorTarget, MaterialLimitTarget, RayleighDamping, Recovery,
     TangentStrategy,
 };
 use carapace_core::model::{LimitStateConfig, LoadPatternId, LoadSeries};
@@ -16,8 +16,8 @@ use super::shared::check_dof_within;
 use crate::input_v1::error::DecodeError;
 use crate::input_v1::sequence::{
     AlgorithmSpec, ArcDirectionSpec, ArcLengthSpec, ArcPredictorSpec, ArcScalesSpec,
-    ConvergenceSpec, InitialAccelerationSpec, IntegratorSpec, LineSearchSpec, StageSpec,
-    TangentStrategySpec,
+    ConvergenceSpec, InitialAccelerationSpec, IntegratorSpec, LineSearchSpec, RecoverySpec,
+    StageSpec, TangentStrategySpec,
 };
 use crate::input_v1::session::{CompiledStage, CompiledStageKind};
 use crate::input_v1::tables::TimeSeriesSpec;
@@ -180,11 +180,16 @@ pub(super) fn compile_stages<NId: Copy, EId: Copy, Load: Clone>(
                     algorithm,
                     convergence,
                     initial_acceleration,
+                    recovery,
                     ..
                 } => {
                     if !dt.is_finite() || *dt <= 0.0 {
                         return Err(invalid_option(stage.id(), "dt"));
                     }
+                    let recovery = recovery
+                        .as_ref()
+                        .map(|spec| recovery_of(spec, stage.id()))
+                        .transpose()?;
                     let modal_anchors = damping.modal_anchors;
                     let damping = RayleighDamping::new(damping.alpha_m, damping.beta_k)
                         .with_committed_stiffness(damping.beta_k_comm.unwrap_or(0.0));
@@ -223,6 +228,7 @@ pub(super) fn compile_stages<NId: Copy, EId: Copy, Load: Clone>(
                                     InitialAcceleration::Equilibrium
                                 }
                             },
+                            recovery,
                         },
                     )
                 }
@@ -253,6 +259,34 @@ fn tangent_of(spec: TangentStrategySpec) -> TangentStrategy {
         TangentStrategySpec::ReuseAtStepStart => TangentStrategy::ReuseAtStepStart,
         TangentStrategySpec::Initial => TangentStrategy::Initial,
     }
+}
+
+/// At most this many halvings: `dt / 2^20` is far below any useful step, and the pieces double each time.
+const MAX_HALVINGS: u32 = 20;
+
+fn recovery_of(spec: &RecoverySpec, stage: &str) -> Result<Recovery, DecodeError> {
+    let attempts = spec
+        .attempts
+        .iter()
+        .map(|attempt| {
+            let algorithm = match attempt.algorithm {
+                // `linear` never fails to converge, so it cannot get past a step that did.
+                AlgorithmSpec::Linear => Err(invalid_option(stage, "recovery.attempts.algorithm")),
+                algorithm => algorithm_of(algorithm, stage),
+            }?;
+            if attempt.max_iter == 0 {
+                return Err(invalid_option(stage, "recovery.attempts.maxIter"));
+            }
+            Ok((algorithm, attempt.max_iter as usize))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if spec.max_halvings > MAX_HALVINGS {
+        return Err(invalid_option(stage, "recovery.maxHalvings"));
+    }
+    Ok(Recovery {
+        attempts,
+        max_halvings: spec.max_halvings,
+    })
 }
 
 fn algorithm_of(spec: AlgorithmSpec, stage: &str) -> Result<Algorithm, DecodeError> {

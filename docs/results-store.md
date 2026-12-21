@@ -41,7 +41,8 @@ Readers refuse a `storeVersion` they don't know. A reader may see a manifest whi
 
 `u32 stage, u32 flags, f64 time, i32 recorded, u16 iterations, u16 factorizations, u16 retries, u16 pad, f32 elapsed`
 
-- flags: 1 = recorded (it has a row), 2 = cutback, 4 = initial (`recordInitial`'s sample before the stage's first step);
+- flags: 1 = recorded (it has a row), 2 = cutback (a `loadControlCutbacks` halving, or a transient step that
+  `recovery` got through; `retries` counts the failed attempts), 4 = initial (`recordInitial`'s sample before the stage's first step);
 - `recorded` is the row index in frames/tiles, −1 when the sample was not kept;
 - `elapsed` is the engine's seconds for the step.
 

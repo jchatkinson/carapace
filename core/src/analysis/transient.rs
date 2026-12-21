@@ -22,6 +22,31 @@ pub struct TransientStepResult {
     /// step — see `StepResult::factorizations`' doc comment for what this
     /// proves about `TangentStrategy`.
     pub factorizations: usize,
+    /// Present when the step's first attempt failed and `Recovery` got it through.
+    pub recovery: Option<RecoveryInfo>,
+}
+
+/// What `TransientAnalysis` does when a step fails to converge (`with_recovery`), as an OpenSees script's
+/// recovery loop would: restore the step and retry it at the same size with each of `attempts` in turn
+/// (each algorithm with its own iteration limit, same test type and tolerance), and if all of them fail, halve it. Each
+/// half is a step of its own (committed when it converges, as `analyze(1, dt/2)` would be) and gets the same
+/// treatment, down to `dt / 2^max_halvings`. Only the full step is reported; its time lands on the grid.
+#[derive(Debug, Clone)]
+pub struct Recovery {
+    /// Each fallback algorithm and its iteration limit, in the order they are tried.
+    pub attempts: Vec<(Algorithm, usize)>,
+    pub max_halvings: u32,
+}
+
+/// How a step got through after its first attempt failed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RecoveryInfo {
+    /// Attempts that failed (the first one included).
+    pub failed_attempts: u32,
+    /// Converged pieces the step was taken in: `1` when a fallback algorithm took it whole.
+    pub pieces: u32,
+    /// The smallest piece's size.
+    pub smallest_dt: f64,
 }
 
 /// Time-history (transient) analysis via Newmark-beta integration — a
@@ -90,6 +115,7 @@ pub struct TransientAnalysis<
     /// every element per recorded reaction.
     lumped_mass: slotmap::SecondaryMap<NId, [f64; NDOF]>,
     initial_acceleration: InitialAcceleration,
+    recovery: Option<Recovery>,
     /// The node accelerations the domain arrived with, for `InitialAcceleration::Committed`.
     committed_acceleration: DVector<f64>,
 }
@@ -165,6 +191,7 @@ where
             cached_factorization: None,
             initial_acceleration: InitialAcceleration::Equilibrium,
             committed_acceleration: DVector::zeros(0),
+            recovery: None,
         };
         analysis.committed_acceleration = analysis.domain.gather_acceleration();
         analysis.recompute_initial_acceleration();
@@ -188,6 +215,12 @@ where
     pub fn with_algorithm(mut self, algorithm: Algorithm, test: ConvergenceTest) -> Self {
         self.algorithm = algorithm;
         self.test = test;
+        self
+    }
+
+    /// Retries failed steps as `Recovery` describes instead of failing at once.
+    pub fn with_recovery(mut self, recovery: Recovery) -> Self {
+        self.recovery = Some(recovery);
         self
     }
 
@@ -326,28 +359,119 @@ where
     /// state before this call — same reasoning as `Analysis::step`. Element and material state only
     /// changes on `commit`, so the node kinematics are the whole rollback point: no domain clone.
     pub fn step(&mut self) -> Result<TransientStepResult, AnalysisError> {
+        let step = self.step_count + 1;
+        let start = self.time;
+        let (iterations, factorizations, recovery) = match self.attempt(self.dt, None, step) {
+            Ok((iterations, factorizations)) => (iterations, factorizations, None),
+            Err(error) => {
+                let Some(recovery) = self.recovery.clone().filter(|_| retryable(&error)) else {
+                    return Err(error);
+                };
+                let mut info = RecoveryInfo {
+                    failed_attempts: 1,
+                    pieces: 0,
+                    smallest_dt: self.dt,
+                };
+                let mut work = (0, 0);
+                self.recover(self.dt, 0, true, &recovery, step, &mut info, &mut work)?;
+                // The pieces add up to `dt` up to rounding; land on the grid the unbroken steps use.
+                self.time = start + self.dt;
+                (work.0, work.1, Some(info))
+            }
+        };
+        self.step_count = step;
+        Ok(TransientStepResult {
+            step,
+            time: self.time,
+            iterations,
+            factorizations,
+            recovery,
+        })
+    }
+
+    /// One Newmark step of size `h` from the committed state, with the stage's algorithm and test or
+    /// `alternative`'s. Committed when it converges; otherwise the domain and `time` are restored. Element
+    /// and material state only changes on `commit`, so the node kinematics are the whole rollback point.
+    fn attempt(
+        &mut self,
+        h: f64,
+        alternative: Option<(Algorithm, ConvergenceTest)>,
+        step: usize,
+    ) -> Result<(usize, usize), AnalysisError> {
         let snapshot = self.domain.kinematics();
-        let (snapshot_time, snapshot_step_count) = (self.time, self.step_count);
-
-        let result = self.try_step();
-
-        if result.is_err() {
-            self.domain.restore_kinematics(&snapshot);
-            self.time = snapshot_time;
-            self.step_count = snapshot_step_count;
-        } else {
-            self.domain.commit(self.time);
+        let time = self.time;
+        let result = self.try_step(h, alternative, step);
+        match result {
+            Ok(_) => self.domain.commit(self.time),
+            Err(_) => {
+                self.domain.restore_kinematics(&snapshot);
+                self.time = time;
+            }
         }
-
         result
     }
 
-    fn try_step(&mut self) -> Result<TransientStepResult, AnalysisError> {
-        self.step_count += 1;
-        let time_n = self.time;
-        self.time += self.dt;
+    /// `Recovery`'s ladder over `[time, time + h]`: the stage's own attempt (unless already `tried`), each
+    /// fallback algorithm, then two halves. On failure the domain is left at the last converged piece.
+    #[allow(clippy::too_many_arguments)]
+    fn recover(
+        &mut self,
+        h: f64,
+        halvings: u32,
+        tried: bool,
+        recovery: &Recovery,
+        step: usize,
+        info: &mut RecoveryInfo,
+        work: &mut (usize, usize),
+    ) -> Result<(), AnalysisError> {
+        let test = self.test;
+        let attempts = (!tried)
+            .then_some(None)
+            .into_iter()
+            .chain(
+                recovery
+                    .attempts
+                    .iter()
+                    .map(|&(algorithm, max_iter)| Some((algorithm, test.with_max_iter(max_iter)))),
+            )
+            .collect::<Vec<_>>();
+        for alternative in attempts {
+            match self.attempt(h, alternative, step) {
+                Ok((iterations, factorizations)) => {
+                    work.0 += iterations;
+                    work.1 += factorizations;
+                    info.pieces += 1;
+                    info.smallest_dt = info.smallest_dt.min(h);
+                    return Ok(());
+                }
+                Err(error) if retryable(&error) => info.failed_attempts += 1,
+                Err(error) => return Err(error),
+            }
+        }
+        if halvings >= recovery.max_halvings {
+            return Err(AnalysisError::FailedToConverge { step });
+        }
+        let half = h / 2.0;
+        self.recover(half, halvings + 1, false, recovery, step, info, work)?;
+        self.recover(half, halvings + 1, false, recovery, step, info, work)
+    }
 
-        let (beta, gamma, dt) = (0.25, 0.5, self.dt);
+    /// Forms and solves one Newmark step of size `h`. The stage's own cached factorization serves only its
+    /// own algorithm at its own `dt` (an `initial` tangent's factorization holds that `dt`'s mass and
+    /// damping coefficients); fallback algorithms and smaller pieces factor for themselves.
+    fn try_step(
+        &mut self,
+        h: f64,
+        alternative: Option<(Algorithm, ConvergenceTest)>,
+        step: usize,
+    ) -> Result<(usize, usize), AnalysisError> {
+        let (algorithm, test) = alternative.unwrap_or((self.algorithm, self.test));
+        let own_cache = alternative.is_none() && h == self.dt;
+        let mut scratch = None;
+        let time_n = self.time;
+        self.time += h;
+
+        let (beta, gamma, dt) = (0.25, 0.5, h);
         let a1 = 1.0 / (beta * dt * dt);
         let a2 = 1.0 / (beta * dt);
         let a3 = 1.0 / (2.0 * beta) - 1.0;
@@ -373,7 +497,7 @@ where
             .then(|| self.domain.assemble_tangent_and_resistance(time_n).0);
         let external = self.domain.assemble_reference_load(time) + self.ground_force(time);
 
-        let (iterations, factorizations) = match self.algorithm {
+        let (iterations, factorizations) = match algorithm {
             // OpenSees' `Linear`: one Newton iteration from the Newmark predictor (displacement held,
             // velocity and acceleration predicted) against the true residual, accepted without a test.
             // For a linear model this is the classic total-displacement solve `K_eff u = f_eff`; unlike that
@@ -424,7 +548,6 @@ where
             // step start (`u_trial - u_n`), via the same Newmark relations
             // the `Linear` arm above uses only once, at the end.
             Algorithm::Newton { .. } | Algorithm::KrylovNewton { .. } => {
-                let algorithm = self.algorithm;
                 let solver = &self.solver;
                 let mass = &self.mass;
                 let (alpha_m, beta_k) = (self.damping.alpha_m, self.damping.beta_k);
@@ -444,12 +567,12 @@ where
 
                 // `Combined`'s per-equation reference: this step's external
                 // force and the committed internal force.
-                let force_tolerance = matches!(self.test, ConvergenceTest::Combined { .. })
+                let force_tolerance = matches!(test, ConvergenceTest::Combined { .. })
                     .then(|| {
                         let (_k, resistance) =
                             self.domain.assemble_tangent_and_resistance(self.time);
                         ForceTolerance::for_test(
-                            &self.test,
+                            &test,
                             &self.domain.rotational_equations(),
                             &[&external, &resistance],
                         )
@@ -457,11 +580,15 @@ where
                     .flatten();
 
                 let (outcome, _) = iterate_to_equilibrium(
-                    self.step_count,
+                    step,
                     &algorithm,
-                    &self.test,
+                    &test,
                     solver,
-                    &mut self.cached_factorization,
+                    if own_cache {
+                        &mut self.cached_factorization
+                    } else {
+                        &mut scratch
+                    },
                     &mut self.domain,
                     0.0,
                     |domain, _scalar| {
@@ -513,12 +640,14 @@ where
                 (outcome.iterations, outcome.factorizations)
             }
         };
-
-        Ok(TransientStepResult {
-            step: self.step_count,
-            time: self.time,
-            iterations,
-            factorizations,
-        })
+        Ok((iterations, factorizations))
     }
+}
+
+/// Failures `Recovery` retries: those a different algorithm or a smaller step can get past.
+fn retryable(error: &AnalysisError) -> bool {
+    matches!(
+        error,
+        AnalysisError::FailedToConverge { .. } | AnalysisError::SingularSystem
+    )
 }

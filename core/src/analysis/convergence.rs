@@ -71,6 +71,17 @@ impl ConvergenceTest {
         }
     }
 
+    /// The same test with another iteration limit (`Recovery`'s retries).
+    pub(crate) fn with_max_iter(mut self, limit: usize) -> Self {
+        match &mut self {
+            ConvergenceTest::NormUnbalance { max_iter, .. }
+            | ConvergenceTest::NormDispIncr { max_iter, .. }
+            | ConvergenceTest::EnergyIncr { max_iter, .. }
+            | ConvergenceTest::Combined { max_iter, .. } => *max_iter = limit,
+        }
+        self
+    }
+
     /// Rejects nonfinite or nonpositive tolerances and a zero iteration
     /// budget. `relative_tol` may be zero; the absolute tolerances may not.
     /// Every Newton-family step runs this; it is public so wire decoders

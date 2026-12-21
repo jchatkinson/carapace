@@ -56,6 +56,7 @@ fn sdof(ndm: u8, damping: DampingSpec) -> CarapaceInputV1 {
     input.sequence = SequenceSpec {
         stages: vec![StageSpec::Transient {
             initial_acceleration: InitialAccelerationSpec::default(),
+            recovery: None,
             id: "dynamic".into(),
             steps: STEPS,
             dt: 0.01,

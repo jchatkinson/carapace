@@ -96,7 +96,7 @@ impl ProgressTracker {
             self.iterations_sum += u64::from(d.iterations);
             self.iterations_count += 1;
             r.factorizations += d.factorizations;
-            r.cutbacks += d.cutback.map_or(0, |c| c.retries);
+            r.cutbacks += d.retries();
         }
     }
 

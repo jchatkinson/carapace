@@ -16,6 +16,7 @@ mod material_probe;
 mod modal;
 mod profiles;
 mod recorders;
+mod recovery;
 mod releases_offsets;
 mod response_spectrum;
 mod section_probe;

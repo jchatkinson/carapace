@@ -155,6 +155,7 @@ fn configurable_algorithms_solve_static_and_transient_yielding() {
                 stages: vec![if transient {
                     StageSpec::Transient {
                         initial_acceleration: InitialAccelerationSpec::default(),
+                        recovery: None,
                         id: "yield".into(),
                         steps: 1,
                         dt: 0.1,
@@ -247,6 +248,7 @@ fn decodes_a_transient_stage_and_matches_the_damped_step_response_closed_form() 
             // closed form needs a0 = F/m (equilibrium), not the committed
             // a = 0 that an OpenSees-style continuation would carry over.
             initial_acceleration: InitialAccelerationSpec::Equilibrium,
+            recovery: None,
             id: "dynamic".to_string(),
             steps,
             dt,
@@ -326,6 +328,7 @@ fn modal_damping_anchors_resolve_at_transient_entry() {
     input.sequence = SequenceSpec {
         stages: vec![StageSpec::Transient {
             initial_acceleration: InitialAccelerationSpec::default(),
+            recovery: None,
             id: "dynamic".into(),
             steps: 100,
             dt: 0.01,
