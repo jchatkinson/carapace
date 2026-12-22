@@ -876,10 +876,19 @@ impl ForceBeamColumn3 {
         }
     }
 
+    /// A section's flexibility, or `None` when its tangent is singular: a trial state at which the whole section has
+    /// yielded. As in 2D (where the inverse is then non-finite), that ends the attempt as not converged, so
+    /// `state_determination` retries with smaller sub-steps and reports a failure if none get through.
+    fn section_flexibility(k: [[f64; NSD3]; NSD3]) -> Option<Matrix3<f64>> {
+        Matrix3::from_fn(|i, j| k[i][j])
+            .try_inverse()
+            .filter(|f| f.iter().all(|x| x.is_finite()))
+    }
+
     /// See `ForceBeamColumn::try_state_determination`'s doc comment —
     /// identical two-stage-per-section-correction, energy-based-convergence
     /// algorithm, `NSD3`/`NBD3` in place of `NSD`/`NBD` and a 3x3 section
-    /// flexibility (`nalgebra`'s `try_inverse`) in place of the hand-rolled
+    /// flexibility (`section_flexibility`) in place of the hand-rolled
     /// `invert_2x2`.
     fn try_state_determination(
         &self,
@@ -895,7 +904,7 @@ impl ForceBeamColumn3 {
         let mut k_basic = SMatrix::<f64, NBD3, NBD3>::identity();
         let mut converged = false;
 
-        for _ in 0..self.max_iters {
+        'iterate: for _ in 0..self.max_iters {
             let mut flexibility = SMatrix::<f64, NBD3, NBD3>::zeros();
             let mut vr = SVector::<f64, NBD3>::zeros();
 
@@ -905,38 +914,18 @@ impl ForceBeamColumn3 {
                 let scale = w * length;
 
                 let (n0, mz0, my0, k_sec0) = self.sections[i].trial(e[i].0, e[i].1, e[i].2);
-                let f_sec0 = Matrix3::from_row_slice(&[
-                    k_sec0[0][0],
-                    k_sec0[0][1],
-                    k_sec0[0][2],
-                    k_sec0[1][0],
-                    k_sec0[1][1],
-                    k_sec0[1][2],
-                    k_sec0[2][0],
-                    k_sec0[2][1],
-                    k_sec0[2][2],
-                ])
-                .try_inverse()
-                .expect("fiber section tangent should be nonsingular for a real cross-section");
+                let Some(f_sec0) = Self::section_flexibility(k_sec0) else {
+                    break 'iterate;
+                };
                 let d0 = f_sec0 * (target - Vector3::new(n0, mz0, my0));
                 e[i].0 += d0[0];
                 e[i].1 += d0[1];
                 e[i].2 += d0[2];
 
                 let (n1, mz1, my1, k_sec1) = self.sections[i].trial(e[i].0, e[i].1, e[i].2);
-                let f_sec1 = Matrix3::from_row_slice(&[
-                    k_sec1[0][0],
-                    k_sec1[0][1],
-                    k_sec1[0][2],
-                    k_sec1[1][0],
-                    k_sec1[1][1],
-                    k_sec1[1][2],
-                    k_sec1[2][0],
-                    k_sec1[2][1],
-                    k_sec1[2][2],
-                ])
-                .try_inverse()
-                .expect("fiber section tangent should be nonsingular for a real cross-section");
+                let Some(f_sec1) = Self::section_flexibility(k_sec1) else {
+                    break 'iterate;
+                };
 
                 let d1 = f_sec1 * (target - Vector3::new(n1, mz1, my1));
                 let e_star = Vector3::new(e[i].0 + d1[0], e[i].1 + d1[1], e[i].2 + d1[2]);

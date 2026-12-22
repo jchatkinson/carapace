@@ -239,3 +239,78 @@ fn exhausted_cutbacks_report_the_last_accepted_load_factor() {
 pub fn default_input() -> CarapaceInputV1 {
     input(INCREMENT, MIN_INCREMENT)
 }
+
+/// A force-based beam loaded to 1.5 times its plastic moment `f_y A h` (elastic-perfectly plastic fibers at `±h`),
+/// in 2D and 3D: no equilibrium exists and the root section's tangent becomes exactly singular. The stage ends with
+/// the wire error `elementFailed`, naming row 0 and the 256 sub-steps tried; under `loadControlCutbacks` it stops
+/// with `loadControlExhausted` at an accepted load factor within `minIncrement` below the plastic load (1 / 1.5).
+#[test]
+fn a_force_beam_past_its_plastic_load_reports_element_failed() {
+    let (h, area, e, eyp, length) = (10.0, 2.0, 30_000.0, 0.001, 100.0);
+    let load = -1.5 * e * eyp * area * h / length;
+    for ndm in [2, 3] {
+        for cutbacks in [false, true] {
+            let mut input = serde_json::to_value(empty_input(ndm)).unwrap();
+            let ys = if ndm == 2 {
+                vec![h, -h]
+            } else {
+                vec![h, h, -h, -h]
+            };
+            let count = ys.len();
+            input["nodes"] = json!({
+                "coords": if ndm == 2 { vec![0.0, 0.0, length, 0.0] } else { vec![0.0, 0.0, 0.0, length, 0.0, 0.0] },
+                "fixed": [if ndm == 2 { 7 } else { 63 }, 0], "massNodeIndex": [], "mass": [],
+            });
+            input["materials"] = json!([{ "kind": "elasticPp", "e": e, "eyp": eyp }]);
+            input["fibers"] = json!({
+                "sectionOffsets": [0, count], "y": ys, "area": vec![area / count as f64; count],
+                "material": vec![0; count],
+            });
+            let mut beams = json!({
+                "nodeI": [0], "nodeJ": [1], "fiberSection": [0], "density": [0.0],
+                "integration": [{ "kind": "lobatto", "points": 3 }],
+            });
+            if ndm == 2 {
+                beams["corotational"] = json!([false]);
+                input["forceBeamColumns2d"] = beams;
+            } else {
+                input["fibers"]["z"] = json!([5.0, -5.0, 5.0, -5.0]);
+                beams["g"] = json!([12_000.0]);
+                beams["j"] = json!([50.0]);
+                beams["vecXz"] = json!([[0.0, 0.0, 1.0]]);
+                input["forceBeamColumns3d"] = beams;
+            }
+            input["loadPatterns"] = json!({
+                "series": [{ "kind": "linear", "slope": 1.0 }], "scaleFactor": [1.0],
+            });
+            input["nodalLoads"] = json!({
+                "pattern": [0], "node": [1], "dof": [1], "value": [load], "stage": [0],
+            });
+            let integrator = if cutbacks {
+                json!({ "kind": "loadControlCutbacks", "increment": 1.0, "minIncrement": MIN_INCREMENT })
+            } else {
+                json!({ "kind": "loadControl", "increment": 1.0 })
+            };
+            input["sequence"] = json!({ "recorders": [], "stages": [{
+                "kind": "static", "id": "push", "steps": 1, "integrator": integrator, "holdPatternsAfter": [],
+                "algorithm": { "kind": "newton", "tangent": "current" },
+                "convergence": { "kind": "normUnbalance", "tol": 1e-8, "maxIter": 20 },
+            }] });
+            let mut session = decode(serde_json::from_value(input).unwrap()).unwrap();
+            let error =
+                serde_json::to_value(session.advance(1000).error.expect("no equilibrium")).unwrap();
+            if cutbacks {
+                assert_eq!(error["kind"], "loadControlExhausted", "{ndm}D: {error}");
+                let accepted = error["acceptedLoadFactor"].as_f64().unwrap();
+                assert!(
+                    accepted <= 1.0 / 1.5 && accepted > 1.0 / 1.5 - 2.0 * MIN_INCREMENT,
+                    "{ndm}D stopped at {accepted}"
+                );
+            } else {
+                let expected = json!({ "kind": "elementFailed", "element": 0,
+                    "failure": { "kind": "stateDetermination", "subdivisions": 256 } });
+                assert_eq!(error, expected, "{ndm}D");
+            }
+        }
+    }
+}

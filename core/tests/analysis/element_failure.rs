@@ -434,3 +434,65 @@ fn a_static_step_accepted_on_its_increment_still_fails_at_commit() {
     let force = domain.element_local_force(elements[0]);
     assert!(force.iter().all(|&f| f == 0.0), "committed force {force:?}");
 }
+
+/// Elastic-perfectly plastic cantilevers (2D, and 3D with a biaxial section) loaded past their plastic moment
+/// `M_p = f_y A h` (all fibers at `±h`), where no equilibrium exists. Every fiber of the root section yields at some
+/// trial state, so its tangent is exactly singular: that is a failed element, not a panic. At 0.9 of the plastic
+/// load the same members solve and stay on the elastic closed form (`1e-9` relative; two-fiber-row sections yield
+/// all at once).
+#[test]
+fn a_fully_yielded_section_is_an_element_failure_in_2d_and_3d() {
+    let yield_strain = 0.001;
+    let pp = Material::elastic_pp(E, yield_strain);
+    let (h, hz) = ((I / AREA).sqrt(), 5.0);
+    let plastic_load = E * yield_strain * AREA * h / LENGTH;
+    let integration = BeamIntegration::Lobatto { points: 3 };
+    for factor in [0.9, 1.5, 5.0] {
+        let load = -factor * plastic_load;
+
+        let mut domain = Domain::new();
+        let i = domain.add_node(Node::new([0.0, 0.0]).fix(0).fix(1).fix(2));
+        let tip = domain.add_node(Node::new([LENGTH, 0.0]));
+        domain.load_node(tip, 1, load);
+        let fibers = [h, -h].map(|y| Fiber::new(y, AREA / 2.0, pp.clone()));
+        domain.add_element(Element::ForceBeamColumn(ForceBeamColumn::new(
+            i,
+            tip,
+            fibers.to_vec(),
+            integration,
+        )));
+        let mut analysis = newton_analysis(domain, Integrator::LoadControl { increment: 1.0 });
+        let result = analysis.step().map(|_| ());
+        let uy = analysis.domain().node(tip).displacement[1];
+
+        let mut domain = Domain3::new();
+        let i = domain.add_node((0..6).fold(Node3::new([0.0; 3]), |n, dof| n.fix(dof)));
+        let tip3 = domain.add_node(Node3::new([LENGTH, 0.0, 0.0]));
+        domain.load_node(tip3, SpatialDof::Uy as usize, load);
+        let fibers = [(h, hz), (h, -hz), (-h, hz), (-h, -hz)]
+            .map(|(y, z)| Fiber3::new(y, z, AREA / 4.0, pp.clone()));
+        domain.add_element(Element3::ForceBeamColumn3(ForceBeamColumn3::new(
+            i,
+            tip3,
+            12_000.0,
+            50.0,
+            [0.0, 0.0, 1.0],
+            fibers.to_vec(),
+            integration,
+        )));
+        let mut analysis3 = newton_analysis3(domain, Integrator::LoadControl { increment: 1.0 });
+        let result3 = analysis3.step().map(|_| ());
+        let uy3 = analysis3.domain().node(tip3).displacement[SpatialDof::Uy as usize];
+
+        if factor < 1.0 {
+            assert_eq!((result, result3), (Ok(()), Ok(())));
+            let exact = load * LENGTH.powi(3) / (3.0 * E * I);
+            assert_close(uy, exact, "2D elastic tip");
+            assert_close(uy3, exact, "3D elastic tip");
+        } else {
+            assert_eq!(result, Err(element_failed(0)), "2D at {factor}");
+            assert_eq!(result3, Err(element_failed(0)), "3D at {factor}");
+            assert_eq!((uy, uy3), (0.0, 0.0), "restored at {factor}");
+        }
+    }
+}
