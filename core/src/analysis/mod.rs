@@ -40,7 +40,7 @@ pub use ground_motion::GroundMotion;
 pub use integrator::Integrator;
 pub(crate) use krylov::KrylovAccelerator;
 pub use line_search::LineSearch;
-pub use modal::{modal_analysis, Mode};
+pub use modal::{modal_analysis, modal_key, ModalKey, Mode};
 pub(crate) use newton_loop::iterate_to_equilibrium;
 #[cfg(feature = "parallel")]
 pub(crate) use parallelism::pool;

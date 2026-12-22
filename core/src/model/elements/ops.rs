@@ -160,6 +160,10 @@ impl<'a, const NDIM: usize, const NDOF: usize, NId: NodeKey> NodeView<'a, NDIM, 
 /// `r`, indexed by the element's DOFs `dofs` (row `a` of `k` and entry `a`
 /// of `r` belong to `dofs[a]`).
 pub trait TangentSink<NId> {
+    /// Whether this sink reads `k`. A sink that only wants the resistance (reactions) sets it to `false`, and an element whose
+    /// stiffness is costly to form (shells) may then pass a zero `k`; `r` must be the same either way.
+    const TANGENT: bool = true;
+
     fn add<const N: usize>(
         &mut self,
         dofs: &[DofRef<NId>; N],

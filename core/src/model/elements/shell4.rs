@@ -20,6 +20,8 @@
 //! gamma_yz]`. The bending rows of the `B` matrix used for the internal force are negated
 //! because the section's bending tangent is negative (the OpenSees convention).
 
+use std::sync::Arc;
+
 use nalgebra::{Matrix2, SMatrix, SVector, Vector3};
 
 use super::{DofMask, DofRef, ElementForce, NodeView, ShellResponse, TangentSink, VectorSink};
@@ -50,7 +52,9 @@ const TG: [f64; 4] = [
 pub struct Shell4 {
     pub nodes: [Node3Id; 4],
     sections: [ShellSection; 4],
-    cache: Option<Cache>,
+    /// Shared: it never changes once prepared, and it is most of the element (kilobytes), so copies of a model
+    /// don't each carry one.
+    cache: Option<Arc<Cache>>,
 }
 
 /// Geometry-only quantities, computed once by `prepare`.
@@ -284,10 +288,12 @@ impl Shell4 {
         })
     }
 
-    fn cache_or_compute(&self, view: &View<'_>) -> Cache {
-        self.cache.unwrap_or_else(|| {
-            self.compute_cache(view)
-                .expect("unvalidated Shell4 geometry")
+    fn cache_or_compute(&self, view: &View<'_>) -> Arc<Cache> {
+        self.cache.clone().unwrap_or_else(|| {
+            Arc::new(
+                self.compute_cache(view)
+                    .expect("unvalidated Shell4 geometry"),
+            )
         })
     }
 
@@ -308,7 +314,7 @@ impl Shell4 {
     }
 
     pub(super) fn prepare(&mut self, view: &View<'_>) {
-        self.cache = self.compute_cache(view).ok();
+        self.cache = self.compute_cache(view).ok().map(Arc::new);
     }
 
     fn displacement(&self, view: &View<'_>) -> Vec24 {
@@ -327,8 +333,10 @@ impl Shell4 {
         let mut r = Vec24::zeros();
         for (g, section) in cache.points.iter().zip(&self.sections) {
             let (stress, d) = section.trial_resultant(&(g.b * u));
-            k += g.dvol * g.b_force.transpose() * d * g.b;
-            k += cache.ktt * g.dvol * g.drill * g.drill.transpose();
+            if S::TANGENT {
+                k += g.dvol * g.b_force.transpose() * d * g.b;
+                k += cache.ktt * g.dvol * g.drill * g.drill.transpose();
+            }
             r += g.dvol * g.b_force.transpose() * stress;
             r += cache.ktt * g.dvol * g.drill.dot(&u) * g.drill;
         }

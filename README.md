@@ -279,11 +279,11 @@ wasm-bindgen by `Cargo.lock`), so a tag always builds the same binary.
 1. Set `version` under `[workspace.package]` in `Cargo.toml`, update the `engineVersion` it stamps into
    `examples/models/two_storey_box_building.json` (the CLI test compares that file with a fresh expansion),
    and commit both on `main`.
-2. Tag that commit and push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
+2. Tag that commit and push the tag: `git tag v0.3.0 && git push origin v0.3.0`.
 3. `.github/workflows/release.yml` checks the tag matches the version, runs `scripts/build-wasm.sh` and the
-   smoke tests, and publishes `carapace-wasm-v0.2.0.tar.gz` (glue, typings, wasm and a `build-info.json` with
+   smoke tests, and publishes `carapace-wasm-v0.3.0.tar.gz` (glue, typings, wasm and a `build-info.json` with
    the tag, commit, checksum and tool versions) and its `.sha256` as a GitHub release.
-4. In PySees: `scripts/fetch-carapace.sh v0.2.0`.
+4. In PySees: `scripts/fetch-carapace.sh v0.3.0`.
 
 `scripts/package-wasm.sh pkg <tag> dist` makes the same archive locally.
 
