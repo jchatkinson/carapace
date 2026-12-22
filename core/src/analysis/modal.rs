@@ -1,3 +1,5 @@
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use crate::model::NodeKey;
 use nalgebra::{DMatrix, DVector, SymmetricEigen};
 
@@ -13,6 +15,35 @@ use super::{AnalysisError, SparseSolver};
 pub struct Mode {
     pub frequency: f64,
     pub shape: DVector<f64>,
+}
+
+/// Identifies an eigenproblem: a 128-bit hash of the free-DOF stiffness (pattern and value bits) and lumped mass at the
+/// domain's committed state. Equal keys mean `modal_analysis` would return the same modes, so a caller running several
+/// analyses on one unchanged model (a response spectrum case per direction) solves it once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModalKey([u64; 2]);
+
+/// The [`ModalKey`] of `domain` as it stands. Assembles `K`, but does not factor it.
+pub fn modal_key<const NDIM: usize, const NDOF: usize, NId, E>(
+    domain: &mut Domain<NDIM, NDOF, NId, E>,
+) -> Result<ModalKey, AnalysisError>
+where
+    NId: NodeKey,
+    E: ElementOps<NDIM, NDOF, NId>,
+{
+    domain.validate().map_err(AnalysisError::InvalidModel)?;
+    let mass = domain.assemble_mass_diagonal();
+    let (k, _resistance) = domain.assemble_tangent_and_resistance(domain.committed_time())?;
+    Ok(ModalKey([0_u64, 1].map(|seed| {
+        let mut h = DefaultHasher::new();
+        seed.hash(&mut h);
+        k.symbolic().col_ptr().hash(&mut h);
+        k.symbolic().row_idx().hash(&mut h);
+        for v in k.val().iter().chain(mass.iter()) {
+            h.write_u64(v.to_bits());
+        }
+        h.finish()
+    })))
 }
 
 /// A shift-invert Lanczos eigensolver (shift = 0, so the operator is simply

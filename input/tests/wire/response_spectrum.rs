@@ -2,7 +2,9 @@
 //! `responseSpectrumAnalysis` mode by mode on a six-storey cantilever (values from OpenSeesPy 3.7.1.2).
 
 use crate::common::empty_input;
-use carapace_input::input_v1::sequence::{RecorderSpec, SequenceSpec, StageSpec};
+use carapace_input::input_v1::sequence::{
+    AlgorithmSpec, IntegratorSpec, RecorderSpec, SequenceSpec, StageSpec,
+};
 use carapace_input::input_v1::tables::*;
 use carapace_input::input_v1::{decode, CarapaceInputV1};
 
@@ -129,6 +131,89 @@ fn leaves_the_model_unchanged_for_the_next_stage() {
     for k in 0..3 {
         close(disp[k + 3].1, disp[k].1, 1.0);
     }
+}
+
+fn run_all(input: CarapaceInputV1) -> (carapace_input::input_v1::Session, Vec<(f64, f64)>) {
+    let mut session = decode(input).expect("decodes");
+    let mut disp = Vec::new();
+    loop {
+        let outcome = session.advance(100);
+        assert!(outcome.error.is_none(), "{outcome:?}");
+        disp.extend(samples(&outcome, 0));
+        if outcome.done {
+            return (session, disp);
+        }
+    }
+}
+
+/// Spectrum stages on an unchanged model reuse the modes of the stage that solved them: the same responses and
+/// frequencies bit for bit, with the shapes reported once (`shapes_from`). A different number of modes is solved anew.
+#[test]
+fn reuses_the_modes_of_an_unchanged_model() {
+    let modal = |id: &str, modes| StageSpec::Modal {
+        id: id.into(),
+        modes,
+    };
+    let (_, alone) = run_all(cantilever(vec![spectrum("a")]));
+    let (session, disp) = run_all(cantilever(vec![
+        modal("eigen", 3),
+        spectrum("a"),
+        spectrum("b"),
+        modal("two", 2),
+    ]));
+    let rows = &disp[disp.len() - 6..];
+    assert_eq!(&rows[..3], &alone[..]);
+    assert_eq!(&rows[3..], &alone[..]);
+    let stages = session.modal_results().stages;
+    let from: Vec<_> = stages.iter().map(|s| s.shapes_from).collect();
+    assert_eq!(from, [None, Some(0), Some(0), None]);
+    assert!(stages[0].modes.iter().all(|m| m.shape.len() == 7 * 3));
+    for stage in &stages[1..3] {
+        for (reused, solved) in stage.modes.iter().zip(&stages[0].modes) {
+            assert!(reused.shape.is_empty());
+            assert_eq!(reused.frequency, solved.frequency);
+            assert_eq!(reused.participation, solved.participation);
+        }
+    }
+}
+
+/// A held axial load softens a P-Delta column, so the spectrum stage after it solves its own, lower frequencies.
+#[test]
+fn solves_the_modes_again_when_the_stiffness_changes() {
+    let mut input = cantilever(vec![
+        StageSpec::Modal {
+            id: "unloaded".into(),
+            modes: 3,
+        },
+        StageSpec::Static {
+            id: "gravity".into(),
+            steps: 1,
+            integrator: IntegratorSpec::LoadControl { increment: 1.0 },
+            algorithm: AlgorithmSpec::Newton {
+                tangent: Default::default(),
+                line_search: None,
+            },
+            convergence: None,
+            hold_patterns_after: vec![0],
+        },
+        spectrum("rsa"),
+    ]);
+    input.elastic_beam_columns_2d.transform = vec![TransformSpec::PDelta; 6];
+    input.load_patterns = LoadPatternTable {
+        series: vec![TimeSeriesSpec::Linear { slope: 1.0 }],
+        scale_factor: vec![1.0],
+    };
+    input.nodal_loads = NodalLoadTable {
+        pattern: vec![0],
+        node: vec![6],
+        dof: vec![1],
+        value: vec![-3e4],
+        stage: vec![1],
+    };
+    let (session, _) = run_all(input);
+    let stages = session.modal_results().stages;
+    assert_eq!(stages[1].shapes_from, None);
+    assert!(stages[1].modes[0].frequency < 0.99 * stages[0].modes[0].frequency);
 }
 
 #[test]

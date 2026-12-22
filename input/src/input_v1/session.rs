@@ -14,9 +14,10 @@
 //! ones.
 
 use carapace_core::analysis::{
-    modal_analysis, Algorithm, Analysis, AnalysisBuilder, AnalysisError, ArcFailure, ArcStepInfo,
-    Clock, ConstraintHandler, ConvergenceTest, Diagnostics, GroundMotion, InitialAcceleration,
-    Integrator, Mode, RayleighDamping, Recovery, Regime, StopReason, TransientAnalysis,
+    modal_analysis, modal_key, Algorithm, Analysis, AnalysisBuilder, AnalysisError, ArcFailure,
+    ArcStepInfo, Clock, ConstraintHandler, ConvergenceTest, Diagnostics, GroundMotion,
+    InitialAcceleration, Integrator, ModalKey, Mode, RayleighDamping, Recovery, Regime, StopReason,
+    TransientAnalysis,
 };
 use carapace_core::model::NodeKey;
 use carapace_core::model::{
@@ -26,6 +27,7 @@ use carapace_core::model::{
 };
 use serde::Serialize;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::diagnostics::{
     algorithm_name, attempt_detail, AttemptDetail, CostDetail, DiagnosticsSpec, InStepDetail,
@@ -952,7 +954,8 @@ where
     /// already-computed modes.
     Modal {
         domain: Domain<NDIM, NDOF, NId, E>,
-        modes: Vec<Mode>,
+        modes: Arc<Vec<Mode>>,
+        shapes_from: Option<usize>,
         steps_remaining: u32,
     },
     Transient {
@@ -963,7 +966,8 @@ where
     /// omega^2`); `state` is the as-built copy the last step imposed its mode on, what it records.
     ResponseSpectrum {
         domain: Domain<NDIM, NDOF, NId, E>,
-        modes: Vec<Mode>,
+        modes: Arc<Vec<Mode>>,
+        shapes_from: Option<usize>,
         amplitudes: Vec<f64>,
         state: Option<Domain<NDIM, NDOF, NId, E>>,
         next: usize,
@@ -974,6 +978,47 @@ where
         domain: Domain<NDIM, NDOF, NId, E>,
         steps_remaining: u32,
     },
+}
+
+/// The modes of an eigenproblem and the stage that solved it, which reports their shapes.
+struct SolvedModes {
+    key: ModalKey,
+    modes: Arc<Vec<Mode>>,
+    stage: usize,
+}
+
+/// The model's lowest `num_modes` modes for stage `stage`: those of the last solve when stiffness, mass and count are all
+/// unchanged (with the stage that solved them), else solved now and kept. `unchanged` says the last solve is known to be this
+/// model's, so `K` need not be assembled to compare.
+fn solve_modes<const NDIM: usize, const NDOF: usize, NId, E>(
+    solved: &mut Option<SolvedModes>,
+    domain: &mut Domain<NDIM, NDOF, NId, E>,
+    num_modes: usize,
+    stage: usize,
+    unchanged: bool,
+) -> Result<(Arc<Vec<Mode>>, Option<usize>), AnalysisError>
+where
+    NId: NodeKey,
+    E: ElementOps<NDIM, NDOF, NId>,
+{
+    let key = match solved {
+        Some(s) if unchanged => s.key,
+        _ => modal_key(domain)?,
+    };
+    if let Some(s) = solved
+        .as_ref()
+        .filter(|s| s.key == key && s.modes.len() == num_modes)
+    {
+        return Ok((s.modes.clone(), Some(s.stage)));
+    }
+    *solved = None;
+    let modes = Arc::new(modal_analysis(domain, num_modes)?);
+    *solved = Some(SolvedModes {
+        key,
+        modes: modes.clone(),
+        stage,
+    });
+    Ok((modes, None))
 }
 
 /// `advance`'s result — `{ done, stageComplete, stepsTaken,
@@ -1170,6 +1215,10 @@ pub struct ModalStageResult {
     pub stage_id: String,
     /// DOFs per node (the stride of `ModeResult::shape`).
     pub ndf: usize,
+    /// Set when an earlier stage solved the same eigenproblem: that stage's `stage_index`. Its modes are this stage's
+    /// too, and `shape` is left empty here (a large model's shapes, repeated for every spectrum case, would not fit).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shapes_from: Option<usize>,
     pub modes: Vec<ModeResult>,
     /// `r_d^T M r_d` per translation direction `d`: the mass the mass ratios are relative to.
     pub total_mass: Vec<f64>,
@@ -1367,6 +1416,8 @@ where
     // Node handles in input node-table order, for `ModeResult::shape`.
     node_ids: Vec<NId>,
     modal_results: Vec<ModalStageResult>,
+    // The last eigenproblem solved, for the next modal or response spectrum stage on the same model.
+    solved: Option<SolvedModes>,
     // The domain as built, kept only when a `Reset` stage exists.
     pristine: Option<Domain<NDIM, NDOF, NId, E>>,
     // Every `holdPatternsAfter` freeze applied so far, in order, so a `Reset` can re-apply them.
@@ -1492,6 +1543,7 @@ where
             domain: Some(domain),
             node_ids,
             modal_results: Vec::new(),
+            solved: None,
             pristine,
             holds: Vec::new(),
             holds_pending: false,
@@ -1807,6 +1859,14 @@ where
             self.load_factor = self.carried_load_factor;
             return;
         }
+        // An eigensolve changes nothing in the model, so a stage right after one, adding no loads, has the same modes.
+        let same_modes = stage.pending_nodal_loads.is_empty()
+            && stage.pending_element_loads.is_empty()
+            && self.current_stage > 0
+            && matches!(
+                self.stages[self.current_stage - 1].kind,
+                CompiledStageKind::Modal { .. } | CompiledStageKind::ResponseSpectrum { .. }
+            );
         for &(pattern, node, dof, value) in &stage.pending_nodal_loads {
             domain.add_nodal_load(pattern, node, dof, value);
         }
@@ -1874,12 +1934,18 @@ where
             // the first `step_once` call — there's no cheaper "start" step
             // to defer it to, unlike `Static`/`Transient`'s first Newton/
             // Newmark solve, which naturally happens on the first `step()`.
-            CompiledStageKind::Modal { num_modes } => match modal_analysis(&mut domain, *num_modes)
-            {
-                Ok(modes) => {
+            CompiledStageKind::Modal { num_modes } => match solve_modes(
+                &mut self.solved,
+                &mut domain,
+                *num_modes,
+                self.current_stage,
+                same_modes,
+            ) {
+                Ok((modes, shapes_from)) => {
                     self.runner = Some(StageRunner::Modal {
                         domain,
                         modes,
+                        shapes_from,
                         steps_remaining: stage.steps,
                     });
                 }
@@ -1890,9 +1956,15 @@ where
                 direction,
                 series,
                 scale,
-            } => match modal_analysis(&mut domain, *num_modes) {
+            } => match solve_modes(
+                &mut self.solved,
+                &mut domain,
+                *num_modes,
+                self.current_stage,
+                same_modes,
+            ) {
                 // One step per mode: a shorter list must fail here, not index past its end.
-                Ok(modes) if modes.len() < stage.steps as usize => {
+                Ok((modes, _)) if modes.len() < stage.steps as usize => {
                     self.error = Some(
                         AnalysisError::InvalidModeCount {
                             requested: stage.steps as usize,
@@ -1901,7 +1973,7 @@ where
                         .into(),
                     )
                 }
-                Ok(modes) => {
+                Ok((modes, shapes_from)) => {
                     let mass = domain.assemble_mass_diagonal();
                     let influence = domain.direction_incidence(*direction);
                     let amplitudes = modes
@@ -1922,6 +1994,7 @@ where
                     self.runner = Some(StageRunner::ResponseSpectrum {
                         domain,
                         modes,
+                        shapes_from,
                         amplitudes,
                         state: None,
                         next: 0,
@@ -2199,7 +2272,9 @@ where
                 steps_remaining,
                 ..
             } => {
-                // Each mode on a fresh as-built copy: no load, no history, only the mode's displacement.
+                // Each mode on a fresh as-built copy: no load, no history, only the mode's displacement. The last
+                // mode's copy goes first, so two are never held at once.
+                *state = None;
                 let mut copy = self
                     .pristine
                     .clone()
@@ -2241,16 +2316,22 @@ where
         let mut domain = match self.runner.take().expect("stage running") {
             StageRunner::Static { analysis, .. } => analysis.into_domain(),
             StageRunner::Modal {
-                mut domain, modes, ..
+                mut domain,
+                modes,
+                shapes_from,
+                ..
             } => {
-                let result = self.modal_stage_result(&mut domain, &modes);
+                let result = self.modal_stage_result(&mut domain, &modes, shapes_from);
                 self.modal_results.push(result);
                 domain
             }
             StageRunner::ResponseSpectrum {
-                mut domain, modes, ..
+                mut domain,
+                modes,
+                shapes_from,
+                ..
             } => {
-                let result = self.modal_stage_result(&mut domain, &modes);
+                let result = self.modal_stage_result(&mut domain, &modes, shapes_from);
                 self.modal_results.push(result);
                 domain
             }
@@ -2277,6 +2358,7 @@ where
         &self,
         domain: &mut Domain<NDIM, NDOF, NId, E>,
         modes: &[Mode],
+        shapes_from: Option<usize>,
     ) -> ModalStageResult {
         let mass = domain.assemble_mass_diagonal();
         // Influence vector per global translation direction: a rigid translation of the whole
@@ -2308,10 +2390,13 @@ where
                     )
                     .signum();
                 let sign = if sign == 0.0 { 1.0 } else { sign };
-                let mut shape = Vec::with_capacity(self.node_ids.len() * NDOF);
-                for &node in &self.node_ids {
-                    for dof in 0..NDOF {
-                        shape.push(sign * domain.value_at(&mode.shape, node, dof));
+                let mut shape = Vec::new();
+                if shapes_from.is_none() {
+                    shape.reserve_exact(self.node_ids.len() * NDOF);
+                    for &node in &self.node_ids {
+                        for dof in 0..NDOF {
+                            shape.push(sign * domain.value_at(&mode.shape, node, dof));
+                        }
                     }
                 }
                 let participation: Vec<f64> = influence
@@ -2339,6 +2424,7 @@ where
             stage_index: self.current_stage,
             stage_id: self.stages[self.current_stage].id.clone(),
             ndf: NDOF,
+            shapes_from,
             modes,
             total_mass,
         }

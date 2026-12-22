@@ -20,7 +20,7 @@ All integers and floats are little-endian. Values are f32 (default) or f64 (`pre
 | `frames.dat` / `frames.idx` | appended per chunk | row chunks (`samples × columns`, row-major) and their index |
 | `tiles.dat` / `tiles.idx` | appended per tile group | column tiles (`columns × samples`, column-major, 64 columns) and their index |
 | `summary.dat` | one block per stage, rewritten while the stage runs | per-column initial, last, min, max, argmin, argmax |
-| `modal.json` | at the end | modal stages' frequencies, mass ratios, participation and mode shapes |
+| `modal.json` | at the end | modal stages' frequencies, mass ratios, participation and mode shapes (a stage with `shapesFrom` shares the shapes of the stage with that `stageIndex`) |
 | `attempts.jsonl` | appended per failed attempt | one JSON object per line: `AttemptDetail` plus `stage` (`input-format.md`); absent on a clean run |
 | `events.jsonl` | appended per transient step, `high` only | one JSON object per line: `StepEventDetail` plus `stage` |
 

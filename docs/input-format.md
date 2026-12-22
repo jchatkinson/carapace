@@ -825,7 +825,10 @@ A `modal` stage records nothing in the step timeline. After it finishes,
 `session.modalResults()` returns `{ stages: ModalStageResult[] }` (every modal
 or response spectrum stage finished so far, in order; empty until one completes):
 
-`ModalStageResult`: `{ stageIndex, stageId, ndf, modes: ModeResult[], totalMass: number[] }`.
+`ModalStageResult`: `{ stageIndex, stageId, ndf, shapesFrom?, modes: ModeResult[], totalMass: number[] }`.
+`shapesFrom` is set when an earlier stage solved the same eigenproblem (same stiffness, mass and number of
+modes, e.g. one spectrum case per direction): the modes were reused, not solved again, their `shape` is empty here
+and is found in the stage whose `stageIndex` is `shapesFrom`.
 `totalMass[d]` is the total mass `rᵀMr` in global translation direction `d`.
 
 `ModeResult`: `{ frequency, shape, participation, massRatio }`, ascending

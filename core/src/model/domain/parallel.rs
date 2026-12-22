@@ -398,6 +398,8 @@ struct ResistanceArena {
 }
 
 impl<NId: NodeKey> TangentSink<NId> for ResistanceArena {
+    const TANGENT: bool = false;
+
     fn add<const N: usize>(
         &mut self,
         dofs: &[DofRef<NId>; N],

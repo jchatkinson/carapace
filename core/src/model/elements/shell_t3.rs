@@ -21,6 +21,8 @@
 //! lumped translational mass, as for the other shells. `ASDShellT3`'s `-corotational` and `-drillingNL` options are not
 //! reproduced (Carapace's shell sections are linear).
 
+use std::sync::Arc;
+
 use nalgebra::{Matrix3, SMatrix, SVector, Vector3};
 
 use super::shell3::{frame, Frame};
@@ -68,7 +70,9 @@ pub struct ShellT3 {
     /// to node 1.
     local_x: Option<[f64; 3]>,
     integration: ShellT3Integration,
-    cache: Option<Cache>,
+    /// Shared: it never changes once prepared, and it is most of the element (kilobytes), so copies of a model
+    /// don't each carry one.
+    cache: Option<Arc<Cache>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -432,10 +436,12 @@ impl ShellT3 {
         )
     }
 
-    fn cache_or_compute(&self, view: &View<'_>) -> Cache {
-        self.cache.unwrap_or_else(|| {
-            self.compute_cache(view)
-                .expect("unvalidated ShellT3 geometry")
+    fn cache_or_compute(&self, view: &View<'_>) -> Arc<Cache> {
+        self.cache.clone().unwrap_or_else(|| {
+            Arc::new(
+                self.compute_cache(view)
+                    .expect("unvalidated ShellT3 geometry"),
+            )
         })
     }
 
@@ -450,7 +456,7 @@ impl ShellT3 {
     }
 
     pub(super) fn prepare(&mut self, view: &View<'_>) {
-        self.cache = self.compute_cache(view).ok();
+        self.cache = self.compute_cache(view).ok().map(Arc::new);
     }
 
     fn displacement(&self, view: &View<'_>) -> Vec18 {
@@ -468,7 +474,9 @@ impl ShellT3 {
             }
             let (stress, d) = section.trial_resultant(&(b * u));
             let bf = force_rows(b);
-            k += dvol * bf.transpose() * d * b;
+            if S::TANGENT {
+                k += dvol * bf.transpose() * d * b;
+            }
             r += dvol * bf.transpose() * stress;
         }
         if let Some(drill) = &cache.drill {

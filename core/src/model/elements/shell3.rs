@@ -7,6 +7,8 @@
 //! negation are the same, and the mass is a row-sum lumped translational mass (OpenSees' is consistent). The DKGT has
 //! no drilling penalty and no shear strains: its `gamma_xz`, `gamma_yz` rows are zero.
 
+use std::sync::Arc;
+
 use nalgebra::{SMatrix, SVector, Vector3};
 
 use super::{DofMask, DofRef, ElementForce, NodeView, ShellResponse, TangentSink, VectorSink};
@@ -30,7 +32,9 @@ const GAUSS: [([f64; 3], f64); 4] = [
 pub struct Shell3 {
     pub nodes: [Node3Id; 3],
     sections: [ShellSection; 4],
-    cache: Option<Cache>,
+    /// Shared: it never changes once prepared, and it is most of the element (kilobytes), so copies of a model
+    /// don't each carry one.
+    cache: Option<Arc<Cache>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -284,10 +288,12 @@ impl Shell3 {
         })
     }
 
-    fn cache_or_compute(&self, view: &View<'_>) -> Cache {
-        self.cache.unwrap_or_else(|| {
-            self.compute_cache(view)
-                .expect("unvalidated Shell3 geometry")
+    fn cache_or_compute(&self, view: &View<'_>) -> Arc<Cache> {
+        self.cache.clone().unwrap_or_else(|| {
+            Arc::new(
+                self.compute_cache(view)
+                    .expect("unvalidated Shell3 geometry"),
+            )
         })
     }
 
@@ -302,7 +308,7 @@ impl Shell3 {
     }
 
     pub(super) fn prepare(&mut self, view: &View<'_>) {
-        self.cache = self.compute_cache(view).ok();
+        self.cache = self.compute_cache(view).ok().map(Arc::new);
     }
 
     fn displacement(&self, view: &View<'_>) -> Vec18 {
@@ -316,7 +322,9 @@ impl Shell3 {
         let mut r = Vec18::zeros();
         for (g, section) in cache.points.iter().zip(&self.sections) {
             let (stress, d) = section.trial_resultant(&(g.b * u));
-            k += g.dvol * g.b_force.transpose() * d * g.b;
+            if S::TANGENT {
+                k += g.dvol * g.b_force.transpose() * d * g.b;
+            }
             r += g.dvol * g.b_force.transpose() * stress;
         }
         sink.add(&dofs(&self.nodes), &k, &r);

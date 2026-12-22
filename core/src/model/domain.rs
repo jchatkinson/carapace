@@ -2062,6 +2062,8 @@ struct AccumulateDofs<'a, NId: NodeKey, const NDOF: usize> {
 }
 
 impl<NId: NodeKey, const NDOF: usize> TangentSink<NId> for AccumulateDofs<'_, NId, NDOF> {
+    const TANGENT: bool = false;
+
     fn add<const N: usize>(
         &mut self,
         dofs: &[DofRef<NId>; N],
@@ -2105,6 +2107,8 @@ impl<NId: NodeKey, const NDOF: usize> VectorSink<NId> for AccumulateDofs<'_, NId
 }
 
 impl<NId: NodeKey> TangentSink<NId> for PickDof<NId> {
+    const TANGENT: bool = false;
+
     fn add<const N: usize>(
         &mut self,
         dofs: &[DofRef<NId>; N],
