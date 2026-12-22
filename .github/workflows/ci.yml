@@ -9,7 +9,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       # The toolchain and wasm target pinned in rust-toolchain.toml.
-      - run: rustup install
+      - run: rustup install && rustup component add rustfmt
+      - run: cargo fmt --check
       - uses: Swatinem/rust-cache@v2
       - run: mkdir -p target && cargo test --workspace --no-fail-fast -- --include-ignored 2>&1 | tee target/test.log
       - run: cargo test -p carapace-core -p carapace-input -p carapace-cli --features carapace-core/parallel,carapace-input/parallel -- --include-ignored
