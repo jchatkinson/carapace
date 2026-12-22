@@ -113,7 +113,7 @@ fn degrading_spring_is_traced_past_peak_strength() {
             "lambda {lambda} vs backbone({u}) = {}",
             backbone(u)
         );
-        let reaction = analysis.domain().reaction(fixed, 0, lambda);
+        let reaction = analysis.domain().reaction(fixed, 0, lambda).unwrap();
         assert!(
             (reaction + lambda).abs() <= 1e-6,
             "reaction {reaction} vs {lambda}"
@@ -228,7 +228,7 @@ fn series_spring_snap_back_is_traced_with_decreasing_load_and_displacement() {
         );
         let y_oracle = x + backbone(x) / K_S;
         assert!((y - y_oracle).abs() <= 1e-9, "y {y} vs {y_oracle}");
-        assert!((analysis.domain().reaction(fixed, 0, lambda) + lambda).abs() <= 1e-6);
+        assert!((analysis.domain().reaction(fixed, 0, lambda).unwrap() + lambda).abs() <= 1e-6);
         let chord = ((x - x_prev) / U_STAR).powi(2)
             + ((y - y_prev) / U_STAR).powi(2)
             + ((lambda - lambda_prev) / LAMBDA_STAR).powi(2);

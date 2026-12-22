@@ -1,12 +1,17 @@
 //! The solver thread count (`set_parallelism`, `parallel` feature) must not change results: a frame large
 //! enough to take the supernodal factorization path is solved serially and on 4 threads, and every nodal
-//! displacement must be bit-identical.
+//! displacement must be bit-identical. An element failure in the threaded assembly must report the same
+//! element as the serial loop.
 
 use carapace_core::analysis::{
     parallelism, set_parallelism, Algorithm, AnalysisBuilder, ConstraintHandler, ConvergenceTest,
     Integrator, Parallelism,
 };
 use carapace_core::model::{Domain, ElasticBeamColumn, Element, GeomTransf, Node};
+use std::sync::Mutex;
+
+/// `set_parallelism` is process-wide; tests that switch it take this lock.
+static PARALLELISM: Mutex<()> = Mutex::new(());
 
 /// Displacements of a `bays x stories` rectangular frame under a lateral roof-line load.
 fn solve_frame(bays: usize, stories: usize) -> Vec<f64> {
@@ -62,6 +67,7 @@ fn solve_frame(bays: usize, stories: usize) -> Vec<f64> {
 
 #[test]
 fn thread_count_does_not_change_the_solution() {
+    let _guard = PARALLELISM.lock().unwrap_or_else(|e| e.into_inner());
     assert!(set_parallelism(Parallelism::Serial));
     let serial = solve_frame(20, 40);
     assert!(set_parallelism(Parallelism::Threads(4)));
@@ -70,6 +76,59 @@ fn thread_count_does_not_change_the_solution() {
     set_parallelism(Parallelism::Serial);
     assert!(serial.iter().any(|&v| v != 0.0));
     assert_eq!(serial, threaded);
+}
+
+/// 300 cantilever force beams (past the threaded loop's 256-element threshold, three 128-element
+/// chunks) of which elements 150 and 290, in different chunks, fail their state determination
+/// (fixture in `element_failure.rs`). Serial and 4-thread assembly must both report element 150, the
+/// first failure in element order, and leave the tips exactly at zero: both when the iteration assembles the
+/// failing state and with `Algorithm::Linear`, which first meets it in the (also threaded) commit.
+#[test]
+fn threaded_assembly_reports_the_same_element_failure_as_serial() {
+    let _guard = PARALLELISM.lock().unwrap_or_else(|e| e.into_inner());
+    let run = |linear: bool| {
+        let (domain, tips, elements) = crate::element_failure::cantilevers(300, &[150, 290]);
+        let integrator = Integrator::LoadControl { increment: 1.0 };
+        let mut analysis = if linear {
+            AnalysisBuilder::new()
+                .constraint_handler(ConstraintHandler::Plain)
+                .integrator(integrator)
+                .algorithm(Algorithm::Linear)
+                .test(ConvergenceTest::NormUnbalance {
+                    tol: 1e-9,
+                    max_iter: 1,
+                })
+                .build(domain)
+        } else {
+            crate::element_failure::newton_analysis(domain, integrator)
+        };
+        let error = analysis.step().unwrap_err();
+        assert!(tips
+            .iter()
+            .all(|&tip| analysis.domain().node(tip).displacement == [0.0; 3]));
+        for &element in &elements {
+            let force = analysis.domain().element_local_force(element);
+            assert!(force.iter().all(|&f| f == 0.0), "nothing is committed");
+        }
+        error
+    };
+    for linear in [false, true] {
+        assert!(set_parallelism(Parallelism::Serial));
+        let serial = run(linear);
+        assert!(set_parallelism(Parallelism::Threads(4)));
+        let threaded = run(linear);
+        set_parallelism(Parallelism::Serial);
+        assert_eq!(
+            serial,
+            carapace_core::analysis::AnalysisError::ElementFailed {
+                element: 150,
+                failure: carapace_core::model::ElementFailure::StateDetermination {
+                    subdivisions: 256
+                },
+            }
+        );
+        assert_eq!(serial, threaded);
+    }
 }
 
 #[allow(dead_code)]

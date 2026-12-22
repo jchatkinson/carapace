@@ -80,7 +80,10 @@ pub(crate) fn iterate_to_equilibrium<const NDIM: usize, const NDOF: usize, NId, 
     cached_factorization: &mut Option<SparseFactorization>,
     domain: &mut Domain<NDIM, NDOF, NId, E>,
     scalar0: f64,
-    mut form_system: impl FnMut(&Domain<NDIM, NDOF, NId, E>, f64) -> (SparseMatrix, DVector<f64>),
+    mut form_system: impl FnMut(
+        &Domain<NDIM, NDOF, NId, E>,
+        f64,
+    ) -> Result<(SparseMatrix, DVector<f64>), AnalysisError>,
     mut correct_du: impl FnMut(
         &Domain<NDIM, NDOF, NId, E>,
         &SparseMatrix,
@@ -148,7 +151,7 @@ where
             system
         };
     after_increment(domain);
-    let (mut k, mut residual) = timed_form(domain, scalar, log);
+    let (mut k, mut residual) = timed_form(domain, scalar, log)?;
     if test.accepts_predictor() {
         let zero = DVector::zeros(residual.len());
         converged = test.check(&IterationContext {
@@ -231,7 +234,7 @@ where
             converged = true;
             break;
         }
-        (k, residual) = timed_form(domain, scalar, log);
+        (k, residual) = timed_form(domain, scalar, log)?;
 
         let passed = test.check(&IterationContext {
             residual: &residual,
@@ -268,16 +271,32 @@ where
             let s1 = du.dot(&residual);
             let mut applied_eta = 1.0_f64;
             let mut last = None;
+            let mut failure = None;
             let eta = ls.resolve(s0, s1, |eta| {
+                if failure.is_some() {
+                    return f64::NAN;
+                }
                 let delta = (eta - applied_eta) * &du;
                 domain.apply_displacement_increment(&delta);
                 after_increment(domain);
                 applied_eta = eta;
-                let system = timed_form(domain, scalar, log);
-                let s = du.dot(&system.1);
-                last = Some(system);
-                s
+                match timed_form(domain, scalar, log) {
+                    Ok(system) => {
+                        let s = du.dot(&system.1);
+                        last = Some(system);
+                        s
+                    }
+                    // An element that cannot determine its state at a trial step length fails the step, as it
+                    // would outside the line search.
+                    Err(error) => {
+                        failure = Some(error);
+                        f64::NAN
+                    }
+                }
             });
+            if let Some(error) = failure {
+                return Err(error);
+            }
             if let Some(system) = last {
                 (k, residual) = system;
             }
@@ -288,7 +307,7 @@ where
                 let delta = (eta - applied_eta) * &du;
                 domain.apply_displacement_increment(&delta);
                 after_increment(domain);
-                (k, residual) = timed_form(domain, scalar, log);
+                (k, residual) = timed_form(domain, scalar, log)?;
             }
             let final_du = eta * &du;
             log.records.push(IterationRecord {

@@ -112,3 +112,44 @@ impl fmt::Display for ModelError {
 }
 
 impl std::error::Error for ModelError {}
+
+/// Why an element could not evaluate its state at a trial nodal state. Not a
+/// model error: the same element can succeed at a smaller increment, so the
+/// analysis layer treats it as a failed step (`AnalysisError::ElementFailed`)
+/// that cutbacks may retry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElementFailure {
+    /// A force-based beam's internal state determination (section forces
+    /// from its basic forces) did not converge, even after splitting the
+    /// deformation increment into `subdivisions` sub-steps.
+    StateDetermination { subdivisions: usize },
+}
+
+impl fmt::Display for ElementFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ElementFailure::StateDetermination { subdivisions } => write!(
+                f,
+                "force-based state determination did not converge (increment split into \
+                 {subdivisions} sub-steps)"
+            ),
+        }
+    }
+}
+
+/// An `ElementFailure` tagged with the failing element's index in insertion
+/// order (the same convention as `ModelError`). When several elements fail
+/// in one assembly, it is the first in element order, serial or threaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ElementError {
+    pub element: usize,
+    pub failure: ElementFailure,
+}
+
+impl fmt::Display for ElementError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "element {}: {}", self.element, self.failure)
+    }
+}
+
+impl std::error::Error for ElementError {}

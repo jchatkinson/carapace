@@ -285,7 +285,9 @@ pub fn assert_element_tangent_matches_fd<const NDIM: usize, const NDOF: usize, N
     let assemble = |nodes: &SlotMap<NId, Node<NDIM, NDOF>>| -> Collect<NId> {
         let view = NodeView::new(nodes);
         let mut sink = Collect::default();
-        element.assemble_tangent(&view, load, &mut sink);
+        element
+            .assemble_tangent(&view, load, &mut sink)
+            .expect("the element determines its state at every checked nodal state");
         sink
     };
     let base = assemble(nodes);

@@ -84,41 +84,50 @@ where
     }
 }
 
-/// Fills `sink` from the elements on the configured pool. `false` (nothing done) when the build is serial,
-/// the model is small, or no pool is set.
+/// Fills `sink` from the elements on the configured pool. `Ok(false)` (nothing done) when the build is
+/// serial, the model is small, or no pool is set. A chunk stops at its first failing element; the error
+/// reported is the failure with the lowest element index over all chunks, which is the one the serial loop
+/// would have stopped at, and `sink` is then left untouched.
 pub(super) fn fill<const NDIM: usize, const NDOF: usize, NId, E>(
     domain: &Domain<NDIM, NDOF, NId, E>,
     active: &ActivePatterns<'_, NDOF, NId, E::Id, E::Load>,
     view: &NodeView<'_, NDIM, NDOF, NId>,
     sink: &mut PatternSink<'_, NDIM, NDOF, NId, E>,
-) -> bool
+) -> Result<bool, ElementError>
 where
     NId: NodeKey,
     E: ElementOps<NDIM, NDOF, NId>,
 {
     let Some(pool) = crate::analysis::pool() else {
-        return false;
+        return Ok(false);
     };
     if domain.elements.len() < MIN_ELEMENTS {
-        return false;
+        return Ok(false);
     }
     let elements: Vec<(E::Id, &E)> = domain.elements.iter().collect();
-    let arenas: Vec<Arena> = pool.install(|| {
+    let arenas: Vec<Result<Arena, ElementError>> = pool.install(|| {
         elements
             .par_chunks(CHUNK)
-            .map(|chunk| {
+            .enumerate()
+            .map(|(chunk_index, chunk)| {
                 let mut record = RecordSink {
                     domain,
                     arena: Arena::default(),
                 };
-                for &(id, element) in chunk {
-                    let load = effective_element_load(active, id);
-                    element.assemble_tangent(view, load.as_ref(), &mut record);
+                for (offset, &(id, element)) in chunk.iter().enumerate() {
+                    let (load, cases) = effective_load(active, id);
+                    element
+                        .assemble_tangent_cases(view, load.as_ref(), &cases, &mut record)
+                        .map_err(failed_at(chunk_index * CHUNK + offset))?;
                 }
-                record.arena
+                Ok(record.arena)
             })
             .collect()
     });
+    // Chunks are collected in element order, so the first `Err` is the lowest failing index.
+    let arenas = arenas
+        .into_iter()
+        .collect::<Result<Vec<Arena>, ElementError>>()?;
     // Replay through the cached scatter map when it was built for this pattern and these contributions;
     // otherwise replay with lookups, then build the map for the next assembly.
     let cached = domain.scatter.get();
@@ -149,7 +158,7 @@ where
             }
         }
     }
-    true
+    Ok(true)
 }
 
 impl<const NDIM: usize, const NDOF: usize, NId, E> PatternSink<'_, NDIM, NDOF, NId, E>
@@ -180,24 +189,40 @@ where
 }
 
 /// `Domain::commit`'s element loop on the configured pool. Each element commits only its own state from the
-/// (shared, read-only) node view, so the result is identical to the serial loop. `false` (nothing done) when
-/// the model is small or no pool is set.
+/// (shared, read-only) node view, so the result is identical to the serial loop. Every element stages before any
+/// commits; `Err` is the failure with the lowest element index, with nothing committed. `Ok(false)` (nothing
+/// done) when the model is small or no pool is set.
 pub(super) fn commit<const NDIM: usize, const NDOF: usize, NId, E>(
     elements: &mut slotmap::SlotMap<E::Id, E>,
     active: &ActivePatterns<'_, NDOF, NId, E::Id, E::Load>,
     view: &NodeView<'_, NDIM, NDOF, NId>,
-) -> bool
+) -> Result<bool, ElementError>
 where
     NId: NodeKey,
     E: ElementOps<NDIM, NDOF, NId>,
 {
     let Some(pool) = crate::analysis::pool() else {
-        return false;
+        return Ok(false);
     };
     if elements.len() < MIN_ELEMENTS {
-        return false;
+        return Ok(false);
     }
     let mut all: Vec<(E::Id, &mut E)> = elements.iter_mut().collect();
+    let staged: Vec<Result<(), ElementError>> = pool.install(|| {
+        all.par_chunks_mut(CHUNK)
+            .enumerate()
+            .map(|(chunk_index, chunk)| {
+                for (offset, (id, element)) in chunk.iter_mut().enumerate() {
+                    let load = effective_element_load(active, *id);
+                    element
+                        .stage_commit(view, load.as_ref())
+                        .map_err(failed_at(chunk_index * CHUNK + offset))?;
+                }
+                Ok(())
+            })
+            .collect()
+    });
+    staged.into_iter().collect::<Result<(), _>>()?;
     pool.install(|| {
         all.par_chunks_mut(CHUNK).for_each(|chunk| {
             for (id, element) in chunk.iter_mut() {
@@ -206,7 +231,7 @@ where
             }
         })
     });
-    true
+    Ok(true)
 }
 
 fn arena_dofs<NId: NodeKey>(dofs: &[(u64, u8)]) -> Vec<DofRef<NId>> {
@@ -400,38 +425,44 @@ impl<NId: NodeKey> TangentSink<NId> for ResistanceArena {
 
 /// `Domain::reactions_all`'s element loop on the configured pool: elements are evaluated in chunks, then their
 /// resistances are added into `totals` on the calling thread in element order, with `AccumulateDofs`'s
-/// arithmetic (sign 1), so the totals are bit-identical to the serial loop. `false` (nothing done) when the
-/// model is small or no pool is set.
+/// arithmetic (sign 1), so the totals are bit-identical to the serial loop. `Err` as `fill`, `totals` untouched.
+/// `Ok(false)` (nothing done) when the model is small or no pool is set.
 pub(super) fn accumulate_resistance<const NDIM: usize, const NDOF: usize, NId, E>(
     domain: &Domain<NDIM, NDOF, NId, E>,
     active: &ActivePatterns<'_, NDOF, NId, E::Id, E::Load>,
     view: &NodeView<'_, NDIM, NDOF, NId>,
     totals: &mut slotmap::SecondaryMap<NId, [f64; NDOF]>,
-) -> bool
+) -> Result<bool, ElementError>
 where
     NId: NodeKey,
     E: ElementOps<NDIM, NDOF, NId>,
 {
     let Some(pool) = crate::analysis::pool() else {
-        return false;
+        return Ok(false);
     };
     if domain.elements.len() < MIN_ELEMENTS {
-        return false;
+        return Ok(false);
     }
     let elements: Vec<(E::Id, &E)> = domain.elements.iter().collect();
-    let arenas: Vec<ResistanceArena> = pool.install(|| {
+    let arenas: Vec<Result<ResistanceArena, ElementError>> = pool.install(|| {
         elements
             .par_chunks(CHUNK)
-            .map(|chunk| {
+            .enumerate()
+            .map(|(chunk_index, chunk)| {
                 let mut arena = ResistanceArena::default();
-                for &(id, element) in chunk {
+                for (offset, &(id, element)) in chunk.iter().enumerate() {
                     let (load, cases) = effective_load(active, id);
-                    element.assemble_tangent_cases(view, load.as_ref(), &cases, &mut arena);
+                    element
+                        .assemble_tangent_cases(view, load.as_ref(), &cases, &mut arena)
+                        .map_err(failed_at(chunk_index * CHUNK + offset))?;
                 }
-                arena
+                Ok(arena)
             })
             .collect()
     });
+    let arenas = arenas
+        .into_iter()
+        .collect::<Result<Vec<ResistanceArena>, ElementError>>()?;
     let sign = 1.0;
     for arena in &arenas {
         let mut at = 0;
@@ -445,7 +476,7 @@ where
             at += n;
         }
     }
-    true
+    Ok(true)
 }
 
 /// `f` over `ids` on the configured pool, results in `ids` order. `None` (nothing done) when there are few

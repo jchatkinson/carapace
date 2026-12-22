@@ -535,12 +535,12 @@ where
         let snapshot_arc = self.arc.clone();
         let (snapshot_step_count, snapshot_load_factor) = (self.step_count, self.load_factor);
 
-        let result = self.try_arc_step(config);
+        let result = self.try_arc_step(config).and_then(|step| {
+            self.domain.commit(self.load_factor)?;
+            Ok(step)
+        });
         match result {
-            Ok(step) => {
-                self.domain.commit(self.load_factor);
-                Ok(step)
-            }
+            Ok(step) => Ok(step),
             Err(error) => {
                 self.domain.restore_displacements(&snapshot);
                 self.arc = snapshot_arc;
@@ -554,7 +554,7 @@ where
     fn try_arc_step(&mut self, config: &ArcLength<NId>) -> Result<StepResult, AnalysisError> {
         let lambda_n = self.load_factor;
         let p = self.domain.assemble_reference_load_sensitivity(lambda_n);
-        let (k_n, internal_n) = self.domain.assemble_tangent_and_resistance(lambda_n);
+        let (k_n, internal_n) = self.domain.assemble_tangent_and_resistance(lambda_n)?;
         let external_n = self.domain.assemble_reference_load(lambda_n);
         let q_n = self.domain.gather_displacement();
         let mut factorizations = 0;
@@ -1346,12 +1346,12 @@ where
         sum
     };
     let evaluate = |domain: &Domain<NDIM, NDOF, NId, E>, lambda: f64| {
-        let (k, internal) = domain.assemble_tangent_and_resistance(lambda);
+        let (k, internal) = domain.assemble_tangent_and_resistance(lambda)?;
         let residual = domain.assemble_reference_load(lambda) - internal;
-        (k, residual)
+        Ok::<_, ArcFailure>((k, residual))
     };
 
-    let (mut k, mut residual) = evaluate(domain, lambda);
+    let (mut k, mut residual) = evaluate(domain, lambda)?;
     let mut corrector_solves = 0;
     let mut damped = false;
     let mut last_undamped: Option<DVector<f64>> = None;
@@ -1435,7 +1435,16 @@ where
                 let shift = DVector::from_fn(n, |i, _| target[i] - current[i]);
                 domain.apply_displacement_increment(&shift);
                 let candidate_lambda = context.lambda_n + target[n];
-                let (k_c, r_c) = evaluate(domain, candidate_lambda);
+                // A candidate at which an element cannot determine its state
+                // is rejected like one that does not decrease the merit: the
+                // step length is halved.
+                let Ok((k_c, r_c)) = evaluate(domain, candidate_lambda) else {
+                    eta *= 0.5;
+                    if eta < config.backtracking.min_step {
+                        break None;
+                    }
+                    continue;
+                };
                 let dq_c = domain.gather_displacement() - context.q_n;
                 let g_c = constraint(&dq_c, candidate_lambda - context.lambda_n);
                 let phi = merit(&r_c, g_c);

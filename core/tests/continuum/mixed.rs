@@ -107,7 +107,7 @@ fn panel_and_beam_sharing_nodes_stiffen_in_parallel() {
         let targets: Vec<_> = (0..=2).map(|j| (ids[j * 5 + 4], 0, stretch * l)).collect();
         analysis.step_prescribed(&targets).unwrap();
         (0..=2)
-            .map(|j| analysis.domain().reaction(ids[j * 5], 0, 0.0))
+            .map(|j| analysis.domain().reaction(ids[j * 5], 0, 0.0).unwrap())
             .sum::<f64>()
     };
     let panel = e * t * h / l * stretch * l;

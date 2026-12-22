@@ -103,7 +103,7 @@ fn triangle_patch_matches_opensees() {
     let r: Vec<f64> = [1, 4]
         .iter()
         .flat_map(|&n| (0..6).map(move |d| (n, d)))
-        .map(|(n, d)| domain.reaction(ids[n - 1], d, 1.0))
+        .map(|(n, d)| domain.reaction(ids[n - 1], d, 1.0).unwrap())
         .collect();
     #[rustfmt::skip]
     let want_r = [
@@ -248,7 +248,7 @@ fn reduced_integration_matches_opensees() {
         let reactions: Vec<f64> = [1, 4]
             .iter()
             .flat_map(|&n| (0..6).map(move |d| (n, d)))
-            .map(|(n, d)| domain.reaction(ids[n - 1], d, 1.0))
+            .map(|(n, d)| domain.reaction(ids[n - 1], d, 1.0).unwrap())
             .collect();
         check("reaction", &reactions, &r, 7.2);
         let responses = domain.element_shell_responses(elements[0]).unwrap();
@@ -587,7 +587,7 @@ fn pressure_and_body_resultants() {
     for d in 0..3 {
         let total: f64 = ids
             .iter()
-            .map(|&id| analysis.domain().reaction(id, d, 1.0))
+            .map(|&id| analysis.domain().reaction(id, d, 1.0).unwrap())
             .sum();
         let want = -(p * area * cross[d] / norm + rho * h * area * b[d]);
         check(&format!("reaction {d}"), &[total], &[want], 10.0);

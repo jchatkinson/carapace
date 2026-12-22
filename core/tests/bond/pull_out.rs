@@ -286,7 +286,7 @@ fn a2_plastic_bond_carries_p_fbd_per_length_over_the_developed_length() {
 /// Net force the supports (the concrete) hold against the pull, along `t` (N): the sum of the image-node reactions.
 fn transferred(model: &Model, analysis: &Analysis, bar: &Pull, load_factor: f64) -> f64 {
     let [tx, ty] = bar.tangent();
-    let reactions = analysis.domain().reactions_all(load_factor);
+    let reactions = analysis.domain().reactions_all(load_factor).unwrap();
     model
         .image
         .iter()

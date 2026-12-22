@@ -256,7 +256,8 @@ where
 
     // Penalty springs far stiffer than everything else on their DOF.
     if !facts.penalties.is_empty() {
-        let diagonal = domain.tangent_diagonal();
+        // Without a tangent there is nothing to compare; the stage about to start reports why (`ElementFailed`).
+        let diagonal = domain.tangent_diagonal().ok();
         let zl_of: HashMap<u32, E::Id> = locations
             .iter()
             .filter(|(_, (kind, _))| *kind == ElementKind::ZeroLength)
@@ -270,7 +271,8 @@ where
             }
             let nodes = domain.element(id).nodes();
             let stiff = nodes.as_slice().iter().any(|&n| {
-                domain.equation_of(n, dof).is_some_and(|eq| {
+                let eq = domain.equation_of(n, dof);
+                eq.zip(diagonal.as_ref()).is_some_and(|(eq, diagonal)| {
                     let rest = diagonal[eq] - k;
                     rest > 0.0 && k > PENALTY_RATIO * rest
                 })

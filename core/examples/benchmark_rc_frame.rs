@@ -557,7 +557,8 @@ fn run_transient(
             max_iter: 50,
         },
     )
-    .with_ground_motion(GroundMotion::new(0, ground_motion(c.duration)));
+    .with_ground_motion(GroundMotion::new(0, ground_motion(c.duration)))
+    .unwrap();
     let setup_ms = setup_start.elapsed().as_secs_f64() * 1000.0;
     let steps = (c.duration / dt).round() as usize;
     let (mut history, mut iterations) = (Vec::with_capacity(steps), 0);

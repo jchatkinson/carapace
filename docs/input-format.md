@@ -531,7 +531,7 @@ static stage or at the start, the last committed values after a preceding `trans
 solves `M a0 = F(0) - R(u0) - C v0` instead, for a load that is suddenly applied at the stage's start
 (a step response from rest); a model without mass at every free DOF it touches then fails to solve.
 
-`recovery` keeps a step that fails to converge from ending the stage, as an OpenSees script's recovery loop
+`recovery` keeps a step that fails to converge (or whose element cannot determine its own state, `elementFailed`) from ending the stage, as an OpenSees script's recovery loop
 does. The step is restored and retried at the same `dt` with each of `attempts` in turn: its `algorithm` (not
 `linear`) allowed its `maxIter` iterations, with the stage's test type and tolerance. A full Newton attempt
 converges in a few iterations or not at all, so a small `maxIter` keeps a failing one cheap on a large model.
@@ -601,8 +601,8 @@ load factor/time it starts from (`0`, or the carried load factor above): the sta
 
 - `{ kind: "loadControl", increment }`
 - `{ kind: "loadControlCutbacks", increment, minIncrement }`: load control with adaptive
-  substepping, `0 < minIncrement <= increment`. A step that fails to converge is reverted and
-  retried at half its size, down to `minIncrement`, after which the stage fails with
+  substepping, `0 < minIncrement <= increment`. A step that fails to converge (globally, or because
+  an element cannot determine its own state: `elementFailed`) is reverted and retried at half its size, down to `minIncrement`, after which the stage fails with
   `loadControlExhausted`. The stage's `steps` counts **nominal** increments: it ends when
   `steps * increment` of load factor has been accepted, however many substeps that took, and the
   uncovered remainder of a cut-back step is requested again by the next substep. Every accepted
@@ -764,7 +764,7 @@ attempt; the solution is the same as running whole steps.
 `AttemptDetail`: `{ stageStep, index, halvings, rung, algorithm, maxIter, iterations, converged, verdict?, seconds,
 record?, hot?, blame?, cost? }` for every attempt. `algorithm` is `newton`, `modifiedNewton`, `newtonInitial`,
 `krylovNewton` or `linear` (`+lineSearch` with one). A failed attempt has `verdict` (`diverging`: the corrections grow
-or go non-finite; `oscillating`: they go up and down, often a material flipping between branches; `stalling`: they stay
+or go non-finite, or an element could not determine its state; `oscillating`: they go up and down, often a material flipping between branches; `stalling`: they stay
 the same size, a stale tangent; `slow`: they fall steadily but ran out of iterations; `singular`: the tangent would not
 factor or solved to non-finite values) and `record`: per iteration `{ du, residual, eta, factored }`, the norm of the
 correction the test saw, the residual norm at the accepted state (`null` when a displacement test passed before
@@ -852,9 +852,13 @@ all found. A mechanism (numerically singular stiffness) fails with `singularSyst
 `initialStateNotInEquilibrium {measure}`, `missingSeedDirection`,
 `cutbacksExhausted {step, attempts, radius, lastFailure}`, `continuationComplete`,
 `loadControlExhausted {step, acceptedLoadFactor}` (a `loadControlCutbacks` stage halved down to
-`minIncrement` and still failed; `acceptedLoadFactor` is the last committed load factor).
+`minIncrement` and still failed; `acceptedLoadFactor` is the last committed load factor),
+`elementFailed {element, failure}` (element `element`, in wire element order, could not determine
+its own state, so the step was rejected and nothing committed; `failure` is
+`{kind: "stateDetermination", subdivisions}` when a force-based beam's internal iteration did not
+converge even after splitting the increment into `subdivisions` sub-steps).
 
-`lastFailure` is one of `"notConverged" | "stagnated" | "noDescent" | "nonFinite" | "singularSystem" | "inaccurateSolve" | "branchOrientation" | "degenerateConstraint"`.
+`lastFailure` is one of `"notConverged" | "stagnated" | "noDescent" | "nonFinite" | "singularSystem" | "inaccurateSolve" | "branchOrientation" | "degenerateConstraint" | "elementState"` (`elementState`: an element could not determine its state at the attempt's trial point).
 
 ## Errors: `DecodeError`
 

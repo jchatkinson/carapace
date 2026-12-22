@@ -3,8 +3,9 @@ use nalgebra::{SMatrix, SVector};
 use slotmap::new_key_type;
 
 use super::{
-    ElementLoad, ElementLoad3, LimitKind, LimitStateConfig, Node, Node3, Node3Id, NodeId,
-    WallCaseLoad, ELEMENT_DOF, NDF, PLANAR_NDIM, SPATIAL_ELEMENT_DOF, SPATIAL_NDF, SPATIAL_NDIM,
+    ElementFailure, ElementLoad, ElementLoad3, LimitKind, LimitStateConfig, Node, Node3, Node3Id,
+    NodeId, WallCaseLoad, ELEMENT_DOF, NDF, PLANAR_NDIM, SPATIAL_ELEMENT_DOF, SPATIAL_NDF,
+    SPATIAL_NDIM,
 };
 
 mod ops;
@@ -159,16 +160,19 @@ impl Element {
         node_i: &Node,
         node_j: &Node,
         load: Option<&ElementLoad>,
-    ) -> (
-        SMatrix<f64, ELEMENT_DOF, ELEMENT_DOF>,
-        SVector<f64, ELEMENT_DOF>,
-    ) {
+    ) -> Result<
+        (
+            SMatrix<f64, ELEMENT_DOF, ELEMENT_DOF>,
+            SVector<f64, ELEMENT_DOF>,
+        ),
+        ElementFailure,
+    > {
         match self.joint_offsets() {
-            Some(o) => o.tangent(self.form_tangent_and_resistance_on(
+            Some(o) => Ok(o.tangent(self.form_tangent_and_resistance_on(
                 &o.node(node_i, 0),
                 &o.node(node_j, 1),
                 load,
-            )),
+            )?)),
             None => self.form_tangent_and_resistance_on(node_i, node_j, load),
         }
     }
@@ -178,24 +182,27 @@ impl Element {
         node_i: &Node,
         node_j: &Node,
         load: Option<&ElementLoad>,
-    ) -> (
-        SMatrix<f64, ELEMENT_DOF, ELEMENT_DOF>,
-        SVector<f64, ELEMENT_DOF>,
-    ) {
-        match self {
+    ) -> Result<
+        (
+            SMatrix<f64, ELEMENT_DOF, ELEMENT_DOF>,
+            SVector<f64, ELEMENT_DOF>,
+        ),
+        ElementFailure,
+    > {
+        Ok(match self {
             Element::Truss(t) => t.form_tangent_and_resistance(node_i, node_j),
             Element::ZeroLength(z) => z.form_tangent_and_resistance(node_i, node_j),
             Element::ZeroLengthSection(z) => z.form_tangent_and_resistance(node_i, node_j),
             Element::ElasticBeamColumn(b) => b.form_tangent_and_resistance(node_i, node_j),
             Element::DispBeamColumn(b) => b.form_tangent_and_resistance(node_i, node_j),
-            Element::ForceBeamColumn(b) => b.form_tangent_and_resistance(node_i, node_j, load),
+            Element::ForceBeamColumn(b) => b.form_tangent_and_resistance(node_i, node_j, load)?,
             Element::Tri3(_)
             | Element::Quad4(_)
             | Element::EmbeddedBar(_)
             | Element::StudWall(_) => {
                 unreachable!("{CONTINUUM}")
             }
-        }
+        })
     }
 
     /// This element's equivalent nodal load vector (global coordinates,
@@ -555,19 +562,22 @@ impl ElementOps<PLANAR_NDIM, NDF, NodeId> for Element {
         nodes: &NodeView<'_, PLANAR_NDIM, NDF, NodeId>,
         load: Option<&ElementLoad>,
         sink: &mut S,
-    ) {
+    ) -> Result<(), ElementFailure> {
         match self {
-            Element::Tri3(t) => return t.assemble_tangent(nodes, sink),
-            Element::Quad4(q) => return q.assemble_tangent(nodes, sink),
-            Element::EmbeddedBar(bar) => return bar.assemble_tangent(nodes, sink),
+            Element::Tri3(t) => t.assemble_tangent(nodes, sink),
+            Element::Quad4(q) => q.assemble_tangent(nodes, sink),
+            Element::EmbeddedBar(bar) => bar.assemble_tangent(nodes, sink),
             Element::StudWall(wall) => {
-                return wall.assemble_tangent(nodes, load.map_or(&[], |l| l.wall.as_slice()), sink)
+                wall.assemble_tangent(nodes, load.map_or(&[], |l| l.wall.as_slice()), sink)
             }
-            _ => {}
+            _ => {
+                let [i, j] = Element::pair(self);
+                let (k, r) =
+                    Element::form_tangent_and_resistance(self, nodes.get(i), nodes.get(j), load)?;
+                sink.add(&two_node_dofs::<_, ELEMENT_DOF>(i, j, NDF), &k, &r);
+            }
         }
-        let [i, j] = Element::pair(self);
-        let (k, r) = Element::form_tangent_and_resistance(self, nodes.get(i), nodes.get(j), load);
-        sink.add(&two_node_dofs::<_, ELEMENT_DOF>(i, j, NDF), &k, &r);
+        Ok(())
     }
 
     fn assemble_load<S: VectorSink<NodeId>>(
@@ -611,6 +621,19 @@ impl ElementOps<PLANAR_NDIM, NDF, NodeId> for Element {
         sink.add(&two_node_dofs::<_, ELEMENT_DOF>(i, j, NDF), &v);
     }
 
+    fn stage_commit(
+        &mut self,
+        nodes: &NodeView<'_, PLANAR_NDIM, NDF, NodeId>,
+        load: Option<&ElementLoad>,
+    ) -> Result<(), ElementFailure> {
+        match self {
+            Element::ForceBeamColumn(b) => {
+                b.stage_commit(nodes.get(b.node_i), nodes.get(b.node_j), load)
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn commit(
         &mut self,
         nodes: &NodeView<'_, PLANAR_NDIM, NDF, NodeId>,
@@ -635,11 +658,12 @@ impl ElementOps<PLANAR_NDIM, NDF, NodeId> for Element {
         load: Option<&ElementLoad>,
         cases: &[WallCaseLoad],
         sink: &mut S,
-    ) {
+    ) -> Result<(), ElementFailure> {
         match self {
             Element::StudWall(wall) => wall.assemble_tangent(nodes, cases, sink),
-            _ => ElementOps::assemble_tangent(self, nodes, load, sink),
+            _ => return ElementOps::assemble_tangent(self, nodes, load, sink),
         }
+        Ok(())
     }
 
     fn commit_cases(
@@ -825,16 +849,19 @@ impl Element3 {
         node_i: &Node3,
         node_j: &Node3,
         load: Option<&ElementLoad3>,
-    ) -> (
-        SMatrix<f64, SPATIAL_ELEMENT_DOF, SPATIAL_ELEMENT_DOF>,
-        SVector<f64, SPATIAL_ELEMENT_DOF>,
-    ) {
+    ) -> Result<
+        (
+            SMatrix<f64, SPATIAL_ELEMENT_DOF, SPATIAL_ELEMENT_DOF>,
+            SVector<f64, SPATIAL_ELEMENT_DOF>,
+        ),
+        ElementFailure,
+    > {
         match self.joint_offsets() {
-            Some(o) => o.tangent(self.form_tangent_and_resistance_on(
+            Some(o) => Ok(o.tangent(self.form_tangent_and_resistance_on(
                 &o.node(node_i, 0),
                 &o.node(node_j, 1),
                 load,
-            )),
+            )?)),
             None => self.form_tangent_and_resistance_on(node_i, node_j, load),
         }
     }
@@ -844,17 +871,20 @@ impl Element3 {
         node_i: &Node3,
         node_j: &Node3,
         load: Option<&ElementLoad3>,
-    ) -> (
-        SMatrix<f64, SPATIAL_ELEMENT_DOF, SPATIAL_ELEMENT_DOF>,
-        SVector<f64, SPATIAL_ELEMENT_DOF>,
-    ) {
-        match self {
+    ) -> Result<
+        (
+            SMatrix<f64, SPATIAL_ELEMENT_DOF, SPATIAL_ELEMENT_DOF>,
+            SVector<f64, SPATIAL_ELEMENT_DOF>,
+        ),
+        ElementFailure,
+    > {
+        Ok(match self {
             Element3::Truss3(t) => t.form_tangent_and_resistance(node_i, node_j),
             Element3::ZeroLength3(z) => z.form_tangent_and_resistance(node_i, node_j),
             Element3::ZeroLengthSection3(z) => z.form_tangent_and_resistance(node_i, node_j),
             Element3::ElasticBeamColumn3(b) => b.form_tangent_and_resistance(node_i, node_j),
             Element3::DispBeamColumn3(b) => b.form_tangent_and_resistance(node_i, node_j),
-            Element3::ForceBeamColumn3(b) => b.form_tangent_and_resistance(node_i, node_j, load),
+            Element3::ForceBeamColumn3(b) => b.form_tangent_and_resistance(node_i, node_j, load)?,
             Element3::Shell3(_)
             | Element3::ShellT3(_)
             | Element3::Shell4(_)
@@ -863,7 +893,7 @@ impl Element3 {
             | Element3::JoistFloor(_)
             | Element3::FiberWall(_)
             | Element3::Staged(_) => unreachable!("{SHELL}"),
-        }
+        })
     }
 
     /// This element's equivalent nodal load vector from `load` — the
@@ -1242,31 +1272,34 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
         nodes: &NodeView<'_, SPATIAL_NDIM, SPATIAL_NDF, Node3Id>,
         load: Option<&ElementLoad3>,
         sink: &mut S,
-    ) {
+    ) -> Result<(), ElementFailure> {
         match self {
-            Element3::Shell3(s) => return s.assemble_tangent(nodes, sink),
-            Element3::ShellT3(s) => return s.assemble_tangent(nodes, sink),
-            Element3::Shell4(s) => return s.assemble_tangent(nodes, sink),
+            Element3::Shell3(s) => s.assemble_tangent(nodes, sink),
+            Element3::ShellT3(s) => s.assemble_tangent(nodes, sink),
+            Element3::Shell4(s) => s.assemble_tangent(nodes, sink),
             Element3::StudWall(w) => {
-                return w.assemble_tangent(nodes, load.map_or(&[], |l| l.wall.as_slice()), sink)
+                w.assemble_tangent(nodes, load.map_or(&[], |l| l.wall.as_slice()), sink)
             }
-            Element3::Diaphragm(d) => return d.assemble_tangent(nodes, sink),
-            Element3::JoistFloor(f) => return f.assemble_tangent(nodes, sink),
-            Element3::FiberWall(w) => return w.assemble_tangent(nodes, sink),
+            Element3::Diaphragm(d) => d.assemble_tangent(nodes, sink),
+            Element3::JoistFloor(f) => f.assemble_tangent(nodes, sink),
+            Element3::FiberWall(w) => w.assemble_tangent(nodes, sink),
             Element3::Staged(s) => {
                 return s
                     .active(nodes, |e, v| e.assemble_tangent(v, load, sink))
-                    .unwrap_or(())
+                    .unwrap_or(Ok(()))
             }
-            _ => {}
+            _ => {
+                let [i, j] = Element3::pair(self);
+                let (k, r) =
+                    Element3::form_tangent_and_resistance(self, nodes.get(i), nodes.get(j), load)?;
+                sink.add(
+                    &two_node_dofs::<_, SPATIAL_ELEMENT_DOF>(i, j, SPATIAL_NDF),
+                    &k,
+                    &r,
+                );
+            }
         }
-        let [i, j] = Element3::pair(self);
-        let (k, r) = Element3::form_tangent_and_resistance(self, nodes.get(i), nodes.get(j), load);
-        sink.add(
-            &two_node_dofs::<_, SPATIAL_ELEMENT_DOF>(i, j, SPATIAL_NDF),
-            &k,
-            &r,
-        );
+        Ok(())
     }
 
     fn assemble_load<S: VectorSink<Node3Id>>(
@@ -1332,6 +1365,22 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
         );
     }
 
+    fn stage_commit(
+        &mut self,
+        nodes: &NodeView<'_, SPATIAL_NDIM, SPATIAL_NDF, Node3Id>,
+        load: Option<&ElementLoad3>,
+    ) -> Result<(), ElementFailure> {
+        match self {
+            Element3::ForceBeamColumn3(b) => {
+                b.stage_commit(nodes.get(b.node_i), nodes.get(b.node_j), load)
+            }
+            Element3::Staged(s) => s
+                .active_mut(nodes, |e, v| e.stage_commit(v, load))
+                .unwrap_or(Ok(())),
+            _ => Ok(()),
+        }
+    }
+
     fn commit(
         &mut self,
         nodes: &NodeView<'_, SPATIAL_NDIM, SPATIAL_NDF, Node3Id>,
@@ -1348,7 +1397,9 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
             Element3::JoistFloor(_) => return,
             Element3::FiberWall(w) => return w.commit(nodes),
             Element3::Staged(s) => {
-                return s.active_mut(nodes, |e, v| ElementOps::commit(e, v, load))
+                return s
+                    .active_mut(nodes, |e, v| ElementOps::commit(e, v, load))
+                    .unwrap_or(())
             }
             _ => {}
         }
@@ -1362,14 +1413,17 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
         load: Option<&ElementLoad3>,
         cases: &[WallCaseLoad],
         sink: &mut S,
-    ) {
+    ) -> Result<(), ElementFailure> {
         match self {
             Element3::StudWall(w) => w.assemble_tangent(nodes, cases, sink),
-            Element3::Staged(s) => s
-                .active(nodes, |e, v| e.assemble_tangent_cases(v, load, cases, sink))
-                .unwrap_or(()),
-            _ => ElementOps::assemble_tangent(self, nodes, load, sink),
+            Element3::Staged(s) => {
+                return s
+                    .active(nodes, |e, v| e.assemble_tangent_cases(v, load, cases, sink))
+                    .unwrap_or(Ok(()))
+            }
+            _ => return ElementOps::assemble_tangent(self, nodes, load, sink),
         }
+        Ok(())
     }
 
     fn commit_cases(
@@ -1380,7 +1434,9 @@ impl ElementOps<SPATIAL_NDIM, SPATIAL_NDF, Node3Id> for Element3 {
     ) {
         match self {
             Element3::StudWall(w) => w.commit(nodes, cases),
-            Element3::Staged(s) => s.active_mut(nodes, |e, v| e.commit_cases(v, load, cases)),
+            Element3::Staged(s) => s
+                .active_mut(nodes, |e, v| e.commit_cases(v, load, cases))
+                .unwrap_or(()),
             _ => ElementOps::commit(self, nodes, load),
         }
     }
@@ -1575,7 +1631,9 @@ mod mask_conformance {
             slots: BTreeSet::new(),
             _marker: std::marker::PhantomData,
         };
-        element.assemble_tangent(&NodeView::new(nodes), None, &mut sink);
+        element
+            .assemble_tangent(&NodeView::new(nodes), None, &mut sink)
+            .expect("unloaded elements at rest always determine their state");
         sink.slots
     }
 

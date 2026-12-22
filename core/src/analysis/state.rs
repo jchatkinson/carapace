@@ -266,14 +266,17 @@ where
         }
         let (snapshot_step_count, snapshot_load_factor) = (self.step_count, self.load_factor);
 
-        let result = self.try_step();
+        // A commit that fails (an element cannot determine its state at the
+        // accepted point) changes nothing committed and fails the step.
+        let result = self.try_step().and_then(|step| {
+            self.domain.commit(self.load_factor)?;
+            Ok(step)
+        });
 
         if result.is_err() {
             self.domain.restore_displacements(&snapshot);
             self.step_count = snapshot_step_count;
             self.load_factor = snapshot_load_factor;
-        } else {
-            self.domain.commit(self.load_factor);
         }
 
         result
@@ -286,12 +289,13 @@ where
         let committed_forces = matches!(self.test, ConvergenceTest::Combined { .. }).then(|| {
             let (_k, internal) = self
                 .domain
-                .assemble_tangent_and_resistance(self.load_factor);
-            (
+                .assemble_tangent_and_resistance(self.load_factor)?;
+            Ok::<_, AnalysisError>((
                 self.domain.assemble_reference_load(self.load_factor),
                 internal,
-            )
+            ))
         });
+        let committed_forces = committed_forces.transpose()?;
         let (predicted_load_factor, predictor) =
             self.integrator
                 .predict(&self.domain, &self.solver, self.load_factor)?;
@@ -313,7 +317,7 @@ where
             // driver's machinery with (`docs/algorithms.md` §5's driver
             // doc comment).
             Algorithm::Linear => {
-                let (k, residual) = self.domain.form_tangent_and_residual(self.load_factor);
+                let (k, residual) = self.domain.form_tangent_and_residual(self.load_factor)?;
                 let du = self.solver.solve(&k, &residual)?;
                 self.domain.apply_displacement_increment(&du);
                 (1, 1)
@@ -334,7 +338,7 @@ where
                     &mut self.cached_factorization,
                     &mut self.domain,
                     self.load_factor,
-                    |domain, load_factor| domain.form_tangent_and_residual(load_factor),
+                    |domain, load_factor| Ok(domain.form_tangent_and_residual(load_factor)?),
                     |domain, k, current_factorization, du_bar, load_factor, _iteration| {
                         let (delta_lambda, du) = integrator.correct(
                             domain,
@@ -429,7 +433,7 @@ where
                     });
                     return Ok(result);
                 }
-                Err(AnalysisError::FailedToConverge { .. }) => {
+                Err(error) if error.is_retryable() => {
                     attempt /= 2.0;
                     retries += 1;
                     if attempt < min_increment {

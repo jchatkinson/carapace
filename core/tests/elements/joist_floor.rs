@@ -257,7 +257,10 @@ fn elements_on_rigid_supports_equal_static() {
     d.add_element_load(pattern, e, ElementLoad3::pressure(1.));
     let a = solve(d);
     for (l, want) in ids.iter().zip(s) {
-        let got: f64 = l.iter().map(|n| a.domain().reaction(*n, 2, 1.)).sum();
+        let got: f64 = l
+            .iter()
+            .map(|n| a.domain().reaction(*n, 2, 1.).unwrap())
+            .sum();
         close(got, want, 6., "reaction");
     }
 }
@@ -434,7 +437,10 @@ fn standing_node_on_cantilever() {
     let a = solve(d);
     let w = a.domain().node(tip_id).displacement[2];
     close(-w, pt * 1. * (4. + 1.) / (3. * ei), 1., "tip deflection");
-    let r: f64 = back.iter().map(|n| a.domain().reaction(*n, 2, 1.)).sum();
+    let r: f64 = back
+        .iter()
+        .map(|n| a.domain().reaction(*n, 2, 1.).unwrap())
+        .sum();
     close(r, -pt * 1. / 4., 1., "back-span uplift");
 }
 

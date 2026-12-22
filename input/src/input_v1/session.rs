@@ -20,8 +20,9 @@ use carapace_core::analysis::{
 };
 use carapace_core::model::NodeKey;
 use carapace_core::model::{
-    Domain, Element, Element3, ElementForce, ElementOps, LimitKind, LimitStateConfig,
-    LoadPatternId, LoadSeries, Node3Id, NodeId, NDF, PLANAR_NDIM, SPATIAL_NDF, SPATIAL_NDIM,
+    Domain, Element, Element3, ElementError, ElementFailure, ElementForce, ElementOps, LimitKind,
+    LimitStateConfig, LoadPatternId, LoadSeries, Node3Id, NodeId, NDF, PLANAR_NDIM, SPATIAL_NDF,
+    SPATIAL_NDIM,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -160,30 +161,14 @@ where
 /// `Domain::element_fiber_responses`: per integration point, per fiber `(strain, stress)`.
 type FiberResponses = Vec<Vec<(f64, f64)>>;
 
-/// Every node's reaction at one sample, computed on first use (one pass over the model, `Domain::reactions_all`)
-/// and shared by every scalar and bulk reaction recorder of that sample.
-struct SampleReactions<'a, NId: NodeKey, const NDOF: usize> {
-    compute: &'a dyn Fn() -> slotmap::SecondaryMap<NId, [f64; NDOF]>,
-    cached: Option<slotmap::SecondaryMap<NId, [f64; NDOF]>>,
-}
-
-impl<'a, NId: NodeKey, const NDOF: usize> SampleReactions<'a, NId, NDOF> {
-    fn new(compute: &'a dyn Fn() -> slotmap::SecondaryMap<NId, [f64; NDOF]>) -> Self {
-        Self {
-            compute,
-            cached: None,
-        }
-    }
-
-    fn get(&mut self) -> &slotmap::SecondaryMap<NId, [f64; NDOF]> {
-        self.cached.get_or_insert_with(self.compute)
-    }
-}
+/// Every node's reaction (`Domain::reactions_all`).
+type Reactions<NId, const NDOF: usize> = slotmap::SecondaryMap<NId, [f64; NDOF]>;
 
 /// One sample of every scalar and bulk recorder from `domain` at `progress`: a static or transient step, or the
 /// reset state a stage after a `Reset` records as its initial row (`dynamic`: a transient stage, whose velocity
 /// and acceleration recorders read the nodes). `reactions` gives every node's reaction (with the ground-motion
-/// inertial load in a transient stage); it runs at most once per sample.
+/// inertial load in a transient stage); it runs once per sample, and only if a recorder reads reactions. It runs
+/// before any row is written, so its `Err` leaves every batch as it was.
 ///
 /// Per-element results are computed once per element per sample, not once per recorder: recorders of one element
 /// are adjacent in a typical recorder list (all end-force components, all fibers of a section), so each keeps the
@@ -193,16 +178,28 @@ fn sample_domain<const NDIM: usize, const NDOF: usize, NId, E>(
     domain: &Domain<NDIM, NDOF, NId, E>,
     progress: f64,
     dynamic: bool,
-    reactions: &dyn Fn() -> slotmap::SecondaryMap<NId, [f64; NDOF]>,
+    reactions: &dyn Fn() -> Result<Reactions<NId, NDOF>, ElementError>,
     recorders: &[ResolvedRecorder<NId, E::Id>],
     batches: &mut [Vec<(f64, f64)>],
     bulks: &[ResolvedBulk<NId, E::Id>],
     bulk_out: &mut [(Vec<f64>, Vec<f64>)],
-) where
+) -> Result<(), ElementError>
+where
     NId: NodeKey,
     E: ElementOps<NDIM, NDOF, NId>,
 {
-    let mut reactions = SampleReactions::new(reactions);
+    let reads_reactions = recorders
+        .iter()
+        .any(|r| matches!(r, ResolvedRecorder::Reaction { .. }))
+        || bulks.iter().any(|b| {
+            matches!(b.source, BulkSource::Nodes)
+                && b.quantity == super::sequence::BulkQuantity::Reaction
+        });
+    let reactions = if reads_reactions {
+        reactions()?
+    } else {
+        Reactions::new()
+    };
     let mut end_force: Option<(E::Id, ElementForce)> = None;
     let mut fibers: Option<(E::Id, Option<FiberResponses>)> = None;
     for (recorder, batch) in recorders.iter().zip(batches.iter_mut()) {
@@ -242,7 +239,7 @@ fn sample_domain<const NDIM: usize, const NDOF: usize, NId, E>(
             ResolvedRecorder::ElementLoad { element, component } => {
                 Some(domain.element_load_component(element, progress, component as usize))
             }
-            ResolvedRecorder::Reaction { node, dof } => Some(reactions.get()[node][dof as usize]),
+            ResolvedRecorder::Reaction { node, dof } => Some(reactions[node][dof as usize]),
             ResolvedRecorder::Fiber {
                 element,
                 point,
@@ -283,8 +280,9 @@ fn sample_domain<const NDIM: usize, const NDOF: usize, NId, E>(
     }
     for (bulk, (frames, values)) in bulks.iter().zip(bulk_out.iter_mut()) {
         frames.push(progress);
-        append_bulk_values(domain, bulk, progress, dynamic, &mut reactions, values);
+        append_bulk_values(domain, bulk, progress, dynamic, &reactions, values);
     }
+    Ok(())
 }
 
 /// Appends one frame of `bulk`'s values (row, then point, then component order). A value the
@@ -295,7 +293,7 @@ fn append_bulk_values<const NDIM: usize, const NDOF: usize, NId, E>(
     bulk: &ResolvedBulk<NId, E::Id>,
     progress: f64,
     dynamic: bool,
-    reactions: &mut SampleReactions<'_, NId, NDOF>,
+    reactions: &Reactions<NId, NDOF>,
     out: &mut Vec<f64>,
 ) where
     NId: NodeKey,
@@ -311,8 +309,7 @@ fn append_bulk_values<const NDIM: usize, const NDOF: usize, NId, E>(
     match bulk.source {
         BulkSource::Nodes => match bulk.quantity {
             BulkQuantity::Reaction => {
-                let all = reactions.get();
-                out.extend(bulk.nodes.iter().flat_map(|&node| all[node]))
+                out.extend(bulk.nodes.iter().flat_map(|&node| reactions[node]))
             }
             BulkQuantity::Velocity | BulkQuantity::Acceleration if !dynamic => {
                 out.extend(std::iter::repeat_n(0.0, bulk.nodes.len() * NDOF))
@@ -553,6 +550,38 @@ pub enum AnalysisErrorDetail {
         step: usize,
         accepted_load_factor: f64,
     },
+    /// `core::AnalysisError::ElementFailed`: element `element` (its index in
+    /// the wire element order) could not determine its own state, so the
+    /// step was rejected and nothing was committed. A `loadControlCutbacks`
+    /// stage retries it like a non-converged step.
+    ElementFailed {
+        element: usize,
+        failure: ElementFailureDetail,
+    },
+}
+
+/// `core::ElementFailure`, restated for the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ElementFailureDetail {
+    /// A force-based beam's internal state determination did not converge
+    /// even after splitting the increment into `subdivisions` sub-steps.
+    StateDetermination { subdivisions: usize },
+}
+
+impl From<ElementFailure> for ElementFailureDetail {
+    fn from(failure: ElementFailure) -> Self {
+        match failure {
+            ElementFailure::StateDetermination { subdivisions } => {
+                Self::StateDetermination { subdivisions }
+            }
+        }
+    }
 }
 
 /// `core::ArcFailure`, restated for the wire.
@@ -568,6 +597,7 @@ pub enum ArcFailureDetail {
     InaccurateSolve,
     BranchOrientation,
     DegenerateConstraint,
+    ElementState,
 }
 
 impl From<ArcFailure> for ArcFailureDetail {
@@ -581,6 +611,7 @@ impl From<ArcFailure> for ArcFailureDetail {
             ArcFailure::InaccurateSolve => Self::InaccurateSolve,
             ArcFailure::BranchOrientation => Self::BranchOrientation,
             ArcFailure::DegenerateConstraint => Self::DegenerateConstraint,
+            ArcFailure::ElementState => Self::ElementState,
         }
     }
 }
@@ -704,6 +735,12 @@ impl From<AnalysisError> for AnalysisErrorDetail {
                 step,
                 accepted_load_factor,
             },
+            AnalysisError::ElementFailed { element, failure } => {
+                AnalysisErrorDetail::ElementFailed {
+                    element,
+                    failure: failure.into(),
+                }
+            }
         }
     }
 }
@@ -1780,7 +1817,7 @@ where
             if self.record_initial {
                 let dynamic = matches!(stage.kind, CompiledStageKind::Transient { .. });
                 let progress = self.carried_load_factor;
-                sample_domain(
+                let sampled = sample_domain(
                     &domain,
                     progress,
                     dynamic,
@@ -1790,6 +1827,10 @@ where
                     &self.bulks,
                     &mut self.current_bulk,
                 );
+                if let Err(error) = sampled {
+                    self.error = Some(AnalysisError::from(error).into());
+                    return;
+                }
             }
             for &(pattern, factor) in &self.holds {
                 domain.hold_pattern_constant(pattern, factor);
@@ -1936,9 +1977,21 @@ where
                     Ok(mut analysis) => {
                         analysis = analysis.with_algorithm(*algorithm, *convergence);
                         for motion in ground_motions.iter().cloned() {
-                            analysis = analysis.with_ground_motion(motion);
+                            analysis = match analysis.with_ground_motion(motion) {
+                                Ok(analysis) => analysis,
+                                Err(error) => {
+                                    self.error = Some(error.into());
+                                    return;
+                                }
+                            };
                         }
-                        analysis = analysis.with_initial_acceleration(*initial_acceleration);
+                        analysis = match analysis.with_initial_acceleration(*initial_acceleration) {
+                            Ok(analysis) => analysis,
+                            Err(error) => {
+                                self.error = Some(error.into());
+                                return;
+                            }
+                        };
                         if let Some(recovery) = recovery {
                             analysis = analysis.with_recovery(recovery.clone());
                         }
@@ -1984,7 +2037,9 @@ where
                 CompiledStageKind::Static { .. } | CompiledStageKind::Transient { .. }
             )
         {
-            self.record_sample();
+            if let Err(error) = self.record_sample() {
+                self.error = Some(error.into());
+            }
         }
     }
 
@@ -2149,7 +2204,7 @@ where
                     .pristine
                     .clone()
                     .expect("kept for response spectrum stages");
-                copy.impose_displacement(&(&modes[*next].shape * amplitudes[*next]));
+                copy.impose_displacement(&(&modes[*next].shape * amplitudes[*next]))?;
                 *state = Some(copy);
                 *next += 1;
                 self.load_factor = *next as f64;
@@ -2157,7 +2212,7 @@ where
             }
             StageRunner::Reset { .. } => {}
         }
-        self.record_sample();
+        self.record_sample()?;
         Ok(true)
     }
 
@@ -2289,9 +2344,11 @@ where
         }
     }
 
-    fn record_sample(&mut self) {
+    /// `Err` only if an element cannot determine its state while a reaction
+    /// is evaluated (never expected at the committed state recorders read).
+    fn record_sample(&mut self) -> Result<(), AnalysisError> {
         let Some(runner) = &self.runner else {
-            return;
+            return Ok(());
         };
         match runner {
             StageRunner::Static { analysis, .. } => {
@@ -2305,7 +2362,7 @@ where
                     &mut self.current_batch,
                     &self.bulks,
                     &mut self.current_bulk,
-                );
+                )?;
                 if let Some((element, utilization, kind)) = analysis
                     .domain()
                     .controlling_limit_utilization(&LimitStateConfig::default())
@@ -2331,7 +2388,7 @@ where
                     &mut self.current_batch,
                     &self.bulks,
                     &mut self.current_bulk,
-                );
+                )?;
             }
             StageRunner::Reset { .. } => {}
             StageRunner::ResponseSpectrum { state, .. } => {
@@ -2346,7 +2403,7 @@ where
                         &mut self.current_batch,
                         &self.bulks,
                         &mut self.current_bulk,
-                    );
+                    )?;
                 }
             }
             StageRunner::Modal { domain, modes, .. } => {
@@ -2366,6 +2423,7 @@ where
                 }
             }
         }
+        Ok(())
     }
 }
 

@@ -33,7 +33,7 @@ fn probe(material: Material) -> (Analysis, NodeId, NodeId) {
 
 fn force(analysis: &Analysis, node: NodeId) -> f64 {
     // Material resisting force on the prescribed node's DOF.
-    analysis.domain().reaction(node, 0, 0.0)
+    analysis.domain().reaction(node, 0, 0.0).unwrap()
 }
 
 /// The uniaxial probe (a zero-length spring with one prescribed DOF and no free DOFs) follows a

@@ -27,11 +27,29 @@ through sinks:
 
 The same element code path serves tangent assembly, load assembly, mass, and reactions. Other trait
 members: `dof_mask` (which node slots the element stiffens), `accepts_load`, `validate`, `prepare` (cache
-immutable reference geometry; called from `Domain::validate`), `commit`, `local_force_width`,
+immutable reference geometry; called from `Domain::validate`), `stage_commit`/`commit`, `local_force_width`,
 `local_force`, `local_load_force`, `fiber_responses`, `gauss_point_count`, `gauss_responses`.
 Concrete fixed-size elements (`Truss`, `Quad4`, ...) keep their own typed math; only the catalog impl
 builds `DofRef` arrays. A variable-connectivity element owns its node list and runtime-sized matrices,
 then passes slices to the sink without changing the closed-enum dispatch.
+
+## Element failures
+
+`assemble_tangent` returns `Result<(), ElementFailure>`: an element that cannot determine its own state at a
+trial nodal state (a force-based beam whose internal iteration does not converge after 256 sub-steps) returns
+`Err` and pushes nothing, not its last unconverged iterate. `Domain` tags it with the element's insertion index
+(`ElementError`; in the threaded loops, the lowest failing index, the one the serial loop stops at) and returns
+no system. The drivers map it to `AnalysisError::ElementFailed`, a failed step with the domain restored.
+`Integrator::LoadControlCutbacks` and transient `Recovery` retry it like `FailedToConverge`
+(`AnalysisError::is_retryable`); arc length rejects the attempt (`ArcFailure::ElementState`) or, inside
+backtracking, the trial step length.
+
+Commit is two-phase so a failure cannot leave the domain half committed: `Domain::commit` first calls every
+element's `stage_commit` (compute the next committed state without touching the current one; default no-op) and
+only if all succeed calls `commit`, which is infallible. A test on the increment alone and `Algorithm::Linear`
+accept a state without assembling there, so for them commit is where a failure first shows. A wrapper such as
+`Staged` forwards `stage_commit` too. Recorder paths (`Domain::reaction`, `reactions_all`) return the same
+`ElementError`.
 
 ## DOF activation and state mapping
 
@@ -109,7 +127,9 @@ the node view so it can activate exactly the global translation slots present in
 4. `validate` (geometry and parameters, returning `ModelError::InvalidElement`) and `prepare` (cache
    immutable geometry).
 5. Call `sink.add::<N>` for fixed-size contributions or `sink.add_dyn` for runtime-sized contributions
-   from `assemble_tangent`/`assemble_load`/`assemble_mass`; implement `commit`.
+   from `assemble_tangent`/`assemble_load`/`assemble_mass`; implement `commit`. An element whose state
+   determination can fail returns `Err` from `assemble_tangent` and does the fallible work of commit in
+   `stage_commit` (see "Element failures").
 6. `local_force_width` and `local_force` (and `gauss_*`/`fiber_responses` if it has them) so recorders are
    bounds-checked at decode time.
 7. Tests: add the element to the mask-conformance test in `elements/mod.rs`; rigid-body and patch tests;

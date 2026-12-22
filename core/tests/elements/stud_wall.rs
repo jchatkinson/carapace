@@ -746,8 +746,8 @@ fn loaded_condensation_matches_explicit_frame_across_slots() {
         ] {
             for dof in 0..2 {
                 near(
-                    wa.domain().reaction(wn, dof, 1.),
-                    fa.domain().reaction(fn_, dof, 1.),
+                    wa.domain().reaction(wn, dof, 1.).unwrap(),
+                    fa.domain().reaction(fn_, dof, 1.).unwrap(),
                     1e-9,
                 );
             }
@@ -763,7 +763,11 @@ fn loaded_condensation_matches_explicit_frame_across_slots() {
         }
         for (i, node) in corners.iter().enumerate().take(2) {
             for dof in 0..2 {
-                near(end[2 * i + dof], wa.domain().reaction(*node, dof, 1.), 1e-9);
+                near(
+                    end[2 * i + dof],
+                    wa.domain().reaction(*node, dof, 1.).unwrap(),
+                    1e-9,
+                );
             }
         }
     }
@@ -1017,8 +1021,8 @@ fn unsheathed_walls_match_explicit_frames() {
             (bs, idx(&bottom, 5.), 1),
         ] {
             near(
-                wa.domain().reaction(external, dof, 1.),
-                fa.domain().reaction(slave, dof, 1.),
+                wa.domain().reaction(external, dof, 1.).unwrap(),
+                fa.domain().reaction(slave, dof, 1.).unwrap(),
                 1e-9,
             );
         }

@@ -482,7 +482,7 @@ fn offset_studs_split_by_lever_rule() {
         expect[i] += n.fy * (1. - t);
         expect[i + 1] += n.fy * t;
     }
-    let reaction = |node: NodeId| dom.reaction(node, 1, 1.);
+    let reaction = |node: NodeId| dom.reaction(node, 1, 1.).unwrap();
     let mut sum = 0.;
     for (i, &x) in pos.iter().enumerate() {
         let nodes: Vec<NodeId> = base
