@@ -4,93 +4,73 @@ A from-scratch Rust finite-element engine compiled to WebAssembly, covering the 
 features that its frontend, [PySees](../pysees), needs. Runs in a browser Web Worker. Not a port of OpenSees.
 Feature list: `README.md`.
 
-## Layout
+## Working here
 
-Cargo workspace of six crates (plus `py/`):
+- Run the tests for what you changed (`cargo test -p <crate> --test <area>`), and `cargo test` once at the end. Add
+  `-- --include-ignored` for the slow CSFM runs only after touching CSFM, the arc-length integrator or the solver; CI always runs them.
+- Benchmark only when the task is about speed or touches the assembly loop or the solver.
+- For a bug that is hard to reproduce, or a change to numerics that many elements share, check as much as you need to.
+- Do what was asked; list other work worth doing at the end instead of doing it.
+- Run `cargo fmt` (CI checks it) and `cargo clippy` (add no new warnings). Keep code compact and match the surrounding style.
+- Write 2D/3D, not "planar"/"spatial", in prose and docs. Some file names use `spatial`; leave them.
 
-- `core/` (`carapace-core`): the native engine. `model/` (domain, nodes, elements, materials, sections,
-  constraints, load patterns) and `analysis/` (solvers, integrators, algorithms, arc-length, modal, transient).
-  Plain Rust, no wasm dependencies. Tests in `core/tests/`, benchmarks in `core/examples/`.
-- `input/` (`carapace-input`): the model-from-data layer, native-first with no wasm dependencies. `input_v1/`
-  decodes the JSON wire format (`CarapaceInputV1`) into a core `Domain` and analysis sequence and runs it as a
-  steppable `Session`; also `material_probe.rs` (unit zero-length spring for PySees' Material Preview),
-  `section_probe/` and result/recorder streaming. The `tsify` feature adds TypeScript derives (only
-  `carapace-wasm` enables it). Tests in `input/tests/`.
-- `mesh2d/` (`carapace-mesh2d`): the 2D mesher (constrained Delaunay triangulation, refinement to a minimum angle
-  and a size field, regions and holes, node maps). Plain Rust, independent of `carapace-core`. Plan, measurements and
-  open items: `docs/mesh2d-plan.md`. Tests in `mesh2d/tests/`, benchmark in `mesh2d/examples/bench.rs`.
-- `areamesh/` (`carapace-areamesh`): meshing of 3D area objects into shells and division of members (`mesh_areas`,
-  methods `grid`, `free` by mesh2d, `auto`), and re-meshing of shells (`subdivide_shells`). Pure geometry in indices;
-  no `carapace-core` dependency. `grid` and `subdivide_shells` are ports of PySees' `autoMesh.ts` and `meshShells.ts`
-  kept identical to them: `areamesh/tests/fixtures/` and `tests/shell_fixtures/` were exported from PySees
-  (`areamesh/tests/export/README.md`). Plan: `docs/areamesh-plan.md`.
-- `wasm-bridge/` (`carapace-wasm`): only the wasm-bindgen boundary (`boundary.rs`) over `carapace-input` and
-  `mesh.rs` (`triangulate`, Triangle-style field names) over `carapace-mesh2d`, `areamesh.rs` (`meshAreas`, `subdivideShells`) over
-  `carapace-areamesh`, plus the TypeScript smoke tests in
-  `wasm-bridge/tests/`. Plan for native frontends:
-  `docs/native-api-plan.md`.
-- `cli/` (`carapace-cli`): the `carapace` binary (`validate`, `run`, `schema`, `expand`, `mesh`, `mesh-areas`, `subdivide-shells`; JSON in, JSON out). See
-  `docs/native-api.md`. Example models in `examples/models/`.
-- `py/` (`carapace-fe`): the Python package (PyO3 + maturin, its own Cargo workspace, excluded from `cargo test`). Its API follows OpenSeesPy; every deviation is listed in `docs/python-api.md` and must stay listed.
-  Tests: `cd py && maturin develop && pytest tests`.
+## Crates
 
-Other directories: `docs/` (design and wire-format docs), `comparison/` (Python harness vs real OpenSeesPy,
-uses `comparison/.venv`), `pkg/` and `pkg-web/` (generated wasm-bindgen output, gitignored).
+What the code does not say about each:
 
-## Docs to read first
+- `core/` (`carapace-core`) and `input/` (`carapace-input`, the JSON wire format) are native-first: no wasm dependencies. Only
+  `carapace-wasm` enables `input`'s `tsify` feature.
+- `mesh2d/` and `areamesh/` are pure geometry and do not depend on `carapace-core`. In `areamesh`, `grid` and `subdivide_shells` are ports
+  of PySees' `autoMesh.ts` and `meshShells.ts` and stay identical to them; the fixtures that check this are exported from PySees
+  (`areamesh/tests/export/README.md`).
+- `wasm-bridge/` (`carapace-wasm`) holds only the wasm-bindgen boundary; logic belongs in the crates it wraps.
+- `cli/` is the `carapace` binary (JSON in, JSON out; `docs/native-api.md`).
+- `py/` (`carapace-fe`) is its own Cargo workspace, so `cargo test` at the root skips it: `cd py && maturin develop && pytest tests`.
+  Its API follows OpenSeesPy, and scripts rely on that, so list every deviation in `docs/python-api.md`.
 
-- `docs/architecture.md`: Domain, element interface, DOF activation, constraints, how to add an element or a
-  wire table. Follow its checklists.
-- `docs/input-format.md`: the wire format. Keep it in sync with any change to `input_v1`.
-- `docs/algorithms.md`, `docs/arclength.md`: solution algorithms.
-- `docs/wasm-performance.md`: wasm build flags and the measurements behind them. Read before touching the build;
-  `wasm-opt` was measured slower, so do not add it back.
+## Read before changing
+
+| Changing | Read |
+|---|---|
+| Domain, elements, constraints; adding an element or a wire table | `docs/architecture.md` (has checklists) |
+| The wire format (`input/src/input_v1`) | `docs/input-format.md`, and keep it in sync |
+| Solution algorithms, arc-length | `docs/algorithms.md`, `docs/arclength.md` |
+| The wasm build or its flags | `docs/wasm-performance.md` |
+| Mesh generation | `docs/mesh2d-plan.md`, `docs/areamesh-plan.md` |
+
+Claude Code loads these when it opens a matching file. Other agents: read the one for the area you are working on.
+
+| File | Covers |
+|---|---|
+| `.claude/rules/tests.md` | Where tests go, slow tests, the doc comments the test report publishes |
+| `.claude/rules/benchmarks.md` | `comparison/`, `docs-site/`, the committed benchmark results |
 
 ## Rules
 
-- 2D (ndm=2, 3 DOF) and 3D (ndm=3, 6 DOF) share one const-generic implementation (`Domain` / `Domain3`).
-  Share assembly, numbering, constraints and the analysis layer; split leaf elements whose kinematics differ.
-  See "When to share and when to split" in `architecture.md`.
-- Element catalogs are closed enums: no `dyn`, no heap allocation in the assembly loop. Generic code bounds node ids
-  with `NodeKey` (`slotmap::Key + Send + Sync`), not bare `Key`, so the threaded assembly can share a `Domain`.
-- `parallel` is a native-only feature of `carapace-core`/`carapace-input`; never enable it for wasm. Threaded results must
-  stay bit-identical to serial (scatter in element order).
-- `dof_mask` must declare exactly the slots an element stiffens. Never read state through `equation_of`; use
-  `Domain::dof_terms` / `Domain::value_at`.
-- Unsupported or invalid input must surface as an error (`ModelError`, `DecodeError`), never be silently
-  dropped or degraded. PySees turns these into user-facing diagnostics.
-- Any change to the wire format (`input_v1`) must be mirrored by PySees: its `CarapaceInputV1` type
-  (`../pysees/src/app/types/carapaceInputV1.ts`) and compiler (`src/app/lib/carapace/compileInputV1.ts`).
-- Results must agree with OpenSees. Cross-check new elements and materials against OpenSeesPy where one
-  exists (a deliberate, documented exception: elastic-beam `PDelta` uses the consistent geometric stiffness,
-  see `docs/python-api.md`); PySees also runs `carapaceVsOpenSees.test.ts` against the bundled wasm.
-- 2D/3D, not "planar"/"spatial", in prose and docs. (Some existing file names use `spatial`; leave them.)
-- Keep code compact and match the surrounding style. Run `cargo fmt` and `cargo clippy`.
+- 2D (ndm=2, 3 DOF) and 3D (ndm=3, 6 DOF) share one const-generic implementation (`Domain` / `Domain3`): share assembly, numbering,
+  constraints and the analysis layer; split leaf elements whose kinematics differ. See "When to share and when to split" in
+  `docs/architecture.md`.
+- Element catalogs are closed enums, with no `dyn` and no heap allocation in the assembly loop, because that loop visits every element in every iteration.
+  Generic code bounds node ids with `NodeKey` (`slotmap::Key + Send + Sync`), not bare `Key`, so the threaded assembly can share a `Domain`.
+- `parallel` is a native-only feature of `carapace-core` and `carapace-input`; don't enable it for wasm. Threaded results stay
+  bit-identical to serial (scatter in element order).
+- `dof_mask` declares exactly the slots an element stiffens. Read state through `Domain::value_at` (`Domain::dof_terms` inside `domain`),
+  not `equation_of`: a constrained DOF can have several terms and `equation_of` returns only its own equation.
+- Unsupported or invalid input surfaces as an error (`ModelError`, `DecodeError`), not silently dropped or degraded, because PySees turns
+  these into user-facing diagnostics.
+- A change to the wire format is mirrored in PySees, which compiles to it: `../pysees/src/app/types/carapaceInputV1.ts` and
+  `../pysees/src/app/lib/carapace/compileInputV1.ts`.
+- Results agree with OpenSees. Cross-check new elements and materials against OpenSeesPy where one exists. PySees also runs
+  `carapaceVsOpenSees.test.ts` against the bundled wasm. One deliberate exception: elastic-beam `PDelta` uses the consistent geometric
+  stiffness (`docs/python-api.md`).
 
-## Commands
+## Wasm build
 
-```
-cargo test                                   # all native tests (core + input)
-cargo test -- --include-ignored             # plus the slow CSFM runs (as CI does)
-cargo test -p carapace-core --test elements   # one integration test binary (elements, analysis, dynamics, constraints, continuum, materials; input: wire)
-cargo build -p carapace-wasm --target wasm32-unknown-unknown --release
-```
+`scripts/build-wasm.sh` is the one build, used by CI and PySees. It leaves out `wasm-opt`, which measured slower. After a change PySees should
+see, run `../pysees/scripts/build-carapace.sh`, which builds and copies the output into `../pysees/src/app/carapace/wasm`.
 
-Integration tests are one binary per area (`tests/<area>/main.rs` plus a module per feature):
-`core/tests/{elements,analysis,dynamics,constraints,continuum,materials}` and `input/tests/wire`
-(shared builders in `wire/common.rs`). Add a test to the module for its feature and give 2D and 3D cases
-to the same module. Each file's `//!` header says what it verifies and against which reference.
-A test that takes more than a few seconds in a debug build is `#[ignore = "slow …"]` so plain `cargo test` stays
-fast; CI runs everything with `--include-ignored`. Today that is the two CSFM deep-beam arc-length runs
-(`core/tests/csfm/arclength.rs`) and the CSFM span beam (`input/tests/wire/span_beam.rs`); run them after
-touching CSFM, the arc-length integrator or the solver.
-The docs site publishes a test report (`docs-site/gen_tests.py`) built from `cargo test` output plus each test's `///` doc comment
-and its file's `//!` header, so describe what a test checks, its reference and its tolerance there.
-The benchmark page (`docs-site/gen_benchmarks.py`) renders `docs-site/benchmarks/*.json`, which are committed. They depend on
-the machine and need OpenSeesPy (and Node, for the Carapace-Wasm row), so CI does not run them: regenerate with
-`comparison/.venv/bin/python comparison/run_benchmarks.py [--only ID]` (add new benchmarks to `BENCHMARKS` there) and commit the JSON. Each benchmark's picture (`docs-site/benchmarks/<id>.webp`) is a PySees screenshot of the script
-`comparison/benchmark_scripts.py` writes, taken with `../pysees/scripts/screenshot-model.mjs`.
+## Checking a refactor
 
-The wasm build is `scripts/build-wasm.sh` (cargo with simd128, `wasm-bindgen --target web`; no `wasm-opt`, which measured slower; see `docs/wasm-performance.md`). CI and PySees both use it. PySees runs it via `../pysees/scripts/build-carapace.sh` (which then copies the output into `src/app/carapace/wasm`). Rebuild and copy it after any
-change PySees should see. `comparison/check_refactor.sh` checks numerical output against recorded baselines
-(`comparison/baseline/`) and should show no drift after a refactor.
+`comparison/check_refactor.sh` compares numerical output with the recorded baseline (`comparison/baseline/`) and should show no drift after a
+refactor. When a change is meant to alter results, run it with `--record` and commit the new baseline with that change, so the check stays
+usable.

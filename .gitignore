@@ -5,7 +5,8 @@
 /comparison/out
 /comparison/__pycache__
 /docs-site/__pycache__
-.claude/
+/.claude/*
+!/.claude/rules/
 /py/target
 /py/.venv
 __pycache__
