@@ -51,7 +51,7 @@ pub struct IterationRecord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Verdict {
-    /// The corrections grow (or went non-finite): a smaller step, or a mechanism or missing mass.
+    /// The corrections grow (or went non-finite), or an element could not determine its state: a smaller step, or a mechanism or missing mass.
     Diverging = 1,
     /// The corrections go up and down: often a material flipping between branches; a line search or another
     /// algorithm helps.

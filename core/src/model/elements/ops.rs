@@ -18,7 +18,7 @@ use slotmap::{Key, SlotMap};
 use crate::model::DiaphragmResponse;
 use crate::model::StudWallResponse;
 use crate::model::WallCaseLoad;
-use crate::model::{LimitKind, LimitStateConfig, Node};
+use crate::model::{ElementFailure, LimitKind, LimitStateConfig, Node};
 
 /// Inline node-list capacity used by the existing fixed-connectivity catalog.
 pub const MAX_ELEMENT_NODES: usize = 4;
@@ -387,12 +387,19 @@ pub trait ElementOps<const NDIM: usize, const NDOF: usize, NId: NodeKey>: Send +
     /// factor). Only elements whose internal state depends on the load
     /// itself (`ForceBeamColumn`) read it; for every other element loads
     /// enter only through `assemble_load`.
+    ///
+    /// `Err` when the element cannot determine its own state at this nodal
+    /// state (a force-based element's internal iteration did not converge).
+    /// It then pushes nothing into `sink`, and `Domain` reports the failure
+    /// instead of assembling a partial system, so the analysis step fails and
+    /// can be retried (`Integrator::LoadControlCutbacks`). Elements with a
+    /// closed-form state always return `Ok`.
     fn assemble_tangent<S: TangentSink<NId>>(
         &self,
         nodes: &NodeView<'_, NDIM, NDOF, NId>,
         load: Option<&Self::Load>,
         sink: &mut S,
-    );
+    ) -> Result<(), ElementFailure>;
 
     /// `assemble_tangent` with the stud-wall cases the active patterns select (`effective_load`); only a stud wall
     /// reads `cases`, since a single `Load` cannot add loads of different cases.
@@ -402,7 +409,7 @@ pub trait ElementOps<const NDIM: usize, const NDOF: usize, NId: NodeKey>: Send +
         load: Option<&Self::Load>,
         _cases: &[WallCaseLoad],
         sink: &mut S,
-    ) {
+    ) -> Result<(), ElementFailure> {
         self.assemble_tangent(nodes, load, sink)
     }
 
@@ -422,8 +429,24 @@ pub trait ElementOps<const NDIM: usize, const NDOF: usize, NId: NodeKey>: Send +
         sink: &mut S,
     );
 
+    /// Phase one of `Domain::commit`: evaluate the state `commit` will accept
+    /// at the converged nodal state, without changing the committed state, so
+    /// that one element failing cannot leave the domain half committed.
+    /// `Domain` stages every element before it commits any. On `Err` nothing
+    /// committed has changed. The default (every element whose state is a
+    /// closed-form function of its nodes) has nothing to stage.
+    fn stage_commit(
+        &mut self,
+        _nodes: &NodeView<'_, NDIM, NDOF, NId>,
+        _load: Option<&Self::Load>,
+    ) -> Result<(), ElementFailure> {
+        Ok(())
+    }
+
     /// Commit this element's state at the converged nodal state. `load` is
-    /// the effective element load at the committed pseudo-time.
+    /// the effective element load at the committed pseudo-time. Infallible:
+    /// an element whose state determination can fail does that work in
+    /// `stage_commit`, and `commit` only accepts the staged state.
     fn commit(&mut self, nodes: &NodeView<'_, NDIM, NDOF, NId>, load: Option<&Self::Load>);
 
     /// `commit` with the stud-wall cases the active patterns select (see `assemble_tangent_cases`).

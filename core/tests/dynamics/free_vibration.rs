@@ -352,10 +352,12 @@ fn orthogonal_ground_motions_drive_independent_spatial_sdof_responses() {
             GroundMotion::new(SpatialDof::Ux as usize, LoadSeries::Constant)
                 .with_scale_factor(ag_x),
         )
+        .unwrap()
         .with_ground_motion(
             GroundMotion::new(SpatialDof::Uz as usize, LoadSeries::Constant)
                 .with_scale_factor(ag_z),
-        );
+        )
+        .unwrap();
 
     let steps = 100;
     for _ in 0..steps {

@@ -69,14 +69,13 @@ impl Staged3 {
         Some(self.seen(nodes, f))
     }
 
-    pub(super) fn active_mut(
+    pub(super) fn active_mut<R>(
         &mut self,
         nodes: &View<'_>,
-        f: impl FnOnce(&mut Element3, &View<'_>),
-    ) {
-        if self.installed.is_some() {
-            let overlay = self.overlay(nodes);
-            f(&mut self.element, &nodes.with_overlay(&overlay));
-        }
+        f: impl FnOnce(&mut Element3, &View<'_>) -> R,
+    ) -> Option<R> {
+        self.installed.as_ref()?;
+        let overlay = self.overlay(nodes);
+        Some(f(&mut self.element, &nodes.with_overlay(&overlay)))
     }
 }

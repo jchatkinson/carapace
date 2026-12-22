@@ -30,7 +30,8 @@ fn constant_ground_acceleration_matches_undamped_step_response_closed_form() {
     let (domain, mass_node) = build_sdof(m, k);
     let mut analysis = TransientAnalysis::new(domain, RayleighDamping::NONE, 0.01)
         .expect("undamped SDOF should be well-posed")
-        .with_ground_motion(GroundMotion::new(0, LoadSeries::Constant).with_scale_factor(ag0));
+        .with_ground_motion(GroundMotion::new(0, LoadSeries::Constant).with_scale_factor(ag0))
+        .unwrap();
 
     let steps = 100;
     for _ in 0..steps {
@@ -69,7 +70,8 @@ fn ground_motion_matches_an_equivalent_mass_proportional_load_pattern() {
     let (domain_gm, node_gm) = build_sdof(m, k);
     let mut analysis_gm = TransientAnalysis::new(domain_gm, RayleighDamping::NONE, 0.01)
         .expect("SDOF should be well-posed")
-        .with_ground_motion(GroundMotion::new(0, ag_path.clone()));
+        .with_ground_motion(GroundMotion::new(0, ag_path.clone()))
+        .unwrap();
 
     let (mut domain_pattern, node_pattern) = build_sdof(m, k);
     let pattern = domain_pattern.add_load_pattern(ag_path);
@@ -125,10 +127,12 @@ fn beam_with_massless_rotation_matches_condensed_sdof() {
     );
     let mut beam = TransientAnalysis::new(beam, RayleighDamping::NONE, 0.01)
         .unwrap()
-        .with_ground_motion(motion.clone());
+        .with_ground_motion(motion.clone())
+        .unwrap();
     let mut sdof = TransientAnalysis::new(sdof, RayleighDamping::NONE, 0.01)
         .unwrap()
-        .with_ground_motion(motion);
+        .with_ground_motion(motion)
+        .unwrap();
     for _ in 0..100 {
         beam.step().unwrap();
         sdof.step().unwrap();

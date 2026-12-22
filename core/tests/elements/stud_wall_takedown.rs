@@ -237,7 +237,7 @@ fn uniform_direct_blocking_tributaries() {
                 .1
         };
         near(
-            a.domain().reaction(n, 1, 1.),
+            a.domain().reaction(n, 1, 1.).unwrap(),
             -expected,
             1e-9,
             "bottom vertical reaction",
@@ -246,13 +246,13 @@ fn uniform_direct_blocking_tributaries() {
     let reactions: f64 = wall
         .bottom
         .iter()
-        .map(|&(_, n)| a.domain().reaction(n, 1, 1.))
+        .map(|&(_, n)| a.domain().reaction(n, 1, 1.).unwrap())
         .sum::<f64>()
-        + a.domain().reaction(wall.corners[0], 1, 1.)
-        + a.domain().reaction(wall.corners[1], 1, 1.);
+        + a.domain().reaction(wall.corners[0], 1, 1.).unwrap()
+        + a.domain().reaction(wall.corners[1], 1, 1.).unwrap();
     near(reactions, 36000., 1e-9, "total vertical reactions");
     near(
-        a.domain().reaction(wall.corners[3], 0, 1.),
+        a.domain().reaction(wall.corners[3], 0, 1.).unwrap(),
         0.,
         0.,
         "top-left horizontal reaction",
@@ -502,10 +502,10 @@ fn window_and_door_header_takedown() {
         let sum: f64 = wall
             .bottom
             .iter()
-            .map(|&(_, n)| a.domain().reaction(n, 1, 1.))
+            .map(|&(_, n)| a.domain().reaction(n, 1, 1.).unwrap())
             .sum::<f64>()
-            + a.domain().reaction(wall.corners[0], 1, 1.)
-            + a.domain().reaction(wall.corners[1], 1, 1.);
+            + a.domain().reaction(wall.corners[0], 1, 1.).unwrap()
+            + a.domain().reaction(wall.corners[1], 1, 1.).unwrap();
         near(sum, 36000., 1e-9, "window/door vertical reactions");
     }
 }
@@ -893,13 +893,13 @@ fn wall_on_support_beam() {
         near(at(&f, x), e, 1e-9, "wall stud force");
     }
     near(
-        a.domain().reaction(c0, 1, 1.),
+        a.domain().reaction(c0, 1, 1.).unwrap(),
         12000.,
         1e-9,
         "left beam reaction",
     );
     near(
-        a.domain().reaction(c1, 1, 1.),
+        a.domain().reaction(c1, 1, 1.).unwrap(),
         12000.,
         1e-9,
         "right beam reaction",

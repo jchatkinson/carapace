@@ -149,7 +149,7 @@ is classified (`analysis::classify`, unit-tested on synthetic sequences):
 
 | verdict | signature | usual remedy |
 |---|---|---|
-| `diverging` | the correction grows: the rate (geometric mean of the last three ratios of successive norms) is above 1.2, the last is ten times the first, or it went non-finite | a smaller step; a mechanism or missing mass |
+| `diverging` | the correction grows: the rate (geometric mean of the last three ratios of successive norms) is above 1.2, the last is ten times the first, or it went non-finite; also any attempt an element ended by failing to determine its own state | a smaller step; a mechanism or missing mass |
 | `oscillating` | the last three differences alternate in sign and each is over 5% of its value, or every other value repeats (within 10%) while neighbours differ | a line search or another algorithm; often a material flipping between branches |
 | `stalling` | rate between 0.8 and 1.2 | refresh the tangent (Newton instead of a reused one) |
 | `slow` | rate below 0.8, out of iterations | more iterations |

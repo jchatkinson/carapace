@@ -68,6 +68,35 @@ pub enum AnalysisError {
         step: usize,
         accepted_load_factor: f64,
     },
+    /// Element `element` (insertion order) could not determine its own
+    /// state at a trial nodal state: a force-based beam's internal
+    /// iteration did not converge. The step is rejected exactly like
+    /// `FailedToConverge` (domain restored, nothing committed), and
+    /// `Integrator::LoadControlCutbacks` retries it with a smaller increment.
+    ElementFailed {
+        element: usize,
+        failure: crate::model::ElementFailure,
+    },
+}
+
+impl From<crate::model::ElementError> for AnalysisError {
+    fn from(error: crate::model::ElementError) -> Self {
+        AnalysisError::ElementFailed {
+            element: error.element,
+            failure: error.failure,
+        }
+    }
+}
+
+impl AnalysisError {
+    /// Whether a smaller increment could succeed where this step failed
+    /// (the failures `LoadControlCutbacks` retries).
+    pub fn is_retryable(&self) -> bool {
+        matches!(
+            self,
+            AnalysisError::FailedToConverge { .. } | AnalysisError::ElementFailed { .. }
+        )
+    }
 }
 
 /// Why one arc-length attempt was rejected. Attempts are retried with a
@@ -94,4 +123,13 @@ pub enum ArcFailure {
     /// The iterate returned to the committed point, where the constraint
     /// row vanishes.
     DegenerateConstraint,
+    /// An element could not determine its state at a trial point
+    /// (`AnalysisError::ElementFailed`).
+    ElementState,
+}
+
+impl From<crate::model::ElementError> for ArcFailure {
+    fn from(_: crate::model::ElementError) -> Self {
+        ArcFailure::ElementState
+    }
 }

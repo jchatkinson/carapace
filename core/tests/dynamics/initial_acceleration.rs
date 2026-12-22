@@ -31,10 +31,13 @@ fn equilibrium_solves_a0_and_committed_keeps_the_arriving_acceleration() {
     let (domain, node) = released_sdof();
     let committed = TransientAnalysis::new(domain, RayleighDamping::NONE, 0.01)
         .expect("well-posed")
-        .with_initial_acceleration(InitialAcceleration::Committed);
+        .with_initial_acceleration(InitialAcceleration::Committed)
+        .unwrap();
     assert_eq!(committed.domain().node(node).acceleration[0], 0.0);
     // Switching back recomputes.
-    let back = committed.with_initial_acceleration(InitialAcceleration::Equilibrium);
+    let back = committed
+        .with_initial_acceleration(InitialAcceleration::Equilibrium)
+        .unwrap();
     assert!((back.domain().node(node).acceleration[0] + 1.0).abs() < 1e-12);
 }
 
@@ -44,7 +47,8 @@ fn committed_start_differs_by_the_velocity_kick_of_the_inconsistent_a0() {
         let (domain, node) = released_sdof();
         let mut analysis = TransientAnalysis::new(domain, RayleighDamping::NONE, 0.01)
             .expect("well-posed")
-            .with_initial_acceleration(initial);
+            .with_initial_acceleration(initial)
+            .unwrap();
         let mut u = Vec::new();
         for _ in 0..200 {
             analysis.step().expect("linear SDOF step");

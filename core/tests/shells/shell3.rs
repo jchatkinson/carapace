@@ -80,7 +80,7 @@ fn reactions(analysis: &A, ids: &[Node3Id]) -> Vec<f64> {
     [1, 4]
         .iter()
         .flat_map(|&n| (0..6).map(move |d| (n, d)))
-        .map(|(n, d)| analysis.domain().reaction(ids[n - 1], d, 1.0))
+        .map(|(n, d)| analysis.domain().reaction(ids[n - 1], d, 1.0).unwrap())
         .collect()
 }
 

@@ -979,8 +979,18 @@ fn serial_and_parallel_zone_results_are_bit_identical() {
                 threaded.analysis.domain().node(*b).displacement[dof].to_bits()
             );
             assert_eq!(
-                serial.analysis.domain().reaction(*a, dof, 1.).to_bits(),
-                threaded.analysis.domain().reaction(*b, dof, 1.).to_bits()
+                serial
+                    .analysis
+                    .domain()
+                    .reaction(*a, dof, 1.)
+                    .unwrap()
+                    .to_bits(),
+                threaded
+                    .analysis
+                    .domain()
+                    .reaction(*b, dof, 1.)
+                    .unwrap()
+                    .to_bits()
             );
         }
     }

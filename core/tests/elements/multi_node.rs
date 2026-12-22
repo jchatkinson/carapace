@@ -10,8 +10,8 @@ use carapace_core::analysis::{
     Algorithm, AnalysisBuilder, ConstraintHandler, ConvergenceTest, Integrator,
 };
 use carapace_core::model::{
-    DofMask, DofRef, Domain, ElementForce, ElementLoadComponents, ElementOps, Node, NodeId,
-    NodeList, NodeView, TangentSink, VectorSink,
+    DofMask, DofRef, Domain, ElementFailure, ElementForce, ElementLoadComponents, ElementOps, Node,
+    NodeId, NodeList, NodeView, TangentSink, VectorSink,
 };
 use nalgebra::{SMatrix, SVector};
 use slotmap::new_key_type;
@@ -103,7 +103,7 @@ impl ElementOps<2, 3, NodeId> for Mock {
         view: &NodeView<'_, 2, 3, NodeId>,
         _: Option<&NodalPush>,
         sink: &mut S,
-    ) {
+    ) -> Result<(), ElementFailure> {
         if let Mock::Chain3 { nodes, k } = self {
             let u = SVector::<f64, 3>::from_fn(|a, _| view.get(nodes[a]).displacement[0]);
             let kmat =
@@ -129,6 +129,7 @@ impl ElementOps<2, 3, NodeId> for Mock {
             let refs: Vec<_> = nodes.iter().map(|&id| (id, 0)).collect();
             sink.add_dyn(&refs, &matrix, &resistance);
         }
+        Ok(())
     }
 
     fn assemble_load<S: VectorSink<NodeId>>(
@@ -260,7 +261,7 @@ fn three_node_element_with_compact_layout_assembles_and_solves() {
         assert!((f[i] - e).abs() < 1e-9, "component {i}: {} vs {e}", f[i]);
     }
     // The support reaction balances the load.
-    assert!((d.reaction(fixed, 0, 1.0) + p).abs() < 1e-9);
+    assert!((d.reaction(fixed, 0, 1.0).unwrap() + p).abs() < 1e-9);
 }
 
 /// A four-node element's lumped mass lands `mass / 4` on `ux` and `uy` of
@@ -290,11 +291,11 @@ fn four_node_element_mass_load_and_reaction() {
     // The default pattern is Linear(slope 1): at pseudo-time 0.5 the factor
     // is 0.5. A free node's reaction is `resistance - applied`.
     for &node in &nodes {
-        assert!((domain.reaction(node, 0, 0.5) + 1.5).abs() < 1e-12);
-        assert!((domain.reaction(node, 1, 0.5) - 0.5).abs() < 1e-12);
+        assert!((domain.reaction(node, 0, 0.5).unwrap() + 1.5).abs() < 1e-12);
+        assert!((domain.reaction(node, 1, 0.5).unwrap() - 0.5).abs() < 1e-12);
     }
     assert_eq!(
-        domain.reaction(untouched, 0, 0.5),
+        domain.reaction(untouched, 0, 0.5).unwrap(),
         0.0,
         "untouched node sees nothing"
     );
@@ -418,7 +419,9 @@ fn variable_connectivity_slice_sinks_match_fixed_size_reference() {
                 < 1e-12
         );
         assert!(
-            (variable.domain().reaction(a, 0, 1.0) - reference.domain().reaction(b, 0, 1.0)).abs()
+            (variable.domain().reaction(a, 0, 1.0).unwrap()
+                - reference.domain().reaction(b, 0, 1.0).unwrap())
+            .abs()
                 < 1e-10
         );
     }
@@ -443,8 +446,8 @@ fn variable_connectivity_serial_and_parallel_scatter_are_bit_identical() {
             parallel.domain().node(b).displacement[0].to_bits()
         );
         assert_eq!(
-            serial.domain().reaction(a, 0, 1.0).to_bits(),
-            parallel.domain().reaction(b, 0, 1.0).to_bits()
+            serial.domain().reaction(a, 0, 1.0).unwrap().to_bits(),
+            parallel.domain().reaction(b, 0, 1.0).unwrap().to_bits()
         );
     }
     set_parallelism(Parallelism::Serial);

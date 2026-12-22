@@ -449,7 +449,8 @@ fn run_transient(config: &BenchmarkConfig) {
     let roof = nodes[&(stories, 0, 0)];
     let mut analysis = TransientAnalysis3::new(domain, RayleighDamping::new(0.3, 0.0), dt)
         .expect("transient analysis")
-        .with_ground_motion(GroundMotion::new(0, ground_motion(steps as f64 * dt)));
+        .with_ground_motion(GroundMotion::new(0, ground_motion(steps as f64 * dt)))
+        .unwrap();
     let setup_ms = setup_start.elapsed().as_secs_f64() * 1000.0;
 
     let mut history = Vec::with_capacity(steps);

@@ -157,7 +157,7 @@ fn frame2d(dump: &mut Dump) {
         for dof in 0..3 {
             dump.put(
                 format!("frame2d.reaction.node{i}.dof{dof}"),
-                [analysis.domain().reaction(n, dof, last)],
+                [analysis.domain().reaction(n, dof, last).unwrap()],
             );
         }
     }
@@ -255,7 +255,7 @@ fn fiber_cantilever(dump: &mut Dump, force_based: bool) {
     dump.put(format!("{tag}.force"), (0..6).map(|c| f[c]));
     dump.put(
         format!("{tag}.reaction"),
-        (0..3).map(|d| analysis.domain().reaction(base, d, 0.0)),
+        (0..3).map(|d| analysis.domain().reaction(base, d, 0.0).unwrap()),
     );
     if let Some(points) = analysis.domain().element_fiber_responses(element) {
         for (p, fibers) in points.iter().enumerate() {
@@ -378,7 +378,8 @@ fn transient(dump: &mut Dump) {
     let (domain, masses) = shear_building([elastic(900.0), elastic(700.0), elastic(500.0)]);
     let mut analysis = TransientAnalysis::new(domain, RayleighDamping::new(0.4, 0.002), 0.01)
         .expect("building is well-posed")
-        .with_ground_motion(GroundMotion::new(0, accelerogram()));
+        .with_ground_motion(GroundMotion::new(0, accelerogram()))
+        .unwrap();
     for step in 0..150 {
         let r = analysis.step().expect("linear transient step");
         if step % 10 == 9 {
@@ -401,7 +402,8 @@ fn transient(dump: &mut Dump) {
     let mut analysis = TransientAnalysis::new(domain, RayleighDamping::new(0.2, 0.0), 0.01)
         .expect("nonlinear building is well-posed")
         .with_algorithm(newton(), norm_test(1e-9))
-        .with_ground_motion(GroundMotion::new(0, accelerogram()).with_scale_factor(1.5));
+        .with_ground_motion(GroundMotion::new(0, accelerogram()).with_scale_factor(1.5))
+        .unwrap();
     for step in 0..150 {
         let r = analysis.step().expect("nonlinear transient step");
         if step % 10 == 9 {
@@ -554,7 +556,7 @@ fn frame3d(dump: &mut Dump) {
     for (i, &b) in bases.iter().enumerate() {
         dump.put(
             format!("frame3d.reaction.base{i}"),
-            (0..6).map(|d| analysis.domain().reaction(b, d, 1.0)),
+            (0..6).map(|d| analysis.domain().reaction(b, d, 1.0).unwrap()),
         );
     }
 
@@ -628,7 +630,7 @@ fn truss_and_prescribed(dump: &mut Dump) {
         );
         dump.put(
             format!("truss.reaction.node{i}"),
-            (0..2).map(|dof| analysis.domain().reaction(n, dof, 1.0)),
+            (0..2).map(|dof| analysis.domain().reaction(n, dof, 1.0).unwrap()),
         );
     }
 
@@ -664,7 +666,7 @@ fn truss_and_prescribed(dump: &mut Dump) {
     );
     dump.put(
         "truss.settlement.reaction",
-        [analysis.domain().reaction(support, 0, 0.0)],
+        [analysis.domain().reaction(support, 0, 0.0).unwrap()],
     );
 }
 

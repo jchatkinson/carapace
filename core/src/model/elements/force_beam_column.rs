@@ -2,8 +2,8 @@ use nalgebra::{Matrix3, SMatrix, SVector, Vector3};
 
 use super::super::transform::Corotational2d;
 use super::super::{
-    BeamIntegration, ElementLoad, ElementLoad3, Fiber, Fiber3, FiberSection, FiberSection3,
-    GeomTransf, GeomTransf3, Node, Node3, Node3Id, NodeId,
+    BeamIntegration, ElementFailure, ElementLoad, ElementLoad3, Fiber, Fiber3, FiberSection,
+    FiberSection3, GeomTransf, GeomTransf3, Node, Node3, Node3Id, NodeId,
 };
 use super::truss::{SpatialElementMatrix, SpatialElementVector};
 
@@ -111,7 +111,27 @@ pub struct ForceBeamColumn {
     /// evaluation. `commit` already produces `q`/`a` as part of finding
     /// `q_commit` itself, so this is free to capture there.
     local_force: SVector<f64, 6>,
+    /// The converged state `stage_commit` found, waiting for `commit` to
+    /// accept it. `None` outside `Domain::commit`.
+    staged: Option<Staged<NBD, (f64, f64), 6>>,
 }
+
+/// A force-based element's next committed state, computed by `stage_commit`
+/// and accepted by `commit`; `E` is a per-section deformation tuple.
+#[derive(Debug, Clone)]
+struct Staged<const NB: usize, E, const NL: usize> {
+    q: SVector<f64, NB>,
+    e: Vec<E>,
+    v: SVector<f64, NB>,
+    local_force: SVector<f64, NL>,
+}
+
+/// Each sub-step's jump shrinks by this factor per subdivision round
+/// (`state_determination`).
+const SUBDIVISION_FACTOR: usize = 4;
+/// The most sub-steps `state_determination` splits one increment into before
+/// it reports `ElementFailure::StateDetermination`.
+const MAX_SUBDIVISIONS: usize = 256;
 
 /// `2` — number of section force/deformation components (`N`, `M`; 2D, no
 /// shear/torsion).
@@ -149,7 +169,17 @@ impl ForceBeamColumn {
             max_iters: 50,
             tolerance: 1e-12,
             local_force: SVector::<f64, 6>::zeros(),
+            staged: None,
         }
+    }
+
+    /// The state-determination loop's iteration budget per (sub-)step and
+    /// its energy tolerance (`dv·dq`); OpenSees's `-iter maxIters tol`.
+    /// Defaults: 50 and `1e-12`.
+    pub fn with_iterations(mut self, max_iters: usize, tolerance: f64) -> Self {
+        self.max_iters = max_iters;
+        self.tolerance = tolerance;
+        self
     }
 
     pub fn with_density(mut self, density: f64) -> Self {
@@ -257,12 +287,17 @@ impl ForceBeamColumn {
     /// fully-plastic state on the way to a perfectly reasonable final
     /// answer — subdividing keeps each step's target close enough to its
     /// start that this doesn't happen.
+    ///
+    /// If even `MAX_SUBDIVISIONS` sub-steps do not all converge, the state
+    /// at `v` is unknown: `Err(ElementFailure::StateDetermination)`, never
+    /// the last unconverged iterate, so the analysis step fails and can be
+    /// retried with a smaller increment.
     fn state_determination(
         &self,
         v: SVector<f64, NBD>,
         load: &ElementLoad,
         length: f64,
-    ) -> StateDeterminationResult {
+    ) -> Result<StateDeterminationResult, ElementFailure> {
         let mut divisions = 1;
         loop {
             let mut q = self.q_commit;
@@ -288,10 +323,15 @@ impl ForceBeamColumn {
                 }
             }
 
-            if all_converged || divisions >= 256 {
-                return (q, e, k_basic);
+            if all_converged {
+                return Ok((q, e, k_basic));
             }
-            divisions *= 4;
+            if divisions >= MAX_SUBDIVISIONS {
+                return Err(ElementFailure::StateDetermination {
+                    subdivisions: divisions,
+                });
+            }
+            divisions *= SUBDIVISION_FACTOR;
         }
     }
 
@@ -407,7 +447,7 @@ impl ForceBeamColumn {
         node_i: &Node,
         node_j: &Node,
         load: Option<&ElementLoad>,
-    ) -> (SMatrix<f64, 6, 6>, SVector<f64, 6>) {
+    ) -> Result<(SMatrix<f64, 6, 6>, SVector<f64, 6>), ElementFailure> {
         let load = load.copied().unwrap_or(ElementLoad::default());
         let corotational = (self.transform == GeomTransf::Corotational)
             .then(|| Corotational2d::new(node_i, node_j));
@@ -425,22 +465,31 @@ impl ForceBeamColumn {
             .as_ref()
             .map_or_else(|| a * d_local, Corotational2d::basic_deformation);
 
-        let (q, _e, k_basic) = self.state_determination(v, &load, length);
+        let (q, _e, k_basic) = self.state_determination(v, &load, length)?;
 
         if let Some(state) = &corotational {
-            return (
+            return Ok((
                 state.global_tangent(&k_basic, &q),
                 state.global_resistance(&q),
-            );
+            ));
         }
 
         let k_local = a.transpose() * k_basic * a;
         let r_local = a.transpose() * q;
 
-        (t.transpose() * k_local * t, t.transpose() * r_local)
+        Ok((t.transpose() * k_local * t, t.transpose() * r_local))
     }
 
-    pub(super) fn commit(&mut self, node_i: &Node, node_j: &Node, load: Option<&ElementLoad>) {
+    /// Runs state determination at the converged nodal state and keeps the
+    /// result for `commit`, leaving the committed state untouched (see
+    /// `ElementOps::stage_commit`).
+    pub(super) fn stage_commit(
+        &mut self,
+        node_i: &Node,
+        node_j: &Node,
+        load: Option<&ElementLoad>,
+    ) -> Result<(), ElementFailure> {
+        self.staged = None;
         let load = load.copied().unwrap_or(ElementLoad::default());
         let (length, d_local, corotational) = if self.transform == GeomTransf::Corotational {
             let state = Corotational2d::new(node_i, node_j);
@@ -458,19 +507,37 @@ impl ForceBeamColumn {
             .as_ref()
             .map_or_else(|| a * d_local, Corotational2d::basic_deformation);
 
-        let (q, e, _k_basic) = self.state_determination(v, &load, length);
-
-        for (i, (eps0, kappa)) in e.iter().enumerate() {
-            self.sections[i].commit(*eps0, *kappa);
-        }
-        self.local_force = match &corotational {
+        let (q, e, _k_basic) = self.state_determination(v, &load, length)?;
+        let local_force = match &corotational {
             Some(state) => state.local_resistance(&q),
             None => a.transpose() * q,
         };
-        self.q_commit = q;
-        self.e_commit = e;
-        self.v_commit = v;
-        self.load_commit = load;
+        self.staged = Some(Staged {
+            q,
+            e,
+            v,
+            local_force,
+        });
+        Ok(())
+    }
+
+    /// Accepts the state `stage_commit` found at this nodal state and load.
+    /// Staging first if the caller did not (a direct `commit` outside
+    /// `Domain::commit`), which then panics if state determination fails.
+    pub(super) fn commit(&mut self, node_i: &Node, node_j: &Node, load: Option<&ElementLoad>) {
+        if self.staged.is_none() {
+            self.stage_commit(node_i, node_j, load)
+                .expect("ForceBeamColumn::commit at a state whose state determination fails");
+        }
+        let staged = self.staged.take().expect("staged above");
+        for (section, (eps0, kappa)) in self.sections.iter_mut().zip(&staged.e) {
+            section.commit(*eps0, *kappa);
+        }
+        self.local_force = staged.local_force;
+        self.q_commit = staged.q;
+        self.e_commit = staged.e;
+        self.v_commit = staged.v;
+        self.load_commit = load.copied().unwrap_or(ElementLoad::default());
     }
 
     /// Equivalent nodal load (global coordinates) from a uniform local-axis
@@ -632,6 +699,8 @@ pub struct ForceBeamColumn3 {
     /// cached at `commit` time. Includes the decoupled torsion term, same
     /// as `form_tangent_and_resistance`'s `r_local`.
     local_force: SpatialElementVector,
+    /// See `ForceBeamColumn::staged`.
+    staged: Option<Staged<NBD3, (f64, f64, f64), 12>>,
 }
 
 impl ForceBeamColumn3 {
@@ -665,7 +734,15 @@ impl ForceBeamColumn3 {
             max_iters: 50,
             tolerance: 1e-12,
             local_force: SpatialElementVector::zeros(),
+            staged: None,
         }
+    }
+
+    /// See `ForceBeamColumn::with_iterations`.
+    pub fn with_iterations(mut self, max_iters: usize, tolerance: f64) -> Self {
+        self.max_iters = max_iters;
+        self.tolerance = tolerance;
+        self
     }
 
     pub fn with_density(mut self, density: f64) -> Self {
@@ -764,7 +841,7 @@ impl ForceBeamColumn3 {
         v: SVector<f64, NBD3>,
         load: &ElementLoad3,
         length: f64,
-    ) -> StateDeterminationResult3 {
+    ) -> Result<StateDeterminationResult3, ElementFailure> {
         let mut divisions = 1;
         loop {
             let mut q = self.q_commit;
@@ -787,10 +864,15 @@ impl ForceBeamColumn3 {
                 }
             }
 
-            if all_converged || divisions >= 256 {
-                return (q, e, k_basic);
+            if all_converged {
+                return Ok((q, e, k_basic));
             }
-            divisions *= 4;
+            if divisions >= MAX_SUBDIVISIONS {
+                return Err(ElementFailure::StateDetermination {
+                    subdivisions: divisions,
+                });
+            }
+            divisions *= SUBDIVISION_FACTOR;
         }
     }
 
@@ -888,37 +970,60 @@ impl ForceBeamColumn3 {
         node_i: &Node3,
         node_j: &Node3,
         load: Option<&ElementLoad3>,
-    ) -> (SpatialElementMatrix, SpatialElementVector) {
+    ) -> Result<(SpatialElementMatrix, SpatialElementVector), ElementFailure> {
         let load = load.copied().unwrap_or(NO_LOAD3);
         let (length, t, d_local) = self.local_displacement(node_i, node_j);
         let a = Self::basic_deformation_matrix(length);
         let v = a * d_local;
 
-        let (q, _e, k_basic) = self.state_determination(v, &load, length);
+        let (q, _e, k_basic) = self.state_determination(v, &load, length)?;
 
         let k_torsion = self.torsion_stiffness(length);
         let k_local = a.transpose() * k_basic * a + k_torsion;
         let r_local = a.transpose() * q + k_torsion * d_local;
 
-        (t.transpose() * k_local * t, t.transpose() * r_local)
+        Ok((t.transpose() * k_local * t, t.transpose() * r_local))
     }
 
-    pub(super) fn commit(&mut self, node_i: &Node3, node_j: &Node3, load: Option<&ElementLoad3>) {
+    /// See `ForceBeamColumn::stage_commit`.
+    pub(super) fn stage_commit(
+        &mut self,
+        node_i: &Node3,
+        node_j: &Node3,
+        load: Option<&ElementLoad3>,
+    ) -> Result<(), ElementFailure> {
+        self.staged = None;
         let load = load.copied().unwrap_or(NO_LOAD3);
         let (length, _t, d_local) = self.local_displacement(node_i, node_j);
         let a = Self::basic_deformation_matrix(length);
         let v = a * d_local;
 
-        let (q, e, _k_basic) = self.state_determination(v, &load, length);
+        let (q, e, _k_basic) = self.state_determination(v, &load, length)?;
+        let local_force = a.transpose() * q + self.torsion_stiffness(length) * d_local;
+        self.staged = Some(Staged {
+            q,
+            e,
+            v,
+            local_force,
+        });
+        Ok(())
+    }
 
-        for (i, (eps0, kappa_z, kappa_y)) in e.iter().enumerate() {
-            self.sections[i].commit(*eps0, *kappa_z, *kappa_y);
+    /// See `ForceBeamColumn::commit`.
+    pub(super) fn commit(&mut self, node_i: &Node3, node_j: &Node3, load: Option<&ElementLoad3>) {
+        if self.staged.is_none() {
+            self.stage_commit(node_i, node_j, load)
+                .expect("ForceBeamColumn3::commit at a state whose state determination fails");
         }
-        self.local_force = a.transpose() * q + self.torsion_stiffness(length) * d_local;
-        self.q_commit = q;
-        self.e_commit = e;
-        self.v_commit = v;
-        self.load_commit = load;
+        let staged = self.staged.take().expect("staged above");
+        for (section, (eps0, kappa_z, kappa_y)) in self.sections.iter_mut().zip(&staged.e) {
+            section.commit(*eps0, *kappa_z, *kappa_y);
+        }
+        self.local_force = staged.local_force;
+        self.q_commit = staged.q;
+        self.e_commit = staged.e;
+        self.v_commit = staged.v;
+        self.load_commit = load.copied().unwrap_or(NO_LOAD3);
     }
 
     /// Spatial counterpart of `ForceBeamColumn::form_load_vector`: the

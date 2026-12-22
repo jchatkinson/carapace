@@ -11,9 +11,9 @@ use carapace_core::analysis::{
     LineSearch, LoadFactorTarget, StepResult, StopReason, TangentStrategy,
 };
 use carapace_core::model::{
-    two_node_dofs, DofMask, Domain, Domain3, ElasticBeamColumn, Element, Element3, ElementForce,
-    ElementOps, GeomTransf, LoadSeries, Material, Node, Node3, NodeId, NodeList, NodeView,
-    TangentSink, VectorSink, ZeroLength, ZeroLength3,
+    two_node_dofs, DofMask, Domain, Domain3, ElasticBeamColumn, Element, Element3, ElementFailure,
+    ElementForce, ElementOps, GeomTransf, LoadSeries, Material, Node, Node3, NodeId, NodeList,
+    NodeView, TangentSink, VectorSink, ZeroLength, ZeroLength3,
 };
 use nalgebra::{SMatrix, SVector};
 use slotmap::new_key_type;
@@ -280,10 +280,11 @@ impl ElementOps<2, 3, NodeId> for TestElement {
         nodes: &NodeView<'_, 2, 3, NodeId>,
         _: Option<&NoLoad>,
         sink: &mut S,
-    ) {
+    ) -> Result<(), ElementFailure> {
         let [i, j] = self.pair();
         let (k, r) = self.tangent_and_resistance(nodes.get(i), nodes.get(j));
         sink.add(&two_node_dofs::<_, 6>(i, j, 3), &k, &r);
+        Ok(())
     }
 
     fn assemble_load<S: VectorSink<NodeId>>(
@@ -974,8 +975,10 @@ fn frozen_gravity_stays_constant_while_lateral_load_is_continued() {
         let d = push.domain();
         assert_eq!(d.node(mass).displacement[1], uy, "gravity is frozen");
         assert!((kx * d.node(mass).displacement[0] - result.load_factor).abs() < 1e-9);
-        assert!((d.reaction(ground, 0, result.load_factor) + result.load_factor).abs() < 1e-9);
-        assert!((d.reaction(ground, 1, result.load_factor) + gravity).abs() < 1e-9);
+        assert!(
+            (d.reaction(ground, 0, result.load_factor).unwrap() + result.load_factor).abs() < 1e-9
+        );
+        assert!((d.reaction(ground, 1, result.load_factor).unwrap() + gravity).abs() < 1e-9);
     }
 }
 

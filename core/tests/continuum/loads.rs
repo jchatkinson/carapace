@@ -246,7 +246,7 @@ fn self_weight_column_reaction_equals_the_total_weight() {
     let total_weight = b * t * w * h;
     let reaction: f64 = nodes[0]
         .iter()
-        .map(|&id| analysis.domain().reaction(id, 1, 1.0))
+        .map(|&id| analysis.domain().reaction(id, 1, 1.0).unwrap())
         .sum();
     assert!(
         (reaction + total_weight).abs() < 1e-9,

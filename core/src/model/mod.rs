@@ -32,7 +32,7 @@ pub use elements::{
     WallStation, WallStud, ZeroLength, ZeroLength3, ZeroLengthSection, ZeroLengthSection3,
     MAX_ELEMENT_NODES, STAGED_SCALE,
 };
-pub use error::ModelError;
+pub use error::{ElementError, ElementFailure, ModelError};
 pub use fiber_section::{Fiber, Fiber3, FiberSection, FiberSection3};
 pub use floor_transfer::{
     flexible_diaphragm_loads, lump_line_reaction, transfer_floor, FloorBounds, FloorContinuity,

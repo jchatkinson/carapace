@@ -35,7 +35,7 @@ fn fixed_free_truss_reaction_exactly_opposes_the_applied_load() {
         .build(domain);
     analysis.step().expect("linear elastic truss should solve");
 
-    let reaction = analysis.domain().reaction(node_i, 0, 1.0);
+    let reaction = analysis.domain().reaction(node_i, 0, 1.0).unwrap();
     assert!(
         (reaction + load).abs() < 1e-9,
         "expected reaction={}, got {reaction}",
@@ -98,7 +98,7 @@ fn a_shared_fixed_node_sums_every_touching_elements_contribution() {
     let expected = [-(p1x + p2x), -(p1y + p2y), -(-l1 * p1y + l2 * p2y)];
     assert_eq!(expected, [-8.0, 14.0, -200.0]);
     for (dof, &want) in expected.iter().enumerate() {
-        let got = analysis.domain().reaction(fixed, dof, 1.0);
+        let got = analysis.domain().reaction(fixed, dof, 1.0).unwrap();
         assert!(
             (got - want).abs() < 1e-9,
             "dof {dof}: expected reaction {want}, got {got}"
@@ -144,10 +144,10 @@ fn reactions_all_matches_the_per_dof_reaction_with_nodal_and_element_loads() {
         .step()
         .expect("linear elastic cantilever should solve");
 
-    let all = analysis.domain().reactions_all(1.0);
+    let all = analysis.domain().reactions_all(1.0).unwrap();
     for node in [fixed, mid, tip] {
         for dof in 0..3 {
-            let single = analysis.domain().reaction(node, dof, 1.0);
+            let single = analysis.domain().reaction(node, dof, 1.0).unwrap();
             assert!(
                 (all[node][dof] - single).abs() < 1e-9,
                 "node {node:?} dof {dof}: {} vs {single}",

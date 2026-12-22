@@ -2,8 +2,8 @@ use crate::model::NodeKey;
 use nalgebra::DVector;
 
 use crate::model::{
-    multiply_sparse, Domain, Element, Element3, ElementOps, Node3Id, NodeId, NDF, PLANAR_NDIM,
-    SPATIAL_NDF, SPATIAL_NDIM,
+    multiply_sparse, Domain, Element, Element3, ElementError, ElementOps, Node3Id, NodeId, NDF,
+    PLANAR_NDIM, SPATIAL_NDF, SPATIAL_NDIM,
 };
 
 use super::{
@@ -274,16 +274,19 @@ where
             log: IterationLog::new(Diagnostics::default()),
         };
         analysis.committed_acceleration = analysis.domain.gather_acceleration();
-        analysis.recompute_initial_acceleration();
+        analysis.recompute_initial_acceleration()?;
         Ok(analysis)
     }
 
     /// Chooses where the initial acceleration comes from (`Equilibrium` unless this is called). Must be
-    /// called before any `step()`.
-    pub fn with_initial_acceleration(mut self, initial: InitialAcceleration) -> Self {
+    /// called before any `step()`. Fails only as `new` can.
+    pub fn with_initial_acceleration(
+        mut self,
+        initial: InitialAcceleration,
+    ) -> Result<Self, AnalysisError> {
         self.initial_acceleration = initial;
-        self.recompute_initial_acceleration();
-        self
+        self.recompute_initial_acceleration()?;
+        Ok(self)
     }
 
     /// Opts into a real Newton corrector (`docs/algorithms.md` §6.1)
@@ -309,31 +312,34 @@ where
     /// conventionally start at `ag(0) = 0` — but not assumed). Must be
     /// called before any `step()`; re-scatters/re-commits the domain's
     /// state exactly as `new` did, so it's equivalent to having passed this
-    /// motion to `new` directly.
-    pub fn with_ground_motion(mut self, motion: GroundMotion) -> Self {
+    /// motion to `new` directly. Fails only as `new` can (an element that
+    /// cannot determine its state at the initial condition).
+    pub fn with_ground_motion(mut self, motion: GroundMotion) -> Result<Self, AnalysisError> {
         let incidence = self.domain.direction_incidence(motion.direction);
         let mass_incidence = self.mass.component_mul(&incidence);
         self.ground_motions.push((motion, mass_incidence));
-        self.recompute_initial_acceleration();
-        self
+        self.recompute_initial_acceleration()?;
+        Ok(self)
     }
 
-    fn recompute_initial_acceleration(&mut self) {
+    fn recompute_initial_acceleration(&mut self) -> Result<(), AnalysisError> {
         let n = self.domain.num_free_dofs();
         let u0 = self.domain.gather_displacement();
         let v0 = self.domain.gather_velocity();
         if self.initial_acceleration == InitialAcceleration::Committed {
             self.domain
                 .scatter_state(&u0, &v0, &self.committed_acceleration);
-            self.domain.commit(self.time);
-            return;
+            self.domain.commit(self.time)?;
+            return Ok(());
         }
-        let (_k, resistance0) = self.domain.assemble_tangent_and_resistance(self.time);
+        let (_k, resistance0) = self.domain.assemble_tangent_and_resistance(self.time)?;
         let load0 = self.domain.assemble_reference_load(self.time);
         // At the initial (committed) state `K_c = K_t`, so both stiffness terms share one product,
         // skipped (a whole assembly) when neither is used.
         let beta_k = self.damping.beta_k + self.damping.beta_k_comm;
-        let k_v0 = (beta_k != 0.0).then(|| self.domain.multiply_stiffness(&v0, self.time));
+        let k_v0 = (beta_k != 0.0)
+            .then(|| self.domain.multiply_stiffness(&v0, self.time))
+            .transpose()?;
         let ground_force0 = self.ground_force(self.time);
 
         let mut a0 = DVector::<f64>::zeros(n);
@@ -353,7 +359,8 @@ where
         // Align committed material state with the given initial condition
         // (matters if `with_initial_displacement` was used) before any
         // stepping begins — see `Material`'s doc comment.
-        self.domain.commit(self.time);
+        self.domain.commit(self.time)?;
+        Ok(())
     }
 
     /// `-M·ι·ag(t)`, summed over every active `GroundMotion` — the
@@ -382,20 +389,24 @@ where
     /// Support reaction including the uniform-excitation inertial load at that
     /// restrained DOF. Like OpenSees' plain reaction recorder, excludes damping
     /// and relative inertial forces (use relative acceleration separately).
-    pub fn reaction(&self, node: NId, dof: usize) -> f64 {
+    /// `Err` as `Domain::reaction`.
+    pub fn reaction(&self, node: NId, dof: usize) -> Result<f64, ElementError> {
         let acceleration: f64 = self
             .ground_motions
             .iter()
             .filter(|(motion, _)| motion.direction == dof)
             .map(|(motion, _)| motion.acceleration(self.time))
             .sum();
-        self.domain.reaction(node, dof, self.time) + self.lumped_mass[node][dof] * acceleration
+        Ok(
+            self.domain.reaction(node, dof, self.time)?
+                + self.lumped_mass[node][dof] * acceleration,
+        )
     }
 
     /// `reaction` at every node and DOF: one pass over the elements (`Domain::reactions_all`)
     /// instead of one per DOF. Agrees with `reaction` bit for bit.
-    pub fn reactions_all(&self) -> slotmap::SecondaryMap<NId, [f64; NDOF]> {
-        let mut all = self.domain.reactions_all(self.time);
+    pub fn reactions_all(&self) -> Result<slotmap::SecondaryMap<NId, [f64; NDOF]>, ElementError> {
+        let mut all = self.domain.reactions_all(self.time)?;
         let mut acceleration = [0.0; NDOF];
         for (dof, a) in acceleration.iter_mut().enumerate() {
             *a = self
@@ -410,13 +421,13 @@ where
                 total[dof] += self.lumped_mass[node][dof] * acceleration[dof];
             }
         }
-        all
+        Ok(all)
     }
 
     /// `reaction` at every DOF of `nodes`, node-major (`reactions_all`).
-    pub fn reactions_at(&self, nodes: &[NId]) -> Vec<f64> {
-        let all = self.reactions_all();
-        nodes.iter().flat_map(|&node| all[node]).collect()
+    pub fn reactions_at(&self, nodes: &[NId]) -> Result<Vec<f64>, ElementError> {
+        let all = self.reactions_all()?;
+        Ok(nodes.iter().flat_map(|&node| all[node]).collect())
     }
 
     /// Ends this (dynamic) phase and hands back the `Domain` — symmetric
@@ -744,7 +755,11 @@ where
         }
         // `Linear` keeps no record; a singular factorization fails it.
         let singular = log.singular || matches!(result, Err(AnalysisError::SingularSystem));
-        report.verdict = Some(classify(&log.records, singular));
+        // The record says nothing about an element that failed inside its own iteration; what helps is a smaller step.
+        report.verdict = Some(match result {
+            Err(AnalysisError::ElementFailed { .. }) => Verdict::Diverging,
+            _ => classify(&log.records, singular),
+        });
         report.record = log.records.clone();
         if log.high() {
             report.hot = log.hot_equations();
@@ -804,26 +819,30 @@ where
     ) -> Result<(usize, usize), AnalysisError> {
         let snapshot = self.domain.kinematics();
         let time = self.time;
-        let result = self.try_step(h, alternative, step);
-        match result {
-            Ok(_) => {
-                let high = self.log.high();
-                let t0 = if high {
-                    self.log.diagnostics.now()
-                } else {
-                    0.0
-                };
-                self.domain.commit(self.time);
-                if high {
-                    self.log.cost.commit += self.log.diagnostics.now() - t0;
-                }
-            }
-            Err(_) => {
-                self.domain.restore_kinematics(&snapshot);
-                self.time = time;
-            }
+        // A commit that fails (an element cannot determine its state at the accepted point, which a test on the
+        // increment alone accepts without reassembling) commits nothing and fails the attempt.
+        let result = self
+            .try_step(h, alternative, step)
+            .and_then(|work| self.timed_commit().map(|()| work));
+        if result.is_err() {
+            self.domain.restore_kinematics(&snapshot);
+            self.time = time;
         }
         result
+    }
+
+    fn timed_commit(&mut self) -> Result<(), AnalysisError> {
+        let high = self.log.high();
+        let t0 = if high {
+            self.log.diagnostics.now()
+        } else {
+            0.0
+        };
+        self.domain.commit(self.time)?;
+        if high {
+            self.log.cost.commit += self.log.diagnostics.now() - t0;
+        }
+        Ok(())
     }
 
     /// Forms and solves one Newmark step of size `h`. The stage's own cached factorization serves only its
@@ -864,7 +883,9 @@ where
         let time = self.time;
         let take_first = beta_k_comm != 0.0 && self.domain.element_loads_equal(time_n, time);
         let mut committed_k = (beta_k_comm != 0.0 && !take_first)
-            .then(|| self.domain.assemble_tangent_and_resistance(time_n).0);
+            .then(|| self.domain.assemble_tangent_and_resistance(time_n))
+            .transpose()?
+            .map(|(k, _)| k);
         let external = self.domain.assemble_reference_load(time) + self.ground_force(time);
 
         let (iterations, factorizations) = match algorithm {
@@ -878,7 +899,7 @@ where
                 let a_p = &v_n * (-a2) - &a_n * a3;
                 self.domain.scatter_state(&u_n, &v_p, &a_p);
                 // One assembly at `u_n` serves the operator and both stiffness-damping forces.
-                let (k, resistance) = self.domain.assemble_tangent_and_resistance(time);
+                let (k, resistance) = self.domain.assemble_tangent_and_resistance(time)?;
                 if take_first {
                     committed_k = Some(k.clone());
                 }
@@ -940,13 +961,14 @@ where
                 let force_tolerance = matches!(test, ConvergenceTest::Combined { .. })
                     .then(|| {
                         let (_k, resistance) =
-                            self.domain.assemble_tangent_and_resistance(self.time);
-                        ForceTolerance::for_test(
+                            self.domain.assemble_tangent_and_resistance(self.time)?;
+                        Ok::<_, AnalysisError>(ForceTolerance::for_test(
                             &test,
                             &self.domain.rotational_equations(),
                             &[&external, &resistance],
-                        )
+                        ))
                     })
+                    .transpose()?
                     .flatten();
 
                 let (outcome, _) = iterate_to_equilibrium(
@@ -964,7 +986,7 @@ where
                     |domain, _scalar| {
                         let u_trial = domain.gather_displacement();
                         let (v_trial, a_trial) = newmark_state(&u_trial);
-                        let (k, resistance) = domain.assemble_tangent_and_resistance(time);
+                        let (k, resistance) = domain.assemble_tangent_and_resistance(time)?;
                         // The step's first assembly (at `u_n`) is `Kc` when `take_first`.
                         if take_first && committed_k.is_none() {
                             committed_k = Some(k.clone());
@@ -992,7 +1014,7 @@ where
                             }
                             residual[i] -= f + mass[i] * a_trial[i];
                         }
-                        (k_eff, residual)
+                        Ok((k_eff, residual))
                     },
                     // No `Integrator::DisplacementControl`-style corrector
                     // here — `TransientAnalysis` has no solved-for pseudo-
@@ -1017,8 +1039,5 @@ where
 
 /// Failures `Recovery` retries: those a different algorithm or a smaller step can get past.
 fn retryable(error: &AnalysisError) -> bool {
-    matches!(
-        error,
-        AnalysisError::FailedToConverge { .. } | AnalysisError::SingularSystem
-    )
+    error.is_retryable() || matches!(error, AnalysisError::SingularSystem)
 }

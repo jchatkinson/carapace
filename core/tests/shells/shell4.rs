@@ -107,7 +107,7 @@ fn reactions(analysis: &Analysis<3, 6, Node3Id, Element3>, ids: &[Node3Id]) -> V
     [1, 4]
         .iter()
         .flat_map(|&n| (0..6).map(move |d| (n, d)))
-        .map(|(n, d)| analysis.domain().reaction(ids[n - 1], d, 1.0))
+        .map(|(n, d)| analysis.domain().reaction(ids[n - 1], d, 1.0).unwrap())
         .collect()
 }
 
@@ -223,7 +223,7 @@ fn pressure_resultant_is_p_area_along_the_normal() {
     let mut total = nalgebra::Vector3::zeros();
     for &id in &ids {
         for d in 0..3 {
-            total[d] += analysis.domain().reaction(id, d, 1.0);
+            total[d] += analysis.domain().reaction(id, d, 1.0).unwrap();
         }
     }
     let want = -2.5 * area * normal;

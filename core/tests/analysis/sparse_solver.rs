@@ -143,7 +143,8 @@ fn linear_transient_factors_its_constant_effective_stiffness_once() {
         let factors = times.iter().map(|t| 2000.0 * (7.0 * t).sin()).collect();
         let mut analysis = TransientAnalysis3::new(domain, RayleighDamping::new(0.3, 0.0), 0.01)
             .unwrap()
-            .with_ground_motion(GroundMotion::new(0, LoadSeries::Path { times, factors }));
+            .with_ground_motion(GroundMotion::new(0, LoadSeries::Path { times, factors }))
+            .unwrap();
         analysis.solver().set_numeric_reuse(reuse);
         let (mut state, mut requests) = (Vec::new(), 0);
         for _ in 0..20 {

@@ -165,7 +165,14 @@ impl MaterialProbe {
         }
         Ok(MaterialProbeResponse {
             strain: self.strain,
-            stress: self.analysis.domain().reaction(self.node, 0, 0.0),
+            stress: self
+                .analysis
+                .domain()
+                .reaction(self.node, 0, 0.0)
+                .map_err(|error| MaterialProbeError::SolverFailure {
+                    target,
+                    detail: format!("{error:?}"),
+                })?,
         })
     }
 

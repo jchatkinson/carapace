@@ -13,10 +13,10 @@ use super::load_pattern::{
     LoadPattern,
 };
 use super::{
-    Axis3, DiaphragmResponse, DofRef, Element, Element3, ElementForce, ElementOps, GaussResponse,
-    LimitKind, LimitStateConfig, LoadPatternId, LoadSeries, ModelError, Node, Node3Id, NodeId,
-    NodeView, ShellResponse, SparseMatrix, StudWallResponse, TangentSink, VectorSink, NDF,
-    PLANAR_NDIM, SPATIAL_NDF, SPATIAL_NDIM,
+    Axis3, DiaphragmResponse, DofRef, Element, Element3, ElementError, ElementFailure,
+    ElementForce, ElementOps, GaussResponse, LimitKind, LimitStateConfig, LoadPatternId,
+    LoadSeries, ModelError, Node, Node3Id, NodeId, NodeView, ShellResponse, SparseMatrix,
+    StudWallResponse, TangentSink, VectorSink, NDF, PLANAR_NDIM, SPATIAL_NDF, SPATIAL_NDIM,
 };
 
 /// Every `(equation, coefficient)` term one node-dof contributes to the
@@ -464,15 +464,15 @@ where
 
     /// The diagonal of the tangent stiffness at the committed state, per free equation (pre-flight checks compare
     /// penalty springs against it).
-    pub fn tangent_diagonal(&self) -> DVector<f64> {
-        let (k, _) = self.assemble_tangent_and_resistance(self.committed_time);
+    pub fn tangent_diagonal(&self) -> Result<DVector<f64>, ElementError> {
+        let (k, _) = self.assemble_tangent_and_resistance(self.committed_time)?;
         let mut d = DVector::zeros(self.num_free_dofs);
         for t in k.triplet_iter() {
             if t.row == t.col {
                 d[t.row] += *t.val;
             }
         }
-        d
+        Ok(d)
     }
 
     /// Whether element `id` is staged and still waiting for its install.
@@ -555,18 +555,24 @@ where
     /// separate term here. This returns the structural reaction;
     /// `TransientAnalysis::reaction` adds the equivalent ground inertial load
     /// at restrained DOFs. Relative velocity/acceleration remain zero there.
-    pub fn reaction(&self, node: NId, dof: usize, pseudo_time: f64) -> f64 {
+    ///
+    /// `Err` if an element touching `node` cannot determine its state at the
+    /// current nodal state (never at a committed state, which is where
+    /// recorders read it).
+    pub fn reaction(&self, node: NId, dof: usize, pseudo_time: f64) -> Result<f64, ElementError> {
         let view = self.node_view();
         let active = active_element_patterns(self.load_patterns.values(), pseudo_time);
         let touches = |element: &E| element.nodes().contains(&node);
 
         let mut resistance = PickDof::new(node, dof);
-        for (element_id, element) in self.elements.iter() {
+        for (index, (element_id, element)) in self.elements.iter().enumerate() {
             if !touches(element) {
                 continue;
             }
             let (load, cases) = effective_load(&active, element_id);
-            element.assemble_tangent_cases(&view, load.as_ref(), &cases, &mut resistance);
+            element
+                .assemble_tangent_cases(&view, load.as_ref(), &cases, &mut resistance)
+                .map_err(failed_at(index))?;
         }
 
         let mut applied = 0.0;
@@ -591,14 +597,17 @@ where
             }
         }
 
-        resistance.total - applied
+        Ok(resistance.total - applied)
     }
 
     /// `reaction` for every node and DOF in one pass over the elements and patterns. The per-DOF
     /// `reaction` sweeps every element on each call, so reading all of them with it is quadratic
     /// in the model size. Resistance and applied load are summed separately and subtracted last, in
     /// the same order `reaction` uses, so the two agree bit for bit.
-    pub fn reactions_all(&self, pseudo_time: f64) -> slotmap::SecondaryMap<NId, [f64; NDOF]> {
+    pub fn reactions_all(
+        &self,
+        pseudo_time: f64,
+    ) -> Result<slotmap::SecondaryMap<NId, [f64; NDOF]>, ElementError> {
         let view = self.node_view();
         let active = active_element_patterns(self.load_patterns.values(), pseudo_time);
         let zeros = || {
@@ -611,7 +620,7 @@ where
         let (mut totals, mut applied) = (zeros(), zeros());
 
         #[cfg(feature = "parallel")]
-        let threaded = parallel::accumulate_resistance(self, &active, &view, &mut totals);
+        let threaded = parallel::accumulate_resistance(self, &active, &view, &mut totals)?;
         #[cfg(not(feature = "parallel"))]
         let threaded = false;
         if !threaded {
@@ -619,9 +628,11 @@ where
                 totals: &mut totals,
                 sign: 1.0,
             };
-            for (element_id, element) in self.elements.iter() {
+            for (index, (element_id, element)) in self.elements.iter().enumerate() {
                 let (load, cases) = effective_load(&active, element_id);
-                element.assemble_tangent_cases(&view, load.as_ref(), &cases, &mut resistance);
+                element
+                    .assemble_tangent_cases(&view, load.as_ref(), &cases, &mut resistance)
+                    .map_err(failed_at(index))?;
             }
         }
 
@@ -652,7 +663,7 @@ where
                 *t -= a;
             }
         }
-        totals
+        Ok(totals)
     }
 
     /// `lumped_mass_at` for every node and DOF in one pass over the elements.
@@ -1313,7 +1324,7 @@ where
     pub(crate) fn assemble_stiffness_triplets(
         &self,
         pseudo_time: f64,
-    ) -> (Vec<Triplet<usize, usize, f64>>, DVector<f64>) {
+    ) -> Result<(Triplets, DVector<f64>), ElementError> {
         let n = self.num_free_dofs;
         let active = active_element_patterns(self.load_patterns.values(), pseudo_time);
         let view = self.node_view();
@@ -1322,46 +1333,52 @@ where
             triplets: Vec::new(),
             resistance: DVector::<f64>::zeros(n),
         };
-        for (element_id, element) in self.elements.iter() {
+        for (index, (element_id, element)) in self.elements.iter().enumerate() {
             let (load, cases) = effective_load(&active, element_id);
-            element.assemble_tangent_cases(&view, load.as_ref(), &cases, &mut sink);
+            element
+                .assemble_tangent_cases(&view, load.as_ref(), &cases, &mut sink)
+                .map_err(failed_at(index))?;
         }
-        (sink.triplets, sink.resistance)
+        Ok((sink.triplets, sink.resistance))
     }
 
     /// Assemble the global tangent stiffness (sparse) and internal
     /// resisting force over free DOFs only, at the current nodal
     /// displacement state. No load-pattern contribution — see
     /// `assemble_reference_load`.
+    ///
+    /// `Err` (and no system) if any element cannot determine its state here:
+    /// the first such element in element order, whether or not the loop is
+    /// threaded. The analysis layer turns it into a failed step.
     pub(crate) fn assemble_tangent_and_resistance(
         &self,
         pseudo_time: f64,
-    ) -> (SparseMatrix, DVector<f64>) {
+    ) -> Result<(SparseMatrix, DVector<f64>), ElementError> {
         let n = self.num_free_dofs;
         if let Some(pattern) = self.pattern.get() {
-            if let Some(system) = self.assemble_into_pattern(&pattern, pseudo_time) {
-                return system;
+            if let Some(system) = self.assemble_into_pattern(&pattern, pseudo_time)? {
+                return Ok(system);
             }
         }
         // First assembly, or an element wrote an entry the cached pattern lacks: build from triplets and
         // remember the resulting structure for next time.
-        let (triplets, resistance) = self.assemble_stiffness_triplets(pseudo_time);
+        let (triplets, resistance) = self.assemble_stiffness_triplets(pseudo_time)?;
         let k = SparseMatrix::try_new_from_triplets(n, n, &triplets)
             .expect("equation numbers are always in [0, num_free_dofs)");
         self.pattern.set(StiffnessPattern::of(&k));
-        (k, resistance)
+        Ok((k, resistance))
     }
 
-    /// Assembles the tangent straight into `pattern`'s value array. `None` if an element contributes an entry
-    /// the pattern does not contain (the structure changed), so the caller must rebuild it.
+    /// Assembles the tangent straight into `pattern`'s value array. `Ok(None)` if an element contributes an
+    /// entry the pattern does not contain (the structure changed), so the caller must rebuild it.
     fn assemble_into_pattern(
         &self,
         pattern: &StiffnessPattern,
         pseudo_time: f64,
-    ) -> Option<(SparseMatrix, DVector<f64>)> {
+    ) -> Result<Option<(SparseMatrix, DVector<f64>)>, ElementError> {
         let n = self.num_free_dofs;
         if pattern.col_ptr.len() != n + 1 {
-            return None;
+            return Ok(None);
         }
         let active = active_element_patterns(self.load_patterns.values(), pseudo_time);
         let view = self.node_view();
@@ -1373,17 +1390,19 @@ where
             complete: true,
         };
         #[cfg(feature = "parallel")]
-        let threaded = parallel::fill(self, &active, &view, &mut sink);
+        let threaded = parallel::fill(self, &active, &view, &mut sink)?;
         #[cfg(not(feature = "parallel"))]
         let threaded = false;
         if !threaded {
-            for (element_id, element) in self.elements.iter() {
+            for (index, (element_id, element)) in self.elements.iter().enumerate() {
                 let (load, cases) = effective_load(&active, element_id);
-                element.assemble_tangent_cases(&view, load.as_ref(), &cases, &mut sink);
+                element
+                    .assemble_tangent_cases(&view, load.as_ref(), &cases, &mut sink)
+                    .map_err(failed_at(index))?;
             }
         }
         if !sink.complete {
-            return None;
+            return Ok(None);
         }
         let symbolic = SymbolicSparseColMat::new_checked(
             n,
@@ -1392,7 +1411,10 @@ where
             None,
             pattern.row_idx.clone(),
         );
-        Some((SparseColMat::new(symbolic, sink.values), sink.resistance))
+        Ok(Some((
+            SparseColMat::new(symbolic, sink.values),
+            sink.resistance,
+        )))
     }
 
     /// Benchmark hook (`core/examples/benchmark_continuum.rs`): wall time of
@@ -1406,7 +1428,9 @@ where
         let n = self.num_free_dofs;
         let lap = |start: std::time::Instant| start.elapsed().as_secs_f64();
         let start = std::time::Instant::now();
-        let (triplets, resistance) = self.assemble_stiffness_triplets(pseudo_time);
+        let (triplets, resistance) = self
+            .assemble_stiffness_triplets(pseudo_time)
+            .expect("benchmark models determine their element state");
         let elements = lap(start);
         let start = std::time::Instant::now();
         let k = SparseMatrix::try_new_from_triplets(n, n, &triplets)
@@ -1507,10 +1531,10 @@ where
     pub(crate) fn form_tangent_and_residual(
         &self,
         pseudo_time: f64,
-    ) -> (SparseMatrix, DVector<f64>) {
-        let (k, resistance) = self.assemble_tangent_and_resistance(pseudo_time);
+    ) -> Result<(SparseMatrix, DVector<f64>), ElementError> {
+        let (k, resistance) = self.assemble_tangent_and_resistance(pseudo_time)?;
         let residual = self.assemble_reference_load(pseudo_time) - resistance;
-        (k, residual)
+        Ok((k, residual))
     }
 
     /// A unit "influence vector" over free DOFs: `1.0` at every DOF whose
@@ -1539,23 +1563,35 @@ where
     /// `pseudo_time` is the converged step's pseudo-time: a state-dependent
     /// element (`ForceBeamColumn`) commits the state that is consistent with
     /// the element load at that time.
-    pub(crate) fn commit(&mut self, pseudo_time: f64) {
-        self.committed_time = pseudo_time;
+    ///
+    /// Two phases, so a failure cannot leave the domain half committed:
+    /// every element first stages its new state (`ElementOps::stage_commit`)
+    /// and only when all succeed does any element commit. On `Err` the
+    /// committed state, including `committed_time`, is unchanged.
+    pub(crate) fn commit(&mut self, pseudo_time: f64) -> Result<(), ElementError> {
         let active = active_element_patterns(self.load_patterns.values(), pseudo_time);
         // `self.nodes`, `self.elements` and `self.load_patterns` are
         // disjoint fields, so the node view can borrow `nodes` while
         // `elements` is iterated mutably.
         let view = NodeView::new(&self.nodes);
         #[cfg(feature = "parallel")]
-        let threaded = parallel::commit(&mut self.elements, &active, &view);
+        let threaded = parallel::commit(&mut self.elements, &active, &view)?;
         #[cfg(not(feature = "parallel"))]
         let threaded = false;
         if !threaded {
+            for (index, (element_id, element)) in self.elements.iter_mut().enumerate() {
+                let load = effective_element_load(&active, element_id);
+                element
+                    .stage_commit(&view, load.as_ref())
+                    .map_err(failed_at(index))?;
+            }
             for (element_id, element) in self.elements.iter_mut() {
                 let (load, cases) = effective_load(&active, element_id);
                 element.commit_cases(&view, load.as_ref(), &cases);
             }
         }
+        self.committed_time = pseudo_time;
+        Ok(())
     }
 
     /// Scatter a global free-DOF displacement increment back onto nodes.
@@ -1648,17 +1684,23 @@ where
     /// `Mode::shape`), at rest, and commits every element there: a static state imposed rather than
     /// solved for, as a response spectrum analysis imposes each mode's peak displacement. Constrained
     /// dofs follow their ties; fixed dofs stay at zero.
-    pub fn impose_displacement(&mut self, u: &DVector<f64>) {
+    /// `Err` if an element cannot determine its state there; nothing is then committed.
+    pub fn impose_displacement(&mut self, u: &DVector<f64>) -> Result<(), ElementError> {
         let rest = DVector::<f64>::zeros(u.len());
         self.scatter_state(u, &rest, &rest);
-        self.commit(self.committed_time);
+        self.commit(self.committed_time)
     }
 
     /// `K * v` for an arbitrary free-DOF vector `v`: `TransientAnalysis`'s initial acceleration (`M*a0 =
     /// F0 - K*u0 - C*v0`, and `C` has a `K*v0` term) and its current-tangent stiffness damping. Assembles
     /// through `assemble_tangent_and_resistance` (the cached pattern, threaded with `parallel`).
-    pub(crate) fn multiply_stiffness(&self, v: &DVector<f64>, pseudo_time: f64) -> DVector<f64> {
-        multiply_sparse(&self.assemble_tangent_and_resistance(pseudo_time).0, v)
+    pub(crate) fn multiply_stiffness(
+        &self,
+        v: &DVector<f64>,
+        pseudo_time: f64,
+    ) -> Result<DVector<f64>, ElementError> {
+        let (k, _) = self.assemble_tangent_and_resistance(pseudo_time)?;
+        Ok(multiply_sparse(&k, v))
     }
 
     /// Newmark's effective dynamic operator from the tangent `k` at the trial state:
@@ -1756,6 +1798,14 @@ pub(crate) fn multiply_sparse(k: &SparseMatrix, v: &DVector<f64>) -> DVector<f64
         }
     }
     result
+}
+
+/// `assemble_stiffness_triplets`'s stiffness entries.
+type Triplets = Vec<Triplet<usize, usize, f64>>;
+
+/// Tags an element's failure with its index in element (insertion) order.
+pub(crate) fn failed_at(element: usize) -> impl Fn(ElementFailure) -> ElementError {
+    move |failure| ElementError { element, failure }
 }
 
 /// Adds a lumped-mass value on one node DOF to the diagonal mass vector.
@@ -2407,7 +2457,7 @@ mod pattern_assembly_tests {
 
     fn from_triplets(domain: &Domain) -> (SparseMatrix, DVector<f64>) {
         let n = domain.num_free_dofs;
-        let (triplets, resistance) = domain.assemble_stiffness_triplets(1.0);
+        let (triplets, resistance) = domain.assemble_stiffness_triplets(1.0).unwrap();
         (
             SparseMatrix::try_new_from_triplets(n, n, &triplets).unwrap(),
             resistance,
@@ -2420,12 +2470,12 @@ mod pattern_assembly_tests {
     fn cached_pattern_assembly_matches_triplet_assembly() {
         let (domain, _) = portal();
         assert!(domain.pattern.get().is_none());
-        let (first, first_resistance) = domain.assemble_tangent_and_resistance(1.0);
+        let (first, first_resistance) = domain.assemble_tangent_and_resistance(1.0).unwrap();
         assert!(
             domain.pattern.get().is_some(),
             "first assembly caches the pattern"
         );
-        let (second, second_resistance) = domain.assemble_tangent_and_resistance(1.0);
+        let (second, second_resistance) = domain.assemble_tangent_and_resistance(1.0).unwrap();
         let (direct, direct_resistance) = from_triplets(&domain);
         assert_eq!(entries(&second), entries(&direct));
         assert_eq!(entries(&first), entries(&direct));
@@ -2444,7 +2494,7 @@ mod pattern_assembly_tests {
             col_ptr: (0..=n).collect(),
             row_idx: (0..n).collect(),
         });
-        let (k, _) = domain.assemble_tangent_and_resistance(1.0);
+        let (k, _) = domain.assemble_tangent_and_resistance(1.0).unwrap();
         assert_eq!(entries(&k), entries(&expected));
         assert_eq!(
             domain.pattern.get().unwrap().row_idx.len(),
@@ -2457,7 +2507,7 @@ mod pattern_assembly_tests {
     #[test]
     fn structural_change_after_a_cached_assembly_is_picked_up() {
         let (mut domain, [a, _, c, _, _]) = portal();
-        domain.assemble_tangent_and_resistance(1.0);
+        domain.assemble_tangent_and_resistance(1.0).unwrap();
         assert!(domain.pattern.get().is_some());
         domain.add_element(Element::Truss(Truss::new(
             a,
@@ -2471,7 +2521,7 @@ mod pattern_assembly_tests {
             "renumbering clears the pattern"
         );
         for _ in 0..2 {
-            let (k, r) = domain.assemble_tangent_and_resistance(1.0);
+            let (k, r) = domain.assemble_tangent_and_resistance(1.0).unwrap();
             let (direct, direct_resistance) = from_triplets(&domain);
             assert_eq!(entries(&k), entries(&direct));
             assert_eq!(r, direct_resistance);
@@ -2482,11 +2532,11 @@ mod pattern_assembly_tests {
     #[test]
     fn cloned_domain_assembles_identically() {
         let (domain, _) = portal();
-        domain.assemble_tangent_and_resistance(1.0);
+        domain.assemble_tangent_and_resistance(1.0).unwrap();
         let copy = domain.clone();
         assert_eq!(
-            entries(&copy.assemble_tangent_and_resistance(1.0).0),
-            entries(&domain.assemble_tangent_and_resistance(1.0).0)
+            entries(&copy.assemble_tangent_and_resistance(1.0).unwrap().0),
+            entries(&domain.assemble_tangent_and_resistance(1.0).unwrap().0)
         );
     }
 }

@@ -38,7 +38,9 @@ pub enum Integrator<NId = NodeId> {
         increment: f64,
     },
     /// `LoadControl`, plus adaptive substepping on non-convergence: on a
-    /// failed attempt, `Analysis::step`/`step_prescribed` revert the
+    /// failed attempt (global `FailedToConverge`, or an element that cannot
+    /// determine its own state, `ElementFailed`; see
+    /// `AnalysisError::is_retryable`), `Analysis::step`/`step_prescribed` revert the
     /// domain, halve the attempted increment, and retry, down to
     /// `min_increment` — then return `AnalysisError::LoadControlExhausted`
     /// if even that fails. This is a separate variant rather than an
@@ -125,7 +127,8 @@ impl<NId: Copy> Integrator<NId> {
                 let eq = domain
                     .equation_of(*node, *dof)
                     .ok_or(AnalysisError::InvalidConstraint)?;
-                let (k, _resistance) = domain.assemble_tangent_and_resistance(current_pseudo_time);
+                let (k, _resistance) =
+                    domain.assemble_tangent_and_resistance(current_pseudo_time)?;
                 let sensitivity = domain.assemble_reference_load_sensitivity(current_pseudo_time);
                 let unit_response = solver.solve(&k, &sensitivity)?;
                 let delta_lambda = increment / control_response(unit_response[eq])?;
